@@ -10,8 +10,12 @@ import { buildLayerTree, layerOffsetAt, layerOffsetAtInto, layerColorAt, noteLay
 import { resolveTriggerEvents, isTriggerEventUnsupported } from '../shared/triggers';
 import { createFrameGate } from '../utils/frameLimiter';
 import { qualityStore } from '../qualityStore';
-import { EASING_FNS } from '../utils/easing';
-import { clampPlaneX, clampPlaneY } from '../utils/editorCoords';
+import { EASING_FNS, easingXY } from '../utils/easing';
+import {
+  clampPlaneX, clampPlaneY, beatPlaneColor, shiftMultiDragUnits, normalizePlaceBeat,
+  isFreeSnap, collectTimePlaneCandidates, pickTimePlaneTarget,
+  type TimePlaneCandidate,
+} from '../utils/editorCoords';
 import { WORLD_UNITS_PER_SECOND } from '../systems/judge';
 import { expandRing, type RingPt } from '../systems/geometry';
 import { TAP_SIZE, TOUCH_SIZE, SLIDE_SIZE, SLIDE_HALF, BLOOM_LAYER, JUDGE_Z, SLIDE_HIT_HALF, HIT_WINDOW_MS, TAP_RING_OUTER, TOUCH_RING_OUTER, SLIDE_RING_OUTER } from '../gameplayConstants';
@@ -26,6 +30,10 @@ import {
 import { createSceneGroups, disposeSceneGroups, type SceneGroups } from '../scenes/sceneGroups';
 import { usePropRefs } from '../hooks/usePropRefs';
 import { selectionStore } from '../selectionStore';
+import { noteAnchorStore } from '../noteAnchorStore';
+import { timePlaneStore } from '../timePlaneStore';
+import { beatGuideStore } from '../beatGuideStore';
+import { beatToSecondsMultiBpm } from '../shared/beatTime';
 import type { JudgeSystemContext } from '../hooks/judgeContext';
 import { useJudgeSystem } from '../hooks/useJudgeSystem';
 import { useNoteEffects, recycleBurst, recycleShatter, disposeEffectPools } from '../hooks/useNoteEffects';
@@ -84,7 +92,10 @@ interface GameCanvasProps {
   onFirstFrame?: () => void;
   onSelectEditorNote?: (id: string | null) => void;
   onMoveEditorNote?: (id: string, x: number, y: number) => void;
-  onPlaceEditorNote?: (x: number, y: number) => void;
+  /** 多选批量拖拽：一次性提交一组绝对 base 坐标。 */
+  onMoveEditorNotes?: (positions: Array<{ id: string; x: number; y: number; beat: number }>) => void;
+  /** 放置音符；`beat` 为指定的落点拍（时间平面选择模式用），缺省走播放头。 */
+  onPlaceEditorNote?: (x: number, y: number, beat?: number) => void;
   onApplyQuickCreateDelta?: (delta: QuickCreateDelta) => void;
   /** 预加载后的皮肤贴图集合；为 null 时走默认纯色外观。 */
   skinTextures?: SkinTextureSet | null;
@@ -345,21 +356,22 @@ function buildSlideTubeGeometry(opts: {
   const { end, angleStart, angleEnd, easing, half } = opts;
   const lengthSegments = opts.lengthSegments ?? 32;
   const radialSegments = 4; // diamond cross-section
-  const ease = EASING_FNS[easing] ?? EASING_FNS.linear;
+  const pair = easingXY(easing);
+  // 横截面扭转是「沿管长」的标量属性，没有 x/y 之分：旧 4 种沿用原标量 ease，
+  // 二维轨迹类型没有标量定义 → 走 EASING_FNS 的既有兜底 linear。
+  const twist = (EASING_FNS as Record<string, (t: number) => number>)[easing] ?? EASING_FNS.linear;
   const zAt = opts.zAt ?? ((tau: number) => end.z * tau);
 
-  // The slide interpolates its travel position by `ease(τ)` while time (z) advances
-  // linearly with τ. Endpoints coincide with A and B (ease(0)=0, ease(1)=1), so the
-  // pipe still connects the two nodes exactly. Because the bow is along the
-  // direction of travel (x,y) as a function of time (z) — not perpendicular — a
-  // left/right slide bows left/right and an up/down slide bows up/down. E.g. for
-  // x:0→2.5 at the temporal midpoint: linear 1.25, sine-out 2.5·sin45°≈1.767,
-  // sine-in 2.5·(1−sin45°)≈0.732, sine-io 1.25 (matches linear at mid, differs at ends).
+  // The slide interpolates its travel position by the easing curves while time (z)
+  // advances linearly with τ. All curves satisfy f(0)=0, f(1)=1, so the pipe still
+  // connects A and B exactly. Old types share one curve for x/y → straight chord with
+  // non-uniform speed; xiyo/xoyi/xsine-*/ysine-* use different x/y curves → the (x,y)
+  // trajectory itself becomes a planar arc. E.g. x:0→2.5 at τ=0.5:
+  // linear 1.25, sine-out ≈1.767, sine-in ≈0.732, sine-io 1.25.
   const pts: THREE.Vector3[] = [];
   for (let i = 0; i <= lengthSegments; i++) {
     const tau = i / lengthSegments;
-    const e = ease(tau);
-    pts.push(new THREE.Vector3(end.x * e, end.y * e, zAt(tau)));
+    pts.push(new THREE.Vector3(end.x * pair.x(tau), end.y * pair.y(tau), zAt(tau)));
   }
 
   const positions: number[] = [];
@@ -387,7 +399,7 @@ function buildSlideTubeGeometry(opts: {
     // cross-section frame (N × ... ) twists opposite to `rotation.z` for the same
     // sign, so we keep +angle here to match the node visuals (which negate angle
     // on `rotation.z`); the net result is +angle = clockwise, like the 2D editor.
-    const ang = angleStart + (angleEnd - angleStart) * ease(tau);
+    const ang = angleStart + (angleEnd - angleStart) * twist(tau);
     for (let k = 0; k < radialSegments; k++) {
       const phi = ang + (k * Math.PI * 2) / radialSegments;
       positions.push(
@@ -590,6 +602,47 @@ const _tapOutlineGeo = markShared(makeOutlineGeo(TAP_RING_OUTER));
 const _touchOutlineGeo = markShared(makeOutlineGeo(TOUCH_RING_OUTER));
 const _slideOutlineGeo = markShared(makeOutlineGeo(SLIDE_RING_OUTER));
 
+/** 编辑器选中框相对音符本体的放大倍数（与 2D-lite `drawEditorSelection` 一致）。 */
+const SEL_GIZMO_SCALE = 1.18;
+
+/** 判定面 / 拍平面矩形的半宽半高（世界单位，与场景里 ±3.8/±2.5 一致）。 */
+const PLANE_HALF_X = 3.8;
+const PLANE_HALF_Y = 2.5;
+
+/** 时间平面可选范围：最远平面的屏幕尺度不低于 z=0 平面的 1/16。 */
+const TIME_PLANE_MIN_SCALE = 1 / 16;
+
+/** 候选档位枚举上限（与 `collectTimePlaneCandidates` 的 maxSteps 一致）。 */
+const TIME_PLANE_MAX_STEPS = 512;
+
+/** 每帧一次的时间平面换算结果：节拍辅助线与时间平面预览共用，保证同源。 */
+interface TimePlaneFrame {
+  cam: THREE.PerspectiveCamera;
+  el: HTMLCanvasElement;
+  cameraZ: number;
+  curBeat: number;
+  zAt: (beat: number) => number;
+  candidates: TimePlaneCandidate[];
+}
+
+/** 单个候选矩形作为 LineSegments 的 8 个端点（4 条边，无填充）。 */
+const TP_RECT_EDGES: ReadonlyArray<readonly [number, number]> = [
+  [-PLANE_HALF_X, -PLANE_HALF_Y], [PLANE_HALF_X, -PLANE_HALF_Y],
+  [PLANE_HALF_X, -PLANE_HALF_Y], [PLANE_HALF_X, PLANE_HALF_Y],
+  [PLANE_HALF_X, PLANE_HALF_Y], [-PLANE_HALF_X, PLANE_HALF_Y],
+  [-PLANE_HALF_X, PLANE_HALF_Y], [-PLANE_HALF_X, -PLANE_HALF_Y],
+];
+
+/** 时间平面锚点投影用的临时向量（单实例画布，模块级复用零分配）。 */
+const _tpProj = new THREE.Vector3();
+/** 候选线框逐帧取色用的临时 Color（避免每档 new 一个）。 */
+const _tpColor = new THREE.Color();
+
+/** 选中框形状与音符一致：tap 方 / touch 圆 / slide 菱形（几何体跨音符共享）。 */
+function selGizmoGeoFor(type: NoteType): THREE.BufferGeometry {
+  return type === 'touch' ? _touchOutlineGeo : type === 'slide' ? _slideOutlineGeo : _tapOutlineGeo;
+}
+
 /** 音符描边 Line（几何体共享，材质每音符一个，供逐帧改色/透明度）。 */
 function makeOutlineLine(geo: THREE.BufferGeometry, color: string | THREE.Color, opacity: number, isBorder: 'inner' | 'outer'): THREE.Line {
   const mat = new THREE.LineBasicMaterial({ color: new THREE.Color(color), transparent: true, opacity, depthWrite: false });
@@ -668,6 +721,9 @@ interface SlideMeshSet {
   }>;
 }
 
+/** 选中 gizmo → 屏幕像素投影用的复用向量（DOM 浮层锚点，逐帧零分配）。 */
+const _selScreenProj = new THREE.Vector3();
+
 /**
  * Live-drag follow without a React re-render. Directly mutates the dragged
  * note's resolved position so the windowed render loop (which reads these
@@ -725,6 +781,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   onFirstFrame,
   onSelectEditorNote,
   onMoveEditorNote,
+  onMoveEditorNotes,
   onPlaceEditorNote,
   onApplyQuickCreateDelta,
   skinTextures,
@@ -1028,10 +1085,30 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   const noteMeshesRef = useRef<Map<string, { group: THREE.Group; projectionGroup: THREE.Group }>>(new Map());
   const slideMeshesRef = useRef<Map<string, SlideMeshSet>>(new Map());
   const selectionGizmoRef = useRef<THREE.Line | null>(null);
+  /** 非当前进度平面（z≠0）时的拍平面填充（颜色按拍数变换）。 */
+  const beatPlaneFillRef = useRef<THREE.Mesh | null>(null);
+  /** 时间平面选择模式：预览/已选平面的边缘线 + 半透明填充。 */
+  const timePlaneEdgeRef = useRef<THREE.Line | null>(null);
+  const timePlaneFillRef = useRef<THREE.Mesh | null>(null);
+  /** 选择阶段：所有合法候选平面的半透明线框（单个 LineSegments，无填充）。 */
+  const timePlaneCandidatesRef = useRef<THREE.LineSegments | null>(null);
+  /** 选择阶段：该平面已有音符的临时高亮框（只是视觉提示，确认平面后消失）。 */
+  const planeHintGizmosRef = useRef<THREE.Line[]>([]);
+  /** 每帧缓存的图层滚动距离 / 单位换算：点击发生在 tick 之外，命中时也要能算 z。 */
+  const editorDepthRef = useRef<{ layerCurDist: ArrayLike<number>; unitPerSecond: number }>({
+    layerCurDist: [0],
+    unitPerSecond: WORLD_UNITS_PER_SECOND,
+  });
   // 多选 gizmo 池：为每个选中的 note（头节点）绘制一个金色选中框。
   const multiGizmosRef = useRef<THREE.Line[]>([]);
   const isMultiSelectRef = useRef(isMultiSelect);
   useEffect(() => { isMultiSelectRef.current = isMultiSelect; }, [isMultiSelect]);
+  /** 多选批量拖拽：起始 base 快照 / 被抓单位 id / 松手待提交的绝对位置。 */
+  const multiDragUnitsRef = useRef<Array<{ id: string; x: number; y: number; beat: number }> | null>(null);
+  const multiDragGrabIdRef = useRef<string | null>(null);
+  const multiDragPositionsRef = useRef<Array<{ id: string; x: number; y: number; beat: number }> | null>(null);
+  /** 单选：这次按下点在了已选中的音符上（松手不拖动即取消选中）。 */
+  const clickSelectedRef = useRef(false);
   const activeBurstsRef = useRef<Array<{
     group: THREE.Group;
     startTime: number;
@@ -1161,6 +1238,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   const activeToolRef = useRef(activeEditorTool);
   const onSelectEditorNoteRef = useRef(onSelectEditorNote);
   const onMoveEditorNoteRef = useRef(onMoveEditorNote);
+  const onMoveEditorNotesRef = useRef(onMoveEditorNotes);
   const onPlaceEditorNoteRef = useRef(onPlaceEditorNote);
   const onJudgementRef = useRef(onJudgement);
   const onSongEndRef = useRef(onSongEnd);
@@ -1175,7 +1253,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       antialias, renderScale, allowBloom, allowParticles,
       allowDynamicLighting, allowHitEffects, autoPlay, isEditorMode, activeEditorTool, snapSubdivision,
       chart, speedPoints,
-      onSelectEditorNote, onMoveEditorNote, onPlaceEditorNote, onApplyQuickCreateDelta, onJudgement, onSongEnd,
+      onSelectEditorNote, onMoveEditorNote, onMoveEditorNotes, onPlaceEditorNote, onApplyQuickCreateDelta, onJudgement, onSongEnd,
       onFirstFrame,
     },
     {
@@ -1185,7 +1263,8 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       allowParticles: allowParticlesRef, allowDynamicLighting: allowDynamicLightingRef, allowHitEffects: allowHitEffectsRef,
       autoPlay: autoPlayRef, isEditorMode: isEditorModeRef, activeEditorTool: activeToolRef, snapSubdivision: snapSubdivisionRef,
       chart: chartRef, speedPoints: speedPointsRef,
-      onSelectEditorNote: onSelectEditorNoteRef, onMoveEditorNote: onMoveEditorNoteRef, onPlaceEditorNote: onPlaceEditorNoteRef,
+      onSelectEditorNote: onSelectEditorNoteRef, onMoveEditorNote: onMoveEditorNoteRef, onMoveEditorNotes: onMoveEditorNotesRef,
+      onPlaceEditorNote: onPlaceEditorNoteRef,
       onApplyQuickCreateDelta: onApplyQuickCreateDeltaRef, onJudgement: onJudgementRef, onSongEnd: onSongEndRef,
       onFirstFrame: onFirstFrameRef,
     },
@@ -1680,27 +1759,96 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     // effectToggles.gridLines === false → hide the entire tunnel group.
     tunnel.visible = toggles.gridLines !== false;
 
-    const gizmoHalf = TAP_SIZE * 0.65;
-    const gizmoGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(-gizmoHalf, -gizmoHalf, 0),
-      new THREE.Vector3(gizmoHalf, -gizmoHalf, 0),
-      new THREE.Vector3(gizmoHalf, gizmoHalf, 0),
-      new THREE.Vector3(-gizmoHalf, gizmoHalf, 0),
-      new THREE.Vector3(-gizmoHalf, -gizmoHalf, 0),
-    ]);
+    /* 选中框：形状随音符类型切换（见 selGizmoGeoFor），整体放大 SEL_GIZMO_SCALE
+     * 倍包住音符本体；黄色材质共用，透明度逐帧设置。 */
     const gizmoMat = new THREE.LineBasicMaterial({ color: 0xffd700, linewidth: 3, transparent: true, opacity: 0 });
-    const gizmo = new THREE.Line(gizmoGeo, gizmoMat);
+    const gizmo = new THREE.Line(_tapOutlineGeo, gizmoMat);
+    gizmo.scale.set(SEL_GIZMO_SCALE, SEL_GIZMO_SCALE, 1);
     gizmo.visible = false;
     scene.add(groups.editor);
     groups.editor.add(gizmo);
     selectionGizmoRef.current = gizmo;
+
+    /* 选中音符所在「拍平面」的极浅填充：与判定面同尺寸（±3.8/±2.5），每帧移到
+     * 音符自身 z 深度，颜色按拍数（整拍 / 半拍 / 1-3 / 1-4 / 1-6 / 1-8 / 其它）。
+     * 只在平面**不是当前进度平面**（z ≠ JUDGE_Z）时显示；不描边，避免与音符自身
+     * 的黄色选中线框混在一起。不写深度，避免盖住后面的音符与判定面网格。 */
+    const beatPlaneFillMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.05, // 非常浅的一层，只提示「不在判定面」，不遮挡画面
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const beatPlaneFill = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 5.0), beatPlaneFillMat);
+    beatPlaneFill.visible = false;
+    beatPlaneFill.renderOrder = 9;
+    groups.editor.add(beatPlaneFill);
+    beatPlaneFillRef.current = beatPlaneFill;
+
+    /* 时间平面选择模式的预览平面：边缘线 + 半透明填充，颜色随拍数变化。
+     * 与 beatPlaneFill 分开管理 —— 后者表示「选中音符所在平面」，两者可能同时存在。 */
+    const timePlaneEdge = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-PLANE_HALF_X, -PLANE_HALF_Y, 0),
+        new THREE.Vector3(PLANE_HALF_X, -PLANE_HALF_Y, 0),
+        new THREE.Vector3(PLANE_HALF_X, PLANE_HALF_Y, 0),
+        new THREE.Vector3(-PLANE_HALF_X, PLANE_HALF_Y, 0),
+        new THREE.Vector3(-PLANE_HALF_X, -PLANE_HALF_Y, 0),
+      ]),
+      new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8, depthWrite: false }),
+    );
+    timePlaneEdge.visible = false;
+    timePlaneEdge.renderOrder = 11;
+    groups.editor.add(timePlaneEdge);
+    timePlaneEdgeRef.current = timePlaneEdge;
+
+    const timePlaneFillMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const timePlaneFill = new THREE.Mesh(
+      new THREE.PlaneGeometry(PLANE_HALF_X * 2, PLANE_HALF_Y * 2),
+      timePlaneFillMat,
+    );
+    timePlaneFill.visible = false;
+    timePlaneFill.renderOrder = 10;
+    groups.editor.add(timePlaneFill);
+    timePlaneFillRef.current = timePlaneFill;
+
+    /* 选择阶段：把**所有合法候选平面**一次画成半透明线框（LineSegments，无填充）。
+     * 缓冲按最大档位数预分配，每帧只改可见顶点数与 z，避免逐个建/销毁对象。
+     * 颜色沿用 beatPlaneColor，与当前预览平面同一套视觉语言。 */
+    const candGeo = new THREE.BufferGeometry();
+    const candVerts = (TIME_PLANE_MAX_STEPS + 1) * TP_RECT_EDGES.length;
+    const candPosAttr = new THREE.BufferAttribute(new Float32Array(candVerts * 3), 3);
+    const candColAttr = new THREE.BufferAttribute(new Float32Array(candVerts * 3), 3);
+    candPosAttr.setUsage(THREE.DynamicDrawUsage);
+    candColAttr.setUsage(THREE.DynamicDrawUsage);
+    candGeo.setAttribute('position', candPosAttr);
+    candGeo.setAttribute('color', candColAttr);
+    candGeo.setDrawRange(0, 0);
+    const candidates = new THREE.LineSegments(candGeo, new THREE.LineBasicMaterial({
+      vertexColors: true, transparent: true, opacity: 0.22, depthWrite: false,
+    }));
+    candidates.visible = false;
+    candidates.renderOrder = 9;
+    // 顶点每帧变化，包围球会过期；关掉视锥剔除避免整组被误裁。
+    candidates.frustumCulled = false;
+    groups.editor.add(candidates);
+    timePlaneCandidatesRef.current = candidates;
 
     // Multi-select gizmo pool: one gold outline per selected note (lazily grown).
     const multiMat = new THREE.LineBasicMaterial({ color: 0xffd700, linewidth: 2, transparent: true, opacity: 0.85 });
     const pool: THREE.Line[] = [];
     const ensurePool = (n: number) => {
       while (pool.length < n) {
-        const g = new THREE.Line(gizmoGeo, multiMat);
+        // 几何体逐帧按音符类型替换，这里只给个初值；放大倍数与单选框一致。
+        const g = new THREE.Line(_tapOutlineGeo, multiMat);
+        g.scale.set(SEL_GIZMO_SCALE, SEL_GIZMO_SCALE, 1);
         g.visible = false;
         groups.editor.add(g);
         pool.push(g);
@@ -1708,6 +1856,19 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     };
     ensurePool(32);
     multiGizmosRef.current = pool;
+
+    /* 时间平面选择阶段：把「该平面已有的音符」临时框起来（只做视觉提示，不写入
+     * 选中态）；平面确认后立即隐藏。金色但比正式选中框淡一些，避免混淆。 */
+    const hintMat = new THREE.LineBasicMaterial({ color: 0xffd700, linewidth: 2, transparent: true, opacity: 0.55 });
+    const hintPool: THREE.Line[] = [];
+    for (let i = 0; i < 64; i++) {
+      const g = new THREE.Line(_tapOutlineGeo, hintMat);
+      g.scale.set(SEL_GIZMO_SCALE, SEL_GIZMO_SCALE, 1);
+      g.visible = false;
+      groups.editor.add(g);
+      hintPool.push(g);
+    }
+    planeHintGizmosRef.current = hintPool;
 
     scene.add(groups.gameplay);
     // fx 与 lighting 分组始终挂载到 scene：其运行时内容（打击 burst / 碎裂粒子 /
@@ -2032,6 +2193,31 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       scene.clear();
       // 解除命名分组内子对象挂载（共享几何/材质/纹理由既有收口处理，避免重复释放）。
       disposeSceneGroups(groups);
+      // 拍平面填充是场景初始化时独占创建的，随场景销毁显式释放。
+      if (beatPlaneFillRef.current) {
+        beatPlaneFillRef.current.geometry.dispose();
+        (beatPlaneFillRef.current.material as THREE.Material).dispose();
+        beatPlaneFillRef.current = null;
+      }
+      // 时间平面预览（边缘线 + 填充）同样独占创建。
+      if (timePlaneEdgeRef.current) {
+        timePlaneEdgeRef.current.geometry.dispose();
+        (timePlaneEdgeRef.current.material as THREE.Material).dispose();
+        timePlaneEdgeRef.current = null;
+      }
+      if (timePlaneFillRef.current) {
+        timePlaneFillRef.current.geometry.dispose();
+        (timePlaneFillRef.current.material as THREE.Material).dispose();
+        timePlaneFillRef.current = null;
+      }
+      if (timePlaneCandidatesRef.current) {
+        timePlaneCandidatesRef.current.geometry.dispose();
+        (timePlaneCandidatesRef.current.material as THREE.Material).dispose();
+        timePlaneCandidatesRef.current = null;
+      }
+      // 画布卸载只清预览与已选平面；保留勾选状态，切回 3D 后无需重新勾选。
+      timePlaneStore.setPreview(null);
+      timePlaneStore.setBeat(null);
       // 释放缓存的软边纹理——引用它们的网格已随 scene.clear() 移除（P2-4）。
       softShapeTexCache.forEach((rec) => rec.texture.dispose());
       softShapeTexCache.clear();
@@ -2052,6 +2238,245 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   const chartTimeToBeat = (tSec: number): number => {
     const m = chartRef.current.metadata;
     return secondsToBeatMultiBpm(tSec, m.bpm, m.offset || 0, m.bpmlist);
+  };
+
+  /**
+   * 时间平面选择模式：按当前指针位置算出「指针所指的深度平面」，更新预览网格与
+   * 屏幕锚点。在 3D 编辑器 + 已勾选 + 非快速制谱时生效（放置与选择工具都参与）。
+   *
+   * 映射：指针在 z=0 判定面上的世界坐标决定它「落在哪个平面矩形的边缘」。
+   * 归一化切比雪夫半径 t0 = max(|x|/3.8, |y|/2.5)；平面在深度 z 处的屏幕尺度
+   * 相对 z=0 是 `cameraZ / (cameraZ − z)`，指针正好落在该平面边缘 ⇔ 尺度 = t0。
+   * 于是越靠近画面中心（t0 越小）平面越远，正中心 = 无限远。最远限制为屏幕尺度
+   * 1/16（再远就看不清了），所以可选范围随流速变化：流速越大，同样拍数对应的
+   * 距离越大、可选档位越少。
+   */
+  /**
+   * 选择阶段：把**所有合法候选平面**画成半透明线框（只有线，没有填充）。
+   * `null` / 空数组 = 隐藏（放置阶段、自由吸附、模式未启用等）。
+   * 顶点缓冲预分配，逐帧只改 z 与颜色；一次 LineSegments 提交，避免上百个对象。
+   */
+  const drawTimePlaneCandidates = (candidates: readonly TimePlaneCandidate[] | null): void => {
+    const lines = timePlaneCandidatesRef.current;
+    if (!lines) return;
+    if (!candidates || candidates.length === 0) {
+      lines.visible = false;
+      lines.geometry.setDrawRange(0, 0);
+      return;
+    }
+    const geo = lines.geometry;
+    const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
+    const colAttr = geo.getAttribute('color') as THREE.BufferAttribute;
+    const pos = posAttr.array as Float32Array;
+    const col = colAttr.array as Float32Array;
+    const count = Math.min(candidates.length, TIME_PLANE_MAX_STEPS + 1);
+    let o = 0;
+    for (let i = 0; i < count; i++) {
+      const z = candidates[i].z;
+      _tpColor.set(beatPlaneColor(candidates[i].beat));
+      for (let v = 0; v < TP_RECT_EDGES.length; v++) {
+        pos[o] = TP_RECT_EDGES[v][0];
+        pos[o + 1] = TP_RECT_EDGES[v][1];
+        pos[o + 2] = z;
+        col[o] = _tpColor.r;
+        col[o + 1] = _tpColor.g;
+        col[o + 2] = _tpColor.b;
+        o += 3;
+      }
+    }
+    posAttr.needsUpdate = true;
+    colAttr.needsUpdate = true;
+    geo.setDrawRange(0, count * TP_RECT_EDGES.length);
+    lines.visible = true;
+  };
+
+  /** 每帧算一次拍↔深度换算与全部合法候选面；画布/相机不可用时返回 null。 */
+  const computeTimePlaneFrame = (
+    curTime: number,
+    layerCurDist: ArrayLike<number>,
+    unitPerSecond: number,
+  ): TimePlaneFrame | null => {
+    const cam = cameraRef.current;
+    const el = rendererRef.current?.domElement;
+    const rt = runtimeRef.current;
+    if (!cam || !el || !rt) return null;
+    const cameraZ = cam.position.z;
+    if (!(cameraZ > 0.1)) return null;
+
+    const md = chartRef.current.metadata;
+    const snap = Math.max(0.001, snapSubdivisionRef.current || 0.25);
+    const curBeat = Math.round(chartTimeToBeat(curTime) / snap) * snap;
+
+    const timeAt = (b: number): number => beatToSecondsMultiBpm(b, md.bpm, md.offset || 0, md.bpmlist);
+    /* 该拍所在平面的世界 z（与音符 z 同一公式）。平面按根图层流速计算：
+     * 编辑器放置的默认目标通常就在根图层，且这样不必把图层选择传进画布。 */
+    const zAt = (b: number): number =>
+      JUDGE_Z - (layerDistAt(rt, 0, timeAt(b)) - (layerCurDist[0] ?? 0)) * unitPerSecond;
+    // 平面屏幕尺度（相对 z=0）：depth0 / depth(plane)。
+    const scaleAt = (planeZ: number): number => {
+      const depth = cameraZ - planeZ;
+      return depth > 0.05 ? cameraZ / depth : 0;
+    };
+    const candidates = collectTimePlaneCandidates(
+      curBeat, snap, zAt, scaleAt, TIME_PLANE_MIN_SCALE, TIME_PLANE_MAX_STEPS,
+    );
+    return { cam, el, cameraZ, curBeat, zAt, candidates };
+  };
+
+  /**
+   * 「节拍辅助线」：候选线框缓冲的**唯一写入者**。与时间平面选择模式是否启用、
+   * 处于选择还是放置阶段、当前是什么工具**全部无关** —— 只要勾选就常驻显示。
+   * 自由吸附没有离散档位，画出来会是一整片密线，仍按原约定不显示。
+   */
+  const updateBeatGuide = (frame: TimePlaneFrame | null): void => {
+    const on = isEditorModeRef.current && beatGuideStore.getSnapshot().enabled &&
+      !isFreeSnap(snapSubdivisionRef.current);
+    drawTimePlaneCandidates(on ? frame?.candidates ?? null : null);
+  };
+
+  /** 时间平面选择模式的预览平面 / 标签 / × 锚点；不再碰辅助线缓冲。 */
+  const updateTimePlanePreview = (frame: TimePlaneFrame | null): void => {
+    const edge = timePlaneEdgeRef.current;
+    const fill = timePlaneFillRef.current;
+    if (!edge || !fill) return;
+
+    const st = timePlaneStore.getSnapshot();
+    /* 放置工具与选择工具都参与平面模式（选择工具靠它优先选中平面上的音符）；
+     * 只有快速制谱完全不受影响。 */
+    const tool = activeToolRef.current;
+    if (!isEditorModeRef.current || !st.enabled || tool === 'quick-create' || !frame) {
+      edge.visible = false;
+      fill.visible = false;
+      if (st.previewBeat !== null) timePlaneStore.setPreview(null);
+      return;
+    }
+
+    const { cam, el, cameraZ, curBeat, zAt, candidates } = frame;
+
+    let targetBeat: number;
+
+    if (st.beat !== null) {
+      /* 平面**固定在所选拍**，不随播放头变化。原先取 max(所选拍, 当前拍)，时间轴
+       * 一超过它，平面每帧都被重设到当前拍 → 位置来回跳（闪烁）、左上角拍数一直涨。
+       * 「滚过之后放置回落到当前时间」由手势层按拍数比较处理，不参与显示。 */
+      targetBeat = st.beat;
+    } else {
+      // 选择阶段：取当前指针（优先按下中的，其次最近的悬停指针）。
+      let ptr: { x: number; y: number } | null = null;
+      for (const p of pointersRef.current.values()) {
+        if (p.down) { ptr = p; break; }
+      }
+      if (!ptr) {
+        const first = pointersRef.current.values().next();
+        if (!first.done) ptr = first.value;
+      }
+      if (!ptr) {
+        edge.visible = false;
+        fill.visible = false;
+        timePlaneStore.setPreview(null);
+        return;
+      }
+
+      /* 归一化切比雪夫半径 t0：越靠中心越小、对应越远的平面。从候选中取第一个
+       * 「不比指针所指更近」的；全都不够远时取最远那个合法平面。 */
+      const t0 = Math.max(Math.abs(ptr.x) / PLANE_HALF_X, Math.abs(ptr.y) / PLANE_HALF_Y);
+      targetBeat = pickTimePlaneTarget(candidates, t0) ?? curBeat;
+    }
+
+    const planeZ = zAt(targetBeat);
+    const color = beatPlaneColor(targetBeat);
+    edge.position.set(0, 0, planeZ);
+    (edge.material as THREE.LineBasicMaterial).color.set(color);
+    edge.visible = true;
+    fill.position.set(0, 0, planeZ);
+    (fill.material as THREE.MeshBasicMaterial).color.set(color);
+    // z=0 时判定面本身已有网格，不再叠一层填充（边缘线仍留作「已对准当前平面」提示）。
+    fill.visible = Math.abs(planeZ - JUDGE_Z) > 1e-3;
+
+    /* 拍数标签与 × 组成一行，钉在**平面右上角的上方**：× 右对齐平面右边缘，
+     * 标签紧贴按钮左侧（DOM 侧以 translate(-100%,-100%) 把右下角贴到锚点）。
+     * 平面过时（早于当前拍）或已越过相机导致投影翻转时，整行固定到屏幕右上角 ——
+     * 不再跟着翻转的投影「飞回画面中间并反向」。 */
+    const vpW = el.clientWidth;
+    const vpH = el.clientHeight;
+    const pad = 12;
+    const BTN_W = 24;      // × 按钮边长（w-6 / h-6）
+    const BTN_H = 24;
+    const GAP = 6;         // 标签与按钮的间距
+    const LABEL_W = 112;   // 标签估算宽度，仅用于左边界夹取
+    const outdated = targetBeat < curBeat - 1e-6;
+    const camDepth = cameraZ - planeZ;
+
+    // 默认值 = 屏幕右上角（过时 / 投影失效时使用）。
+    let anchorX = vpW - pad;
+    let anchorY = pad + BTN_H;
+    if (!outdated && camDepth > 0.05) {
+      _tpProj.set(PLANE_HALF_X, PLANE_HALF_Y, planeZ).project(cam);
+      if (Number.isFinite(_tpProj.x) && Number.isFinite(_tpProj.y)) {
+        anchorX = (_tpProj.x * 0.5 + 0.5) * vpW;
+        anchorY = (1 - (_tpProj.y * 0.5 + 0.5)) * vpH - 6;
+      }
+    }
+    // 整行（标签 + 间隙 + 按钮）始终留在视口内。
+    anchorX = Math.min(vpW - pad, Math.max(BTN_W + GAP + LABEL_W + pad, anchorX));
+    anchorY = Math.min(vpH - pad, Math.max(BTN_H + pad, anchorY));
+
+    timePlaneStore.setPreview({
+      beat: targetBeat,
+      refBeat: curBeat,
+      planeZ,
+      // 标签右下角：紧贴按钮左侧，与按钮底边对齐。
+      labelX: anchorX - BTN_W - GAP,
+      labelY: anchorY,
+      // × 右下角：右对齐平面右边缘、贴在平面上方。
+      handleX: anchorX,
+      handleY: anchorY,
+    });
+  };
+
+  /**
+   * 时间平面选择阶段：把「当前预览平面上已有的音符」临时框起来。
+   *
+   * 只做视觉提示，不写入 `selectionStore` —— 平面一旦确认（`beat !== null`）就全部
+   * 隐藏。逐个单位比对**吸附后的拍数**（与放置判据同一精度），所以同一拍上的
+   * 头节点与 slide 子节点都会被框住。
+   */
+  const updatePlaneHintGizmos = (
+    layerCurDist: ArrayLike<number>,
+    unitPerSecond: number,
+  ): void => {
+    const pool = planeHintGizmosRef.current;
+    if (pool.length === 0) return;
+    const tp = timePlaneStore.getSnapshot();
+    const selecting = isEditorModeRef.current && tp.enabled && tp.beat === null &&
+      activeToolRef.current !== 'quick-create' && tp.previewBeat !== null;
+
+    let mi = 0;
+    if (selecting) {
+      const target = tp.previewBeat as number;
+      const rt = runtimeRef.current;
+      const sp = speedPointsRef.current;
+      for (const n of resolvedRef.current) {
+        if (mi >= pool.length) break;
+        const nodes = n.resolvedNodes ?? [];
+        /* 头节点（k = -1）与每个 slide 子节点是独立的「单位」，各自判断拍数。 */
+        for (let k = -1; k < nodes.length; k++) {
+          if (mi >= pool.length) break;
+          const unit = k < 0 ? n : nodes[k];
+          if (Math.abs(normalizePlaceBeat(unit.beat) - target) > 1e-9) continue;
+          const dist = rt
+            ? layerDistAt(rt, n.layerIdx, unit.timeSec)
+            : getScrollDistance(unit.timeSec, sp);
+          const gz = JUDGE_Z - (dist - (layerCurDist[n.layerIdx] ?? 0)) * unitPerSecond;
+          const off = offOf(n);
+          const g = pool[mi++];
+          g.geometry = selGizmoGeoFor(n.type);
+          g.position.set(unit.x + off.x, unit.y + off.y, gz + 0.1);
+          g.visible = true;
+        }
+      }
+    }
+    for (; mi < pool.length; mi++) pool[mi].visible = false;
   };
 
   /* 吸附步长 / 轨迹插值 / 分类阈值已迁至 ../systems/quickCreate（3D 与 2D 共用）。 */
@@ -2155,7 +2580,15 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       pointerDownStartRef.current = null;
       // Mark a pending final commit so the next tick persists the last live
       // position to React state (only if a real drag actually happened).
-      if (isDraggingRef.current) dragFinalCommitRef.current = true;
+      const wasDragging = isDraggingRef.current;
+      // 单选：点在已选中音符上但没有拖动 = 再次点击 → 取消选中。
+      if (!wasDragging && clickSelectedRef.current) {
+        clickSelectedRef.current = false;
+        liveDragStore.clear();
+        onSelectEditorNoteRef.current?.(null);
+      }
+      // 多选抓取即使没移动也要进 tick 收尾块，才能补做「单击取消选中」。
+      if (wasDragging || multiDragUnitsRef.current) dragFinalCommitRef.current = true;
       isDraggingRef.current = false;
     }
   };
@@ -2307,6 +2740,35 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     return arr;
   };
 
+  /**
+   * 把「z=0 判定面上的指针交点」沿相机射线重映射到深度 z 的平面。
+   * `updatePointer` 求交的是固定 z=0 平面；3D 里音符分布在各自 z，直接拿 z=0
+   * 交点去比位置，会与画面上「看到的」音符位置错位。相机、指针、目标点三点共线，
+   * 线性外推/内插即可，不必再建一次 Raycaster：t = (cam.z − z)/(cam.z − 0)。
+   */
+  const pointerAtDepth = (x: number, y: number, z: number): { x: number; y: number } => {
+    const cam = cameraRef.current?.position;
+    if (!cam || Math.abs(cam.z) < 1e-6) return { x, y };
+    const t = (cam.z - z) / cam.z;
+    // 音符跑到相机背后时 t ≤ 0，线性外推会把坐标翻到另一侧；返回 NaN 让命中
+    // 比较自然落空（这些音符本就在渲染窗口外，不该被点到）。
+    if (!(t > 0) || !Number.isFinite(t)) return { x: NaN, y: NaN };
+    return { x: cam.x + (x - cam.x) * t, y: cam.y + (y - cam.y) * t };
+  };
+
+  /** 音符（或其 slide 子节点在 timeSec）的深度 z，按其**所属图层**时间轴计算。
+   *  图层有独立流速，同一时刻不同图层的 layerCurDist 不同 —— 不能简单用
+   *  (note.timeSec − curTime) 代替，否则有图层变速时平面会画错深度。 */
+  const noteDepthAt = (n: PreparedNote, timeSec: number): number => {
+    const rt = runtimeRef.current;
+    const li = n.layerIdx ?? 0;
+    const noteDist = rt
+      ? layerDistAt(rt, li, timeSec)
+      : getScrollDistance(timeSec, speedPointsRef.current);
+    const d = editorDepthRef.current;
+    return JUDGE_Z - (noteDist - (d.layerCurDist[li] ?? 0)) * d.unitPerSecond;
+  };
+
   const judgeCtx: JudgeSystemContext = {
     sceneRef, groupsRef, sizeScaleRef, defaultSkinJudgeWidthRef, activeBurstsRef,
     allowHitEffectsRef, speedRef, particleSpriteRef, shatterSystemsRef,
@@ -2314,11 +2776,14 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     onJudgementRef, slideStateRef, playStartTimeRef, pointersRef, autoPlayRef,
     resolvedRef, isPlayingRef, isPausedRef, gameTimeRef, activeToolRef,
     onPlaceEditorNoteRef, onSelectEditorNoteRef, isDraggingRef,
+    isMultiSelectRef, multiDragUnitsRef, multiDragGrabIdRef, clickSelectedRef,
     getAllNodes: getAllNodesEff,
     getEffectivePos: (n: PreparedNote) => {
       const off = offOf(n);
       return off.x === 0 && off.y === 0 ? n : { x: n.x + off.x, y: n.y + off.y };
     },
+    pointerAtDepth,
+    noteDepthAt,
     dispatchNoteTrigger,
     getLandingPos: (n: PreparedNote, childIdx?: number) => {
       // PreparedNote 本体不会被嵌入偏移（嵌入只发生在 getAllNodes 的缓存副本里），
@@ -2527,6 +2992,24 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     const layerCurDist = updateLayerCurDist(runtimeRef.current, curTime);
     const globalSpeed = speedRef.current;
     const unitPerSecond = WORLD_UNITS_PER_SECOND * globalSpeed; // scale: 1 "1x-second" = 36 world units * globalSpeed
+    // 编辑器点击/拖拽发生在 tick 之外，缓存本帧深度参数供 noteDepthAt 复用。
+    editorDepthRef.current.layerCurDist = layerCurDist;
+    editorDepthRef.current.unitPerSecond = unitPerSecond;
+    /* 时间平面相关的每帧可视：候选面换算只算一次，再分别驱动两个互不依赖的功能。
+     * 任一功能开启（或处于编辑器模式）时才计算，避免平时做无谓的档位枚举。 */
+    const needFrame = isEditorModeRef.current && (
+      beatGuideStore.getSnapshot().enabled ||
+      (timePlaneStore.getSnapshot().enabled && activeToolRef.current !== 'quick-create')
+    );
+    const tpFrame = needFrame
+      ? computeTimePlaneFrame(curTime, layerCurDist, unitPerSecond)
+      : null;
+    // 节拍辅助线：勾选即常驻（唯一写入候选线框缓冲）。
+    updateBeatGuide(tpFrame);
+    // 时间平面选择模式：按指针位置刷新预览平面与标签 / × 锚点。
+    updateTimePlanePreview(tpFrame);
+    // 选择阶段：把该平面已有的音符临时框出来（确认平面后自动消失）。
+    updatePlaneHintGizmos(layerCurDist, unitPerSecond);
     const notes = resolvedRef.current;
     const colorHex = currentNoteColorRef.current || chartRef.current.metadata.noteColor || '#00f0ff';
 
@@ -2582,32 +3065,53 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     lastCurTimeRef.current = curTime;
 
     // Editor drag — only the pointer that initiated the drag may move the note.
-    if (isEditorModeRef.current && selectionStore.getSnapshot().focus && dragPointerIdRef.current !== null && pointerDownStartRef.current) {
+    // 多选批量拖拽以被抓住的单位为锚（focus 可能被框选/marquee 清空），不再只读 focus。
+    /* 时间平面选择阶段：这次按下/拖动只用于确定平面，不能拖动已选中的音符。 */
+    const tpNow = timePlaneStore.getSnapshot();
+    const tpSelecting = tpNow.enabled && tpNow.beat === null
+      && activeToolRef.current !== 'quick-create';
+    const multiUnits = multiDragUnitsRef.current;
+    const multiGrabId = multiDragGrabIdRef.current;
+    const dragSelId = (multiUnits && multiUnits.length > 0 && multiGrabId)
+      ? multiGrabId
+      : selectionStore.getSnapshot().focus;
+    if (isEditorModeRef.current && !tpSelecting && dragSelId && dragPointerIdRef.current !== null && pointerDownStartRef.current) {
       const dragPointer = pointersRef.current.get(dragPointerIdRef.current);
       if (dragPointer && dragPointer.down) {
         const dDragX = dragPointer.x - pointerDownStartRef.current.x;
         const dDragY = dragPointer.y - pointerDownStartRef.current.y;
         if (Math.sqrt(dDragX * dDragX + dDragY * dDragY) > DRAG_START_THRESHOLD) {
           isDraggingRef.current = true;
-          const clampedX = Math.round(clampPlaneX(dragPointer.x) * 10) / 10;
-          const clampedY = Math.round(clampPlaneY(dragPointer.y) * 10) / 10;
+          const dragHead = noteIndexRef.current.get(dragSelId.split('#')[0]);
+          const dragHash = dragSelId.indexOf('#');
+          const dragUnit = dragHead
+            ? (dragHash >= 0
+                ? dragHead.resolvedNodes?.[parseInt(dragSelId.slice(dragHash + 1)) - 1]
+                : dragHead)
+            : undefined;
+          // 被拖单位自己的时间：既决定它所在的深度平面，也决定图层偏移的取值时刻。
+          const dragT = dragUnit && typeof dragUnit.timeSec === 'number'
+            ? dragUnit.timeSec
+            : (dragHead?.timeSec ?? 0);
+          /* 用「看到的实际位置」拖拽：把 z=0 判定面上的指针交点沿相机射线重映射到
+           * 该音符所在的 z 平面，再夹到判定面范围。固定 z=0 交点会让远处音符在
+           * 拖动时明显跳位；深度按所属图层时间轴算（含图层变速）。 */
+          const atNotePlane = dragHead
+            ? pointerAtDepth(dragPointer.x, dragPointer.y, noteDepthAt(dragHead, dragT))
+            : { x: dragPointer.x, y: dragPointer.y };
+          // 音符跑到相机背后时重映射无解（NaN）：退回 z=0 交点，绝不把 NaN 写进谱面。
+          const safeX = Number.isFinite(atNotePlane.x) ? atNotePlane.x : dragPointer.x;
+          const safeY = Number.isFinite(atNotePlane.y) ? atNotePlane.y : dragPointer.y;
+          const clampedX = Math.round(clampPlaneX(safeX) * 10) / 10;
+          const clampedY = Math.round(clampPlaneY(safeY) * 10) / 10;
           // 图层偏移：拖动写回的是**存储坐标 base**（编辑态所见 = 合成后落点，
           // 故 base = 显示位置 − 该音符图层在「被拖动单位自己的时间」的偏移；
           // slide 子节点各自有自己的 timeSec，不能沿用头节点的）。
-          const dragSelId = selectionStore.getSnapshot().focus || '';
-          const dragHead = noteIndexRef.current.get(dragSelId.split('#')[0]);
           let dragOff = ZERO_OFF;
           if (dragHead) {
             const dragTree = layerTreeRef.current;
             if (dragTree && isEditorModeRef.current) {
-              const dragHash = dragSelId.indexOf('#');
-              const dragUnit =
-                dragHash >= 0
-                  ? dragHead.resolvedNodes?.[parseInt(dragSelId.slice(dragHash + 1)) - 1]
-                  : dragHead;
-              const dragT =
-                dragUnit && typeof dragUnit.timeSec === 'number' ? dragUnit.timeSec : dragHead.timeSec;
-              dragOff = layerOffsetAt(dragTree, layerIdxOf(dragHead), typeof dragT === 'number' ? dragT : 0);
+              dragOff = layerOffsetAt(dragTree, layerIdxOf(dragHead), dragT);
             } else {
               dragOff = offOf(dragHead);
             }
@@ -2622,15 +3126,34 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
           // the main thread (single-digit FPS during fast drags, even on flagship
           // Android). The mesh still follows the pointer perfectly every frame via
           // this live override, so the drag looks smooth.
-          liveMoveResolvedNote(noteIndexRef.current, dragSelId, dragStoredX, dragStoredY);
-          dragLiveXRef.current = dragStoredX;
-          dragLiveYRef.current = dragStoredY;
-          // Push the live position to the editor side panel so its x/y inputs
-          // update in real time during the drag. This only re-renders the panel
-          // (it subscribes to the store); it does NOT touch React chart state or
-          // re-render this canvas. Dedup inside the store keeps notifications to
-          // one per visible grid-step change.
-          liveDragStore.set({ id: dragSelId, x: dragStoredX, y: dragStoredY });
+          if (multiUnits && multiUnits.length > 0) {
+            /* 多选批量：以被抓单位起始显示位置算统一增量，逐个按自身图层偏移反解
+             * base 并钳制，保持选中项相对间距；权威提交只在松手时做一次。 */
+            const grab = multiUnits.find((u) => u.id === multiGrabId) ?? multiUnits[0];
+            const grabHead = noteIndexRef.current.get(grab.id.split('#')[0]);
+            const grabOff = grabHead ? offOf(grabHead) : ZERO_OFF;
+            const dx = clampedX - (grab.x + grabOff.x);
+            const dy = clampedY - (grab.y + grabOff.y);
+            const shifted = shiftMultiDragUnits(multiUnits, dx, dy, (u) => {
+              const head = noteIndexRef.current.get(u.id.split('#')[0]);
+              return head ? offOf(head) : ZERO_OFF;
+            });
+            for (const u of shifted) {
+              liveMoveResolvedNote(noteIndexRef.current, u.id, u.x, u.y);
+              liveDragStore.set({ id: u.id, x: u.x, y: u.y });
+            }
+            multiDragPositionsRef.current = shifted;
+          } else {
+            liveMoveResolvedNote(noteIndexRef.current, dragSelId, dragStoredX, dragStoredY);
+            dragLiveXRef.current = dragStoredX;
+            dragLiveYRef.current = dragStoredY;
+            // Push the live position to the editor side panel so its x/y inputs
+            // update in real time during the drag. This only re-renders the panel
+            // (it subscribes to the store); it does NOT touch React chart state or
+            // re-render this canvas. Dedup inside the store keeps notifications to
+            // one per visible grid-step change.
+            liveDragStore.set({ id: dragSelId, x: dragStoredX, y: dragStoredY });
+          }
         }
       }
     }
@@ -2640,11 +3163,20 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     // drag, so the full chart is never re-resolved mid-move).
     /* 先取一次快照再判空：TS 无法跨 getSnapshot() 调用做窄化。 */
     const commitSelId = selectionStore.getSnapshot().focus;
-    if (dragFinalCommitRef.current && commitSelId) {
+    if (dragFinalCommitRef.current) {
       dragFinalCommitRef.current = false;
-      if (!Number.isNaN(dragLiveXRef.current)) {
+      const positions = multiDragPositionsRef.current;
+      if (positions && positions.length > 0) {
+        onMoveEditorNotesRef.current?.(positions);
+      } else if (multiUnits && multiGrabId) {
+        // 抓取已选中音符但没有真正拖动 = 单击 → toggle 取消选中。
+        onSelectEditorNoteRef.current?.(multiGrabId);
+      } else if (commitSelId && !Number.isNaN(dragLiveXRef.current)) {
         onMoveEditorNoteRef.current?.(commitSelId, dragLiveXRef.current, dragLiveYRef.current);
       }
+      multiDragUnitsRef.current = null;
+      multiDragGrabIdRef.current = null;
+      multiDragPositionsRef.current = null;
       // Drop the live override now that the authoritative position is committed
       // to React state; the panel will show the committed value from `chart`.
       liveDragStore.clear();
@@ -2652,6 +3184,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
 
     // Selection gizmo — supports slide child ids "id#i", positioned at the node's own depth.
     const selGizmo = selectionGizmoRef.current;
+    let focusAnchorWritten = false;
     if (selGizmo) {
       let placed = false;
       /* 同上：先取快照再判空，避免跨调用丢失窄化。 */
@@ -2665,25 +3198,77 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
         const exact = hashIdx >= 0 ? noteIndexRef.current.get(selId) : undefined;
         const n = exact ?? noteIndexRef.current.get(base);
         if (n) {
-          let px = n.x, py = n.y, pt = n.timeSec;
+          let px = n.x, py = n.y, pt = n.timeSec, pb = n.beat;
           if (!exact && childIdx >= 1 && n.resolvedNodes && n.resolvedNodes[childIdx - 1]) {
             const c = n.resolvedNodes[childIdx - 1];
-            px = c.x; py = c.y; pt = c.timeSec;
+            px = c.x; py = c.y; pt = c.timeSec; pb = c.beat;
           }
           // 按音符**所属图层**的时间轴取滚动距离（图层流速已积分在内）。
           const rtG = runtimeRef.current;
           const noteScrollDist = rtG ? layerDistAt(rtG, n.layerIdx, pt) : getScrollDistance(pt, speedPointsRef.current);
           const gz = JUDGE_Z - (noteScrollDist - layerCurDist[n.layerIdx]) * unitPerSecond;
+          /* 拍平面填充画在音符真正所在的深度平面（gz 已含图层流速），颜色按该单位的
+           * 拍数。图层偏移影响 (x,y) 显示位置与 gz，拍数本身不受偏移影响。
+           * z ≠ JUDGE_Z 才显示；z=0 时判定面本身已有网格，无需额外提示。 */
+          /* 拍平面填充只在**单选**（集合恰好 1 个）时显示：多选时多个平面叠色
+           * 反而看不清，多选本身已有逐个音符的黄色框做提示。 */
+          const beatPlaneFill = beatPlaneFillRef.current;
+          if (beatPlaneFill) {
+            beatPlaneFill.position.set(0, 0, gz);
+            (beatPlaneFill.material as THREE.MeshBasicMaterial).color.set(beatPlaneColor(pb));
+            beatPlaneFill.visible =
+              selectionStore.getSnapshot().ids.length === 1 && Math.abs(gz - JUDGE_Z) > 1e-3;
+          }
           // gizmo 必须贴着「合成后」的音符位置（slide 子节点沿用头节点图层）。
           const off = offOf(n);
+          // 形状随音符类型（tap 方 / touch 圆 / slide 菱形），与 2D-lite 一致。
+          selGizmo.geometry = selGizmoGeoFor(n.type);
           selGizmo.position.set(px + off.x, py + off.y, gz + 0.1);
           selGizmo.visible = true;
           (selGizmo.material as THREE.LineBasicMaterial).opacity = 0.9;
           placed = true;
+          /* 同一位置再用主相机投影一次，供 DOM 浮层定位（判定面固定 JUDGE_Z 的
+           * storyboard projector 不含音符深度，远处音符会错位，故必须在此算）。 */
+          const cam = cameraRef.current;
+          const el = rendererRef.current?.domElement;
+          if (cam && el) {
+            _selScreenProj.set(px + off.x, py + off.y, gz).project(cam);
+            const sx = (_selScreenProj.x * 0.5 + 0.5) * el.clientWidth;
+            const sy = (1 - (_selScreenProj.y * 0.5 + 0.5)) * el.clientHeight;
+            /* 只有音符仍「可见」时才写锚点：过时的音符（timeSec 已过判定时刻）、
+             * 跑到相机背后或投影出视口的音符，都不该把浮层钉在屏幕外。不写锚点时
+             * 末尾会把 perspective 置 null，浮层退回左上角（与 2D-lite 一致）。 */
+            const anchorVisible =
+              pt >= curTime - 0.05 &&
+              cam.position.z - gz > 0.1 &&
+              _selScreenProj.z >= -1 && _selScreenProj.z <= 1 &&
+              sx >= 0 && sx <= el.clientWidth &&
+              sy >= 0 && sy <= el.clientHeight;
+            if (anchorVisible) {
+              /* 同一 gz 再投影一个「半宽」点，实测该深度下音符的屏幕宽度。
+               * 透视相机下 z 越接近相机（越接近屏幕平面）音符越大，DOM 浮层左右
+               * 两列必须按此宽度分得更开，否则会压在放大的音符上；固定 z=0 配方
+               * 漏掉的正是这个变化。固定 z 下屏幕 x 对世界 x 线性，故两点差即宽度。 */
+              const halfWorld = (TAP_SIZE / 2) * sizeScaleRef.current;
+              _selScreenProj.set(px + off.x + halfWorld, py + off.y, gz).project(cam);
+              const edgeX = (_selScreenProj.x * 0.5 + 0.5) * el.clientWidth;
+              const rawW = Math.abs(edgeX - sx) * 2;
+              const noteW = Number.isFinite(rawW) ? Math.min(400, rawW) : undefined;
+              noteAnchorStore.set('perspective', { id: selId, x: sx, y: sy, noteW });
+              focusAnchorWritten = true;
+            }
+          }
         }
       }
-      if (!placed) selGizmo.visible = false;
+      if (!placed) {
+        selGizmo.visible = false;
+        if (beatPlaneFillRef.current) beatPlaneFillRef.current.visible = false;
+      }
     }
+    if (!isEditorModeRef.current && beatPlaneFillRef.current) {
+      beatPlaneFillRef.current.visible = false;
+    }
+    if (!focusAnchorWritten) noteAnchorStore.set('perspective', null);
 
     // Multi-select gizmos: gold outline at each EXACTLY selected unit
     // (head id or child id "id#i"), independent selection. Only editor mode
@@ -2715,6 +3300,8 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
         const gz = JUDGE_Z - (noteScrollDist - layerCurDist[n.layerIdx]) * unitPerSecond;
         const off = offOf(n);
         const g = multiGizmos[mi++];
+        // 多选框同样按音符类型取形状（与单选框、2D-lite 一致）。
+        g.geometry = selGizmoGeoFor(n.type);
         g.position.set(px + off.x, py + off.y, gz + 0.1);
         g.visible = true;
         if (mi >= multiGizmos.length) break;
@@ -3014,6 +3601,9 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
           const naturalA = _vNaturalA.set(allNodes[i].x, allNodes[i].y, _slideZs[i]);
           const naturalB = _vNaturalB.set(allNodes[i + 1].x, allNodes[i + 1].y, _slideZs[i + 1]);
           const pipe = sm.pipes[i];
+          // 本段的 x/y 独立缓动曲线。二维类型下 (x,y) 轨迹是弧线，判定面的
+          // 截断点与裁剪面法线都必须按同一对曲线求，否则视觉管道与命中盒错位。
+          const segPair = easingXY(allNodes[i + 1].easing ?? 'linear');
 
           // In gameplay, a completed destination node retires its incoming pipe.
           if (!isEditorModeRef.current && (nextJudged || Math.max(naturalA.z, naturalB.z) < spawnLimit)) {
@@ -3063,8 +3653,13 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
               1
             );
             // Reuse scratch vector instead of naturalA.clone().
-            _vCrossPoint.copy(naturalA).lerp(naturalB, t);
-            _vCrossPoint.z = JUDGE_Z;
+            // 判定面截断点要落在**缓动曲线**上（原来按 A→B 直线 lerp，对 sine-*
+            // 就与可见管道不一致，二维弧线下偏差更大）。t 是时间进度 τ。
+            _vCrossPoint.set(
+              naturalA.x + (naturalB.x - naturalA.x) * segPair.x(t),
+              naturalA.y + (naturalB.y - naturalA.y) * segPair.y(t),
+              JUDGE_Z,
+            );
             crossPoint = _vCrossPoint;
           }
 
@@ -3117,9 +3712,8 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
           const tA = allNodes[i].timeSec, tB = allNodes[i + 1].timeSec;
           const segDur = Math.max(1e-4, tB - tA);
           const tau = THREE.MathUtils.clamp((curTime - tA) / segDur, 0, 1);
-          const ease = EASING_FNS[allNodes[i + 1].easing ?? 'linear'] ?? EASING_FNS.linear;
-          const e = ease(tau);
           const ex = bx - ax, ey = by - ay;
+          const eX = segPair.x(tau), eY = segPair.y(tau);
           // A speed_change event strictly between A and B makes the segment's Z
           // non-linear in τ. In that case sample the true scroll-distance profile so the
           // pipe length / playhead honour the speed change; otherwise fall back to the
@@ -3139,20 +3733,21 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
             : undefined;
           const localZ = (tauN: number) => (zAt ? zAt(tauN) : (bz - az) * tauN);
           // Playhead = point on the eased curve at the current linear-time fraction τ.
-          // X/Y follow `ease(τ)`; Z follows the scroll-distance profile above. The clip
-          // plane passes through G(τ) with the curve TANGENT as its normal, so the cut
-          // stays perpendicular to the tube and tracks the playhead exactly. (Placing the
-          // cut along the straight A→B segment by ease(τ)·segLen mislocates the
-          // truncation and makes it stretch whenever the pipe bows in X/Y.)
-          const eLo = ease(Math.max(0, tau - 0.005));
-          const eHi = ease(Math.min(1, tau + 0.005));
+          // X follows fx(τ), Y follows fy(τ); Z follows the scroll-distance profile.
+          // The clip plane passes through G(τ) with the curve TANGENT as its normal,
+          // so the cut stays perpendicular to the tube and tracks the playhead exactly.
+          // 切线要对**各自的**曲线求数值导数：二维类型下 dx/dτ 与 dy/dτ 不同。
+          const tLo = Math.max(0, tau - 0.005);
+          const tHi = Math.min(1, tau + 0.005);
+          const eXLo = segPair.x(tLo), eXHi = segPair.x(tHi);
+          const eYLo = segPair.y(tLo), eYHi = segPair.y(tHi);
           const zNow = az + localZ(tau);
-          const zLo = az + localZ(Math.max(0, tau - 0.005));
-          const zHi = az + localZ(Math.min(1, tau + 0.005));
-          _vConsP.set(ax + ex * e, ay + ey * e, zNow);
+          const zLo = az + localZ(tLo);
+          const zHi = az + localZ(tHi);
+          _vConsP.set(ax + ex * eX, ay + ey * eY, zNow);
           pipe.judgePlane.normal.set(
-            ex * (eHi - eLo) / 0.01,
-            ey * (eHi - eLo) / 0.01,
+            ex * (eXHi - eXLo) / 0.01,
+            ey * (eYHi - eYLo) / 0.01,
             (zHi - zLo) / 0.01,
           ).normalize();
           pipe.judgePlane.constant = -pipe.judgePlane.normal.dot(_vConsP);
@@ -3621,6 +4216,12 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
            （否则没有配对的 pointerup，悬停态与 QC 轨迹会残留）。 */
         if (shouldDeselectOnRightClick(e.button, !!isEditorModeRef.current, activeToolRef.current)) {
           e.preventDefault();
+          /* 时间平面选择模式：没有选中音符时右键 = 退回「选择平面」阶段
+           *（与点击平面右上角的 × 等效）。 */
+          const tp = timePlaneStore.getSnapshot();
+          if (tp.enabled && tp.beat !== null && selectionStore.getSnapshot().focus === null) {
+            timePlaneStore.setBeat(null);
+          }
           onSelectEditorNoteRef.current?.(null);
           return;
         }
@@ -3650,6 +4251,10 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
           e.preventDefault();
           return;
         }
+        /* 捕获指针：编辑器拖拽 / 游玩手势可能在画布外的其它控件上松开，没有
+         * capture 时 pointerup 不会回到本容器，pointersRef 里的 down 会一直残留
+         * （表现为「还按着，要再点一下才恢复」）。QC 分支已单独捕获，这里补全。 */
+        (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
         /* pointerId 透传给判定层：故事板的判定拦截（§3.7 v3）在 tap 判定入口收口，
            指针本身仍留在 pointersRef 里（故事板要靠它画反馈），过滤只发生在判定侧。 */
         handlePointerInteraction(p.x, p.y, e.pointerId);
@@ -3698,6 +4303,20 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
         }
       }}
       onPointerUp={(e) => {
+        /* 时间平面选择模式：抬起那一刻确定所指平面（抬起而非按下，兼容触屏）。
+         * 只在该模式的选择阶段 + 放置工具下生效。 */
+        {
+          const tp = timePlaneStore.getSnapshot();
+          /* 放置工具与选择工具都要能选平面（快速制谱除外）—— 之前只放行放置工具，
+           * 导致选择工具下「松手没反应」，只能看不能选。 */
+          if (
+            isEditorModeRef.current && tp.enabled &&
+            activeToolRef.current !== 'quick-create' &&
+            tp.beat === null && tp.previewBeat !== null
+          ) {
+            timePlaneStore.setBeat(tp.previewBeat);
+          }
+        }
         const inQC = isEditorModeRef.current && activeToolRef.current === 'quick-create';
         const track = inQC ? qcTracksRef.current.get(e.pointerId) : undefined;
         if (track) {
@@ -3711,10 +4330,15 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
           qcTracksRef.current.delete(e.pointerId);
         }
         removePointer(e.pointerId);
+        const host = e.currentTarget as HTMLElement;
+        // pointerup 后浏览器通常已自动释放；只在仍捕获时显式释放，避免抛 NotFoundError。
+        if (host.hasPointerCapture?.(e.pointerId)) host.releasePointerCapture(e.pointerId);
       }}
       onPointerCancel={(e) => {
         qcTracksRef.current.delete(e.pointerId);
         removePointer(e.pointerId);
+        const host = e.currentTarget as HTMLElement;
+        if (host.hasPointerCapture?.(e.pointerId)) host.releasePointerCapture(e.pointerId);
       }}
       onPointerLeave={(e) => {
         // 拖拽中的指针（slide/编辑器）不在此移除，否则指针离开元素即中断判定。

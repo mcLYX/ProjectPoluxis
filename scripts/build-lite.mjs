@@ -42,7 +42,7 @@ const enableServer = !argv.includes('--no-server') && process.env.LITE_SERVER !=
  *    - chartSchema.ts   : chart validation / normalization (one rule set for both)
  *    - demoCharts.ts    : built-in demo charts (one dataset for both)
  *    - beatTime.ts      : chart *resolution* (beat→sec, slide/node expansion, …)
- *    - easing.ts        : EASING_FNS (slide pipe easing)
+ *    - easing.ts        : EASING_FNS / EASING_XY_FNS + easingXY (slide pipe easing)
  *    - layers.ts        : 图层树 + offset / speed / noteColor 三通道合成
  *    - triggers.ts      : 音符触发器（§3.4）的纯解析（动作 → 事件）
  *    - slideJudge.ts    : slide 链式判定的纯逻辑核心（外部能力经 SlideJudgeDeps 注入）

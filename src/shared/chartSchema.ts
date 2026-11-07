@@ -16,8 +16,21 @@
 /** Easing identifiers valid in chart `easing` fields.
  *  SINGLE SOURCE OF TRUTH — src/utils/easing.ts and the Lite build both read
  *  this (the Lite build inlines it via scripts/build-lite.mjs). Do NOT redefine
- *  EASING_TYPES anywhere else. */
-export var EASING_TYPES = ['linear', 'sine-in', 'sine-out', 'sine-io'] as const;
+ *  EASING_TYPES anywhere else.
+ *
+ *  前 4 个是标量缓动（x/y 同曲线，也可用于时间过渡）；后 6 个是**二维轨迹缓动**
+ *  （x/y 曲线不同或只作用单轴，见 shared/easing.ts 的 EASING_XY_FNS）。
+ *  note / slide 子节点与 `offset_change`（二维偏移过渡）都用全量 10 种；
+ *  `speed_change` 斜坡 / 背景切换等标量时间过渡才用 `SCALAR_EASING_TYPES`。 */
+export var EASING_TYPES = [
+  'linear', 'sine-in', 'sine-out', 'sine-io',
+  'xiyo', 'xoyi',
+  'xsine-in', 'xsine-out', 'ysine-in', 'ysine-out',
+] as const;
+
+/** 可用于**标量**时间过渡语境（speed_change 斜坡 / 背景切换）的缓动。
+ *  offset_change 过渡的是二维 (offsetX, offsetY)，应使用全量 EASING_TYPES。 */
+export var SCALAR_EASING_TYPES = ['linear', 'sine-in', 'sine-out', 'sine-io'] as const;
 
 var DEFAULT_BPM = 140;
 

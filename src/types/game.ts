@@ -69,14 +69,29 @@ export interface SkinImageSet {
   projection?: CanvasImageSource;
 }
 
-/** Easing curve for the segment connecting a slide node to its previous node.
+/** Easing curve for the segment connecting a note to its previous node.
+ *
+ *  标量 4 种（x/y 共用同一条曲线，(x,y) 轨迹仍是 A→B 直线，只有「位置对时间」
+ *  的速度曲线不同；也可用于事件 / 图层的时间过渡）：
  *  - 'linear'  : straight line (default).
  *  - 'sine-in' : curve leaves the previous node perpendicularly, then bends in
  *                (slow "ease-in" start) — visually a smooth entry.
  *  - 'sine-out': straight start, perpendicular exit (smooth "ease-out" end).
  *  - 'sine-io' : perpendicular at both ends (smooth S-curve).
+ *
+ *  二维 6 种（x/y 曲线不同 → (x,y) 轨迹变成**平面弧线**，见
+ *  `shared/easing.ts` 的 `EASING_XY_FNS`）：
+ *  - 'xiyo' / 'xoyi'      : x=sine-in,y=sine-out / 反之；
+ *  - 'xsine-in' / 'xsine-out' : 仅 x 非线性，y 线性；
+ *  - 'ysine-in' / 'ysine-out' : 仅 y 非线性，x 线性。
+ *  speed_change / 背景切换等标量时间过渡语境下这些名字会退化为 linear；
+ *  offset_change 是二维偏移过渡，x/y 曲线分别作用于 offsetX / offsetY。
+ *
  *  Used by the slide pipe renderer to bend the pipe between two nodes. */
-export type EasingType = 'linear' | 'sine-in' | 'sine-out' | 'sine-io';
+export type EasingType =
+  | 'linear' | 'sine-in' | 'sine-out' | 'sine-io'
+  | 'xiyo' | 'xoyi'
+  | 'xsine-in' | 'xsine-out' | 'ysine-in' | 'ysine-out';
 
 export type EventType =
   | 'speed_change'

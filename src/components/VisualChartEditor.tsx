@@ -4,9 +4,9 @@ import { GlassDropdown } from './GlassDropdown';
 import { ChartData, NoteData, EventData, EventType, BpmPoint, EasingType, NoteType, SlideNodeData, NOTE_X_RANGE, NOTE_Y_RANGE, LayerData, NoteTrigger, TriggerAction } from '../types/game';
 import { exportChartJson, parseAndValidateChart } from '../utils/chartParser';
 import { countPlayableNotes, getMaxBeat, beatToSecondsMultiBpm } from '../utils/beatTime';
-import { EASING_TYPES, EASING_FNS } from '../utils/easing';
+import { EASING_TYPES, SCALAR_EASING_TYPES, easingXY } from '../utils/easing';
 import { buildLayerTree, layerOffsetAt, noteLayerIdx } from '../utils/layers';
-import { flipBaseAlongScreen } from '../utils/editorCoords';
+import { flipBaseAlongScreen, SNAP_FREE_VALUE, isFreeSnap } from '../utils/editorCoords';
 import { isTriggerEventUnsupported } from '../shared/triggers';
 import {
   ChevronLeft,
@@ -38,10 +38,16 @@ import {
   BoxSelect,
   FileDown,
   Layers,
+  Paperclip,
+  Palette,
+  MoreHorizontal,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { lintDsl, applyDslToNote } from '../utils/editorRules';
 import { useLiveDrag } from '../liveDragStore';
+import { useNoteAnchor } from '../noteAnchorStore';
+import { timePlaneStore, useTimePlane } from '../timePlaneStore';
+import { beatGuideStore, useBeatGuide } from '../beatGuideStore';
 import { playheadStore, usePlayhead } from '../playheadStore';
 import { EditorHeatScrubber } from './EditorHeatScrubber';
 
@@ -125,8 +131,8 @@ interface VisualChartEditorProps {
   /** 保存到本地：将当前谱面写入本地库（覆盖原谱面或存入 Editor 专辑）。 */
   onSaveToLocal?: () => void;
   /**
-   * 「导入与导出」：把 bg.jpg / bga.mp4 / story.js 挂到当前编辑目标歌曲（§3.7）。
-   * App 侧负责存储、实时预览与写回库；此处只透传文件。抛错时显示在 fileError。
+   * 「附加内容」：把 bg.jpg / bga.mp4 / story.js 挂到当前编辑目标歌曲（§3.7）。
+   * App 侧负责存储、实时预览与写回库；此处只透传文件。抛错时显示在 mediaError。
    */
   onAttachMedia?: (kind: 'bgImage' | 'bgVideo' | 'storyboard', file: File) => Promise<void> | void;
   /**
@@ -158,7 +164,9 @@ interface VisualChartEditorProps {
 /** Numeric field that allows an EMPTY state (commits `null` on empty). The
  *  displayed text is decoupled from the committed value so deleting all digits
  *  does not force an immediate "0" — the chart gets the default (0) while the
- *  field stays empty for easy retyping. Syncs from props only while not focused. */
+ *  field stays empty for easy retyping. Syncs from props only while not focused.
+ *  ⚠️ 0 是合法值，不是「缺省」：只有 undefined/null 才显示 placeholder。
+ *  旧实现把 `value === 0` 也当空值，导致坐标/角度为 0 时显示成「—」。 */
 function NumField({
   value,
   onCommit,
@@ -176,11 +184,11 @@ function NumField({
   placeholder?: string;
   className?: string;
 }) {
-  const [text, setText] = useState(value == null || value === 0 ? '' : String(value));
+  const [text, setText] = useState(value == null ? '' : String(value));
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (ref.current && document.activeElement !== ref.current) {
-      setText(value == null || value === 0 ? '' : String(value));
+      setText(value == null ? '' : String(value));
     }
   }, [value]);
   return (
@@ -203,18 +211,18 @@ function NumField({
         const n = parseFloat(text);
         const v = Number.isNaN(n) ? null : n;
         onCommit(v);
-        setText(v === 0 || v === null ? '' : String(v));
+        setText(v === null ? '' : String(v));
       }}
       className={className}
     />
   );
 }
 
-/** 吸附细分选项（0.01 = "自由"哨兵值，显示时换文案）。 */
+/** 吸附细分选项（`SNAP_FREE_VALUE` = "自由"哨兵值，显示时换文案）。 */
 const SNAP_CHOICES: Array<{ label: string; val: number }> = [
   { label: '1/1', val: 1 }, { label: '1/2', val: 0.5 }, { label: '1/3', val: 0.333333333333 },
   { label: '1/4', val: 0.25 }, { label: '1/6', val: 0.166666666667 }, { label: '1/8', val: 0.125 },
-  { label: '1/12', val: 0.083333333333 }, { label: '1/16', val: 0.0625 }, { label: 'Free', val: 0.01 },
+  { label: '1/12', val: 0.083333333333 }, { label: '1/16', val: 0.0625 }, { label: 'Free', val: SNAP_FREE_VALUE },
 ];
 
 /** 缓动值下拉：公共 GlassDropdown 的薄包装（含"默认"项 = 移除键，继承头结点值）。 */
@@ -307,6 +315,333 @@ function AngleEasingRow({
   );
 }
 
+/* ------------------------------------------------------------------ *
+ * 时间平面选择模式的两个轻量 UI。
+ * 只有它们订阅 `timePlaneStore`：画布逐帧回写的预览锚点不会重渲染编辑器主体。
+ * ------------------------------------------------------------------ */
+
+/** 侧栏勾选框：常驻显示按吸附档位排列的节拍平面线框（与时间平面模式无关）。 */
+function BeatGuideToggle() {
+  const { t } = useI18n();
+  const bg = useBeatGuide();
+  return (
+    <div>
+      <label className="flex items-center gap-1.5 text-[11px] text-white/70 cursor-pointer pt-1">
+        <input
+          type="checkbox"
+          checked={bg.enabled}
+          onChange={() => beatGuideStore.setEnabled(!bg.enabled)}
+          className="accent-cyan-400"
+        />
+        {t('editor.beatGuide')}
+      </label>
+      <p className="text-[10px] text-white/40 pl-5 mt-0.5">{t('editor.beatGuideHint')}</p>
+    </div>
+  );
+}
+
+/** 侧栏勾选框：启用后，放置工具需先在 3D 视口里选一个未来时间平面。 */
+function TimePlaneToggle() {
+  const { t } = useI18n();
+  const tp = useTimePlane();
+  return (
+    <div>
+      <label className="flex items-center gap-1.5 text-[11px] text-white/70 cursor-pointer pt-1">
+        <input
+          type="checkbox"
+          checked={tp.enabled}
+          onChange={() => timePlaneStore.setEnabled(!tp.enabled)}
+          className="accent-cyan-400"
+        />
+        {t('editor.timePlaneMode')}
+      </label>
+      <p className="text-[10px] text-white/40 pl-5 mt-0.5">{t('editor.timePlaneHint')}</p>
+    </div>
+  );
+}
+
+/** 视口浮层：选择阶段显示指针所指平面的拍数，放置阶段显示平面右上角的 ×。 */
+function TimePlaneOverlay() {
+  const { t } = useI18n();
+  const tp = useTimePlane();
+  if (!tp.enabled) return null;
+
+  const beat = tp.previewBeat;
+  const delta = beat !== null ? beat - tp.refBeat : 0;
+  return (
+    <>
+      {/* 拍数标签与 × 成行钉在平面右上角上方：两者都以右下角贴住各自的锚点，
+          标签紧挨按钮左侧。平面过时时锚点固定到屏幕右上角，不会飞回中间。 */}
+      {beat !== null && tp.labelX !== null && tp.labelY !== null && (
+        <div
+          className="absolute z-40 pointer-events-none select-none h-6 flex items-center"
+          style={{ left: tp.labelX, top: tp.labelY, transform: 'translate(-100%, -100%)' }}
+        >
+          <span className="glass-panel rounded-md px-1.5 py-0.5 text-[11px] font-mono text-cyan-200 whitespace-nowrap">
+            {t('editor.beat')} {beat.toFixed(2)}
+            {Math.abs(delta) >= 0.005 && (
+              <span className="text-white/55">
+                {' '}({delta > 0 ? '+' : ''}{delta.toFixed(2)})
+              </span>
+            )}
+          </span>
+        </div>
+      )}
+      {tp.beat !== null && tp.handleX !== null && tp.handleY !== null && (
+        <button
+          type="button"
+          onClick={() => timePlaneStore.setBeat(null)}
+          title={t('editor.timePlaneClear')}
+          className="glass-btn absolute z-40 w-6 h-6 rounded-full text-white/85 text-sm leading-none flex items-center justify-center cursor-pointer pointer-events-auto"
+          style={{ left: tp.handleX, top: tp.handleY, transform: 'translate(-100%, -100%)' }}
+        >
+          ×
+        </button>
+      )}
+    </>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * 单选音符的「贴身编辑条」：左 4 输入（Beat / X / Y / 角度），
+ * 右 4 按钮（颜色 / 缓动 / 删除 / 更多）。中间留空让音符本体透出，
+ * 只用半透明小胶囊，尽量少遮挡画布。
+ * 位置来自 noteAnchorStore：三个视口在绘制选中高亮时回写像素坐标。
+ * ------------------------------------------------------------------ */
+const TB_ROW = 24;
+const TB_GAP = 4;
+const TB_LEFT_W = 96;
+/** 中间留白的最小值（= 2D / 远处音符的默认间距）。 */
+const TB_CENTER_W = 38;
+/** 中间留白上限，避免 3D 近处音符把两列推到屏幕外。 */
+const TB_MAX_GAP = 280;
+const TB_RIGHT_W = 28;
+const TB_H = TB_ROW * 4 + TB_GAP * 3;
+/* 复用项目的磨砂玻璃设计体系（index.css 的 .glass-panel / .glass-input / .glass-btn），
+ * 而不是自造 bg-black 胶囊：同一套暗底 + 1px 亮边 + 内高光 + backdrop-blur。
+ * 文字颜色交给 .glass-* 的 --text-* 变量，避免与 Tailwind 文字工具类抢层叠。 */
+const TB_ROW_CLS =
+  'h-6 flex items-center gap-1 rounded-md glass-panel px-1 pointer-events-auto';
+const TB_NUM_CLS =
+  'w-full min-w-0 h-[18px] glass-input rounded px-1 py-0 text-[10px] font-mono placeholder:text-white/25';
+const TB_BTN_CLS =
+  'h-6 w-7 flex items-center justify-center rounded-md glass-btn cursor-pointer pointer-events-auto';
+
+/** 悬浮工具栏缓动按钮上的简称（按钮只有 28px 宽，写全名放不下）。
+ *  'default' 不在此表内：缺省有两种显示，由 easingBadgeOf 按继承情况决定。 */
+const EASING_ABBR: Record<EasingType, string> = {
+  'linear': 'L',
+  'sine-in': 'SI',
+  'sine-out': 'SO',
+  'sine-io': 'B',
+  'xiyo': 'IO',
+  'xoyi': 'OI',
+  'xsine-in': 'XI',
+  'xsine-out': 'XO',
+  'ysine-in': 'YI',
+  'ysine-out': 'YO',
+};
+
+/** D = 缺省；D* = 子节点缺省，但跟随的头节点写了一条非 linear 缓动（实际生效
+ *  的并不是直线）。`inherited` 只在选中子节点时传，头节点选中时为 undefined。 */
+function easingBadgeOf(easing: EasingType | 'default', inherited?: EasingType): string {
+  if (easing !== 'default') return EASING_ABBR[easing] ?? 'D';
+  return inherited && inherited !== 'linear' ? 'D*' : 'D';
+}
+
+function NoteFloatingToolbar({
+  viewMode,
+  selectedId,
+  beat,
+  x,
+  y,
+  angle,
+  easing,
+  inheritedEasing,
+  color,
+  coordLabel,
+  snap,
+  minX,
+  maxX,
+  minY,
+  maxY,
+  onBeat,
+  onX,
+  onY,
+  onAngle,
+  onEasing,
+  onColor,
+  onDelete,
+  onMore,
+}: {
+  viewMode: '3d' | '2d';
+  selectedId: string;
+  beat: number;
+  x: number;
+  y: number;
+  angle: number | null;
+  easing: EasingType | 'default';
+  /** 子节点在 easing 缺省时实际继承到的头节点缓动；头节点选中时传 undefined。 */
+  inheritedEasing?: EasingType;
+  color: string;
+  coordLabel: string;
+  snap: number;
+  /** 屏幕参考系下的合法落点范围（权威源 types/game.NOTE_X_RANGE / NOTE_Y_RANGE）。 */
+  minX?: number;
+  maxX?: number;
+  minY?: number;
+  maxY?: number;
+  onBeat: (v: number | null) => void;
+  onX: (v: number | null) => void;
+  onY: (v: number | null) => void;
+  onAngle: (v: number | null) => void;
+  onEasing: (v: EasingType | 'default') => void;
+  onColor: (v: string | undefined) => void;
+  onDelete: () => void;
+  onMore: () => void;
+}) {
+  const { t } = useI18n();
+  // 只有这个浮层订阅锚点，锚点逐帧变化不会重渲染整棵编辑器或画布。
+  const anchors = useNoteAnchor();
+  // 2D 俯视与 3D 预览可能同时挂载，按当前视图选唯一写入者。
+  const anchor =
+    viewMode === '2d'
+      ? anchors.topdown ?? anchors.perspective
+      : anchors.perspective ?? anchors.topdown;
+  // 只认当前选中单位的锚点：切换选中项时不会先闪到上一个音符的位置。
+  const pt = anchor && anchor.id === selectedId ? anchor : null;
+  const [easingOpen, setEasingOpen] = useState(false);
+  const easingBadge = easingBadgeOf(easing, inheritedEasing);
+  // 按钮只放简称，hover 提示给完整名字：D* 时也能看出实际跟随的是哪条曲线。
+  const easingName = easing === 'default' ? (inheritedEasing ?? 'linear') : easing;
+
+  const vw = typeof window === 'undefined' ? 1280 : window.innerWidth;
+  const vh = typeof window === 'undefined' ? 720 : window.innerHeight;
+  /* 3D 锚点带当前 Z 深度下的音符屏幕宽度：中间留白 = 音符宽度 + 两侧余量，
+   * 于是音符越接近屏幕平面（透视放大），左右两列分得越开；2D / 远处不小于
+   * TB_CENTER_W，同时夹到「不超过屏宽 45%」以免控件被推出视口。 */
+  const wantedGap = pt && pt.noteW !== undefined ? pt.noteW + 12 : TB_CENTER_W;
+  const gap = Math.max(
+    TB_CENTER_W,
+    Math.min(wantedGap, TB_MAX_GAP, Math.max(TB_CENTER_W, vw * 0.45)),
+  );
+  const barW = TB_LEFT_W + TB_GAP + gap + TB_GAP + TB_RIGHT_W;
+  // 有锚点时让中间空位对准音符；无锚点（尚未回写 / 音符离屏）退回左上角，保证控件仍可用。
+  const left = pt
+    ? Math.max(8, Math.min(pt.x - (TB_LEFT_W + TB_GAP + gap / 2), vw - barW - 8))
+    : Math.max(8, Math.min(384, vw - barW - 8));
+  const top = Math.max(8, Math.min(pt ? pt.y - TB_H / 2 : 16, vh - TB_H - 8));
+  const easingItems: Array<EasingType | 'default'> = ['default', ...EASING_TYPES];
+
+  return (
+    <div
+      className="absolute z-40 pointer-events-none select-none"
+      style={{ left, top, width: barW, height: TB_H }}
+    >
+      <div className="flex items-start" style={{ gap: TB_GAP }}>
+        {/* 左：Beat 拍数 / X / Y / 角度。标签用单字符 + title，避免占宽度。 */}
+        <div className="flex flex-col" style={{ width: TB_LEFT_W, gap: TB_GAP }}>
+          <div className={TB_ROW_CLS} title={t('editor.beat')}>
+            <span className="w-4 shrink-0 text-center text-[9px] font-mono text-white/45">B</span>
+            <NumField value={beat} onCommit={onBeat} step={snap} placeholder="—" className={TB_NUM_CLS} />
+          </div>
+          <div className={TB_ROW_CLS} title={`X · ${coordLabel}`}>
+            <span className="w-4 shrink-0 text-center text-[9px] font-mono text-white/45">X</span>
+            <NumField
+              value={x}
+              onCommit={onX}
+              step={0.1}
+              min={minX}
+              max={maxX}
+              placeholder="—"
+              className={TB_NUM_CLS}
+            />
+          </div>
+          <div className={TB_ROW_CLS} title={`Y · ${coordLabel}`}>
+            <span className="w-4 shrink-0 text-center text-[9px] font-mono text-white/45">Y</span>
+            <NumField
+              value={y}
+              onCommit={onY}
+              step={0.1}
+              min={minY}
+              max={maxY}
+              placeholder="—"
+              className={TB_NUM_CLS}
+            />
+          </div>
+          <div className={TB_ROW_CLS} title={t('editor.angle')}>
+            <span className="w-4 shrink-0 text-center text-[9px] font-mono text-white/45">∠</span>
+            <NumField value={angle} onCommit={onAngle} step={5} placeholder="—" className={TB_NUM_CLS} />
+          </div>
+        </div>
+
+        {/* 中：整块留空让音符本体透出，不画任何标记。 */}
+        <div className="shrink-0" style={{ width: gap, height: TB_H }} />
+
+        {/* 右：颜色 / 缓动 / 删除 / 更多 */}
+        <div className="relative flex flex-col" style={{ width: TB_RIGHT_W, gap: TB_GAP }}>
+          <label
+            className={`${TB_BTN_CLS} relative overflow-hidden`}
+            title={t('editor.color')}
+            /* 关键：`glass-btn` 默认给 background-color 加了 160ms 过渡，切换选中
+             * 音符时色块会「渐变」到新颜色，看起来像延迟 —— 这里彻底关掉过渡。
+             * 同时清掉 glass-btn 的白色渐变层，否则会盖住实际音符颜色。 */
+            style={{ backgroundColor: color, backgroundImage: 'none', transition: 'none' }}
+          >
+            <Palette size={12} className="text-white/90 mix-blend-difference" />
+            <input
+              type="color"
+              value={color}
+              onChange={(e) => onColor(e.target.value)}
+              onDoubleClick={() => onColor(undefined)}
+              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+            />
+          </label>
+          <button
+            className={TB_BTN_CLS}
+            title={`${t('editor.easing')}: ${easingName}`}
+            onClick={() => setEasingOpen(!easingOpen)}
+          >
+            <span className="text-[10px] font-mono font-semibold leading-none tracking-tight">{easingBadge}</span>
+          </button>
+          <button
+            className={TB_BTN_CLS}
+            title={t('editor.delete')}
+            onClick={onDelete}
+            style={{ color: '#fca5a5' }}
+          >
+            <Trash2 size={12} />
+          </button>
+          <button className={TB_BTN_CLS} title={t('editor.more')} onClick={onMore}>
+            <MoreHorizontal size={13} />
+          </button>
+          {easingOpen && (
+            <div
+              className="absolute z-50 pointer-events-auto w-24 max-h-36 overflow-y-auto rounded-lg glass-panel-strong p-1"
+              style={{ right: 0, top: TB_ROW + TB_GAP }}
+            >
+              {easingItems.map((v) => (
+                <button
+                  key={v}
+                  onClick={() => {
+                    onEasing(v);
+                    setEasingOpen(false);
+                  }}
+                  className={`w-full text-left px-1.5 py-0.5 rounded text-[10px] font-mono transition cursor-pointer ${
+                    v === easing ? 'bg-cyan-500/25 text-cyan-200' : 'text-white/60 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  {v === 'default' ? t('editor.default') : v}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 
 
 /* ------------------------------------------------------------------ *
@@ -391,9 +726,15 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
   const [isSidebarExpanded, setIsSidebarExpanded] = useState(true);
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
+  /** 「附加内容」挂载错误：与导入/导出的 fileError 分开，错误显示在各自板块内。 */
+  const [mediaError, setMediaError] = useState<string | null>(null);
   // 链面板「链属性」栏（默认收起）与坐标参考系（默认屏幕坐标 = 所见即所得）。
   const [chainPropsOpen, setChainPropsOpen] = useState(false);
   const [coordFrame, setCoordFrame] = useState<'screen' | 'base'>('screen');
+  /** 单选的两种互斥模式：贴身 8 控件（默认）/ 原「音符链编辑」浮窗。
+   *  点「更多」进入链编辑模式后**一直保持**，切换选中音符也不退出；只有手动
+   *  点浮窗的 x 关闭才回到贴身控件。 */
+  const [chainPanelOpen, setChainPanelOpen] = useState(false);
 
   /** Playback rate options for the editor (chart-making aid only). */
   const RATE_OPTIONS: Array<{ value: number; label: string }> = [
@@ -414,6 +755,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     timing: false,
     batch: false,
     importExport: false,
+    extraContent: false,
   });
 
   // ----- 音符触发器（§3.4）编辑：MVP 每条一个内联动作 -----
@@ -1196,8 +1538,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     const selIds = new Set(selectedNoteIds);
     // 填充步进：跟随吸附设置；“自由”（吸附值 0.01）视为 1/16。
     // “自由”是吸附下拉中的哨兵值，其数值 0.01 是编辑用的最小步长，并非用户想要的实际填充间隔。
-    const SNAP_FREE = 0.01;
-    const snap = Math.abs(snapSubdivision - SNAP_FREE) < 0.00001 || snapSubdivision <= 0 ? 1 / 16 : snapSubdivision;
+    const snap = isFreeSnap(snapSubdivision) ? 1 / 16 : snapSubdivision;
 
     // ---- 克隆（Clone）：把选中的单位克隆一份到当前时间点 ----
     // 选中单位中时间最早的作为 0 时刻：克隆体 beat = currentBeat + (原 beat - 最早 beat)。
@@ -1676,12 +2017,14 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
 
     // ---- Fill 系列：在相邻选中单位之间按 snap 步进插入新音符 ----
     // 新音符为独立头节点，继承前一个单位的 type/color/angle/easing，坐标按缓动插值。
-    const easingFn: (t: number) => number =
-      op === 'FillL' ? (t) => t
-      : op === 'FillSI' ? EASING_FNS['sine-in']
-      : op === 'FillSO' ? EASING_FNS['sine-out']
-      : op === 'FillSIO' ? EASING_FNS['sine-io']
-      : (t) => t;
+    // 填的是 (x,y) 坐标，语义上是二维轨迹插值，故走 easingXY 的曲线对；旧 4 种
+    // 两轴同曲线，逐点等价于原来的单标量插值。
+    const fillPair = easingXY(
+      op === 'FillSI' ? 'sine-in'
+      : op === 'FillSO' ? 'sine-out'
+      : op === 'FillSIO' ? 'sine-io'
+      : 'linear',
+    );
     const newNotes: NoteData[] = [];
     for (let i = 0; i < selectedUnits.length - 1; i++) {
       const a = selectedUnits[i];
@@ -1689,10 +2032,9 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
       const beatStep = snap;
       let beat = Math.round((a.beat + beatStep) / beatStep) * beatStep;
       while (beat < b.beat - 1e-6) {
-        const t = (beat - a.beat) / (b.beat - a.beat || 1);
-        const e = easingFn(Math.max(0, Math.min(1, t)));
-        const nx = a.x + (b.x - a.x) * e;
-        const ny = a.y + (b.y - a.y) * e;
+        const t = Math.max(0, Math.min(1, (beat - a.beat) / (b.beat - a.beat || 1)));
+        const nx = a.x + (b.x - a.x) * fillPair.x(t);
+        const ny = a.y + (b.y - a.y) * fillPair.y(t);
         const note: NoteData = {
           id: `fill-${Date.now().toString().slice(-5)}-${newNotes.length}-${i}`,
           beat: Math.round(beat * 1000) / 1000,
@@ -1809,6 +2151,59 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     }
   };
 
+  /**
+   * 单选选中音符时的贴身 8 控件。选中的可能是头节点，也可能是 `id#i` 子节点：
+   * 两者字段名同构，统一走 head / node 两条 patch 通道。链编辑模式下不渲染，
+   * 直到浮窗被 x 关闭（模式由 chainPanelOpen 持有，不随选中项重置）。
+   */
+  const renderNoteToolbar = () => {
+    if (!selectedNote || batchEditActive || chainPanelOpen) return null;
+    const hashIdx = selectedNoteId ? selectedNoteId.indexOf('#') : -1;
+    const childIdx = hashIdx >= 0 ? parseInt((selectedNoteId ?? '').slice(hashIdx + 1), 10) - 1 : -1;
+    const child = childIdx >= 0 ? (selectedNote.nodes ?? [])[childIdx] : undefined;
+    // 拖拽中优先显示实时位置（与链面板现有输入框一致）。
+    const live = liveDrag && liveDrag.id === selectedNoteId ? liveDrag : null;
+    const unitBeat = child ? child.beat : selectedNote.beat;
+    const shownBeat = live && live.beat !== undefined ? live.beat : unitBeat;
+    const rawX = live ? live.x : child ? child.x : selectedNote.x;
+    const rawY = live ? live.y : child ? child.y : selectedNote.y;
+    const patch = (p: Partial<NoteData> | Partial<SlideNodeData>) => {
+      if (child) handlePatchSlideNode(childIdx, p as Partial<SlideNodeData>);
+      else handleModifySelected(p as Partial<NoteData>);
+    };
+    const scr = coordFrame === 'screen';
+    return (
+      <NoteFloatingToolbar
+        viewMode={viewMode}
+        selectedId={selectedNoteId ?? ''}
+        beat={shownBeat}
+        x={toFrameX(rawX, selectedNote.layerId, unitBeat)}
+        y={toFrameY(rawY, selectedNote.layerId, unitBeat)}
+        angle={(child ? child.angle : selectedNote.angle) ?? null}
+        easing={(child ? child.easing : selectedNote.easing) ?? 'default'}
+        inheritedEasing={child ? selectedNote.easing : undefined}
+        color={selectedNote.color || chart.metadata.noteColor || '#00f0ff'}
+        coordLabel={scr ? t('editor.coordScreen') : t('editor.coordBase')}
+        snap={snapSubdivision}
+        minX={scr ? X_MIN : undefined}
+        maxX={scr ? X_MAX : undefined}
+        minY={scr ? Y_MIN : undefined}
+        maxY={scr ? Y_MAX : undefined}
+        onBeat={(v) => patch({ beat: v ?? 0 })}
+        onX={(v) => patch({ x: toBaseX(v ?? 0, selectedNote.layerId, unitBeat) })}
+        onY={(v) => patch({ y: toBaseY(v ?? 0, selectedNote.layerId, unitBeat) })}
+        onAngle={(v) => patch({ angle: v ?? undefined })}
+        onEasing={(v) => patch({ easing: v === 'default' ? undefined : v })}
+        onColor={(v) => handleModifySelected({ color: v })}
+        onDelete={() => {
+          if (child) handleRemoveSlideNode(childIdx);
+          else handleDeleteSelected();
+        }}
+        onMore={() => setChainPanelOpen(true)}
+      />
+    );
+  };
+
   const handleAudioUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       try {
@@ -1848,9 +2243,9 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     if (!file || !onAttachMedia) return;
     try {
       await onAttachMedia(kind, file);
-      setFileError(null);
+      setMediaError(null);
     } catch (err) {
-      setFileError(err instanceof Error ? err.message : String(err));
+      setMediaError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -2080,6 +2475,14 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                       <LayoutGrid size={14} /><span>{t('editor.view2d')}</span>
                     </button>
                   </div>
+
+                  {/* 这两个选项都只作用于 3D 视图，彼此独立。 */}
+                  {viewMode === '3d' && (
+                    <div className="pt-1 space-y-2 border-t border-white/10">
+                      <BeatGuideToggle />
+                      <TimePlaneToggle />
+                    </div>
+                  )}
 
                   {viewMode === '2d' && (
                     <div className="pt-1 space-y-2 border-t border-white/10">
@@ -2461,7 +2864,42 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                 <span className="flex items-center gap-1.5"><FileDown size={12} /> {t('editor.importExport')}</span>
                 <span className="text-cyan-300/80">{sectionOpen.importExport ? '−' : '+'}</span>
               </button>
-              {sectionOpen.importExport && <div className="p-3 space-y-1.5 border-t border-white/10">{fileError && <div className="text-red-400 text-[10px]">{fileError}</div>}<label className="block w-full text-center py-1.5 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 cursor-pointer font-bold"><Upload size={12} className="inline mr-1" /> {t('editor.importAudio')}<input type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac" onChange={handleAudioUpload} className="hidden" /></label><label className="block w-full text-center py-1.5 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 cursor-pointer font-bold"><Upload size={12} className="inline mr-1" /> {t('editor.importChartJson')}<input type="file" accept=".json,application/json" onChange={handleChartUpload} className="hidden" /></label><button onClick={handleDownloadJson} className="w-full py-1.5 rounded glass-btn-primary font-bold transition cursor-pointer"><Download size={12} className="inline mr-1" /> {t('editor.exportJson')}</button>{onExportZip && <><button onClick={handleExportZip} disabled={exportingZip} className="w-full py-1.5 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 transition cursor-pointer font-bold disabled:opacity-50 disabled:cursor-wait"><Download size={12} className="inline mr-1" /> {exportingZip ? t('songcard.loading') : t('editor.exportZip')}</button><p className="text-[10px] text-white/40 leading-snug">{t('editor.exportZipHint')}</p></>}<div className="pt-1 mt-1 border-t border-white/10 space-y-1.5"><p className="text-[10px] text-white/40 leading-snug">{t('editor.attachMediaHint')}</p>{([['bgImage', t('editor.attachBgImage'), 'image/*'], ['bgVideo', t('editor.attachBgVideo'), 'video/mp4,video/*'], ['storyboard', t('editor.attachStoryboard'), '.js,text/javascript']] as const).map(([kind, label, accept]) => (<div key={kind} className="flex items-center gap-1"><label className="flex-1 min-w-0 text-center py-1.5 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 cursor-pointer font-bold"><Upload size={12} className="inline mr-1" /> {label}<input type="file" accept={accept} onChange={(e) => handleMediaUpload(kind, e)} className="hidden" /></label>{onDetachMedia && <button onClick={() => onDetachMedia(kind)} className="shrink-0 px-2 py-1.5 rounded glass-btn border-white/15 text-white/50 hover:text-red-300 transition cursor-pointer" title={t('editor.detachMedia')}><X size={11} /></button>}</div>))}</div></div>}
+              {sectionOpen.importExport && <div className="p-3 space-y-1.5 border-t border-white/10">{fileError && <div className="text-red-400 text-[10px]">{fileError}</div>}<label className="block w-full text-center py-1.5 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 cursor-pointer font-bold"><Upload size={12} className="inline mr-1" /> {t('editor.importAudio')}<input type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac" onChange={handleAudioUpload} className="hidden" /></label><label className="block w-full text-center py-1.5 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 cursor-pointer font-bold"><Upload size={12} className="inline mr-1" /> {t('editor.importChartJson')}<input type="file" accept=".json,application/json" onChange={handleChartUpload} className="hidden" /></label><button onClick={handleDownloadJson} className="w-full py-1.5 rounded glass-btn-primary font-bold transition cursor-pointer"><Download size={12} className="inline mr-1" /> {t('editor.exportJson')}</button>{onExportZip && <><button onClick={handleExportZip} disabled={exportingZip} className="w-full py-1.5 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 transition cursor-pointer font-bold disabled:opacity-50 disabled:cursor-wait"><Download size={12} className="inline mr-1" /> {exportingZip ? t('songcard.loading') : t('editor.exportZip')}</button><p className="text-[10px] text-white/40 leading-snug">{t('editor.exportZipHint')}</p></>}</div>}
+            </div>
+
+            {/* === 附加内容（图片 / 视频 / 故事板挂载，原属「导入与导出」） === */}
+            <div className={sectionClass}>
+              <button onClick={() => toggleSection('extraContent')} className={sectionHeaderClass}>
+                <span className="flex items-center gap-1.5"><Paperclip size={12} /> {t('editor.extraContent')}</span>
+                <span className="text-cyan-300/80">{sectionOpen.extraContent ? '−' : '+'}</span>
+              </button>
+              {sectionOpen.extraContent && (
+                <div className="p-3 space-y-1.5 border-t border-white/10">
+                  {mediaError && <div className="text-red-400 text-[10px]">{mediaError}</div>}
+                  <p className="text-[10px] text-white/40 leading-snug">{t('editor.attachMediaHint')}</p>
+                  {([
+                    ['bgImage', t('editor.attachBgImage'), 'image/*'],
+                    ['bgVideo', t('editor.attachBgVideo'), 'video/mp4,video/*'],
+                    ['storyboard', t('editor.attachStoryboard'), '.js,text/javascript'],
+                  ] as const).map(([kind, label, accept]) => (
+                    <div key={kind} className="flex items-center gap-1">
+                      <label className="flex-1 min-w-0 text-center py-1.5 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 cursor-pointer font-bold">
+                        <Upload size={12} className="inline mr-1" /> {label}
+                        <input type="file" accept={accept} onChange={(e) => handleMediaUpload(kind, e)} className="hidden" />
+                      </label>
+                      {onDetachMedia && (
+                        <button
+                          onClick={() => onDetachMedia(kind)}
+                          className="shrink-0 px-2 py-1.5 rounded glass-btn border-white/15 text-white/50 hover:text-red-300 transition cursor-pointer"
+                          title={t('editor.detachMedia')}
+                        >
+                          <X size={11} />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <button
@@ -2570,12 +3008,13 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
         )}
       </div>
 
-      {/* 2. Draggable & Semi-Transparent Floating Note Chain Editor.
-          Tap / Touch / Slide all share this chain-based editor: a chain is a
-          head node plus optional child nodes, and the whole chain can be
-          switched between the three note types.
-          多选集合满足批量编辑条件时，此处改为显示“批量编辑”弹窗。 */}
-      {selectedNote && !batchEditActive && (
+      {/* 2. 单选：默认只在音符周围显示贴身 8 控件（不弹窗，尽量少占画布）。
+          点「更多」进入链编辑模式并保持（切换音符也不退出），点浮窗 x 才回到
+          贴身控件；多选仍显示批量编辑弹窗。 */}
+      {/* 时间平面选择模式浮层：选择阶段显示拍数标签，放置阶段显示 ×。 */}
+      {viewMode === '3d' && <TimePlaneOverlay />}
+      {renderNoteToolbar()}
+      {selectedNote && !batchEditActive && chainPanelOpen && (
         <div
           className="glass-panel-strong absolute pointer-events-auto border-cyan-400/40 rounded-2xl p-4 text-white z-40 w-[26rem] max-h-[50vh] overflow-y-auto select-none"
           style={{
@@ -2627,7 +3066,11 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
               <button onClick={handleDeleteSelected} className="p-1.5 rounded-lg bg-red-950/60 border border-red-500/40 text-red-300 hover:bg-red-800 hover:text-white transition cursor-pointer" title={t('editor.deleteChain')}>
                 <Trash2 size={14} />
               </button>
-              <button onClick={() => onSelectNote(null)} className="p-1 text-white/50 hover:text-white">
+              <button
+                onClick={() => setChainPanelOpen(false)}
+                className="p-1 text-white/50 hover:text-white"
+                title={t('editor.backToNoteToolbar')}
+              >
                 <X size={16} />
               </button>
             </div>
@@ -3031,7 +3474,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
             value={String(SNAP_CHOICES.find((o) => Math.abs(o.val - snapSubdivision) < 0.00001)?.val ?? '')}
             options={SNAP_CHOICES.map((o) => ({
               value: String(o.val),
-              label: o.val === 0.01 ? t('editor.free') : `${o.label} ${beatUnit}`,
+              label: isFreeSnap(o.val) ? t('editor.free') : `${o.label} ${beatUnit}`,
             }))}
             onChange={(v) => onSetSnapSubdivision(parseFloat(v))}
             trigger={SNAP_CHOICES.find((o) => Math.abs(o.val - snapSubdivision) < 0.00001)?.label ?? t('editor.snap')}
@@ -3193,7 +3636,7 @@ const EventRow: React.FC<EventRowProps> = ({ event, onSeek, onUpdate, onDelete }
                   <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldEasing')}</label>
                   <GlassDropdown<EasingType>
                     value={event.easing ?? 'linear'}
-                    options={EASING_TYPES.map((es) => ({ value: es, label: es }))}
+                    options={SCALAR_EASING_TYPES.map((es) => ({ value: es, label: es }))}
                     onChange={(v) => onUpdate({ easing: v })}
                   />
                 </div>
@@ -3344,6 +3787,8 @@ const EventRow: React.FC<EventRowProps> = ({ event, onSeek, onUpdate, onDelete }
                 </div>
                 <div>
                   <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldEasing')}</label>
+                  {/* offset_change 是 (offsetX, offsetY) 二维过渡，x/y 各自独立曲线，
+                      因此提供全量缓动（含 6 种二维轨迹）；speed_change 才是标量语境。 */}
                   <GlassDropdown<EasingType>
                     value={event.easing ?? 'linear'}
                     options={EASING_TYPES.map((es) => ({ value: es, label: es }))}

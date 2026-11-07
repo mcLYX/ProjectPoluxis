@@ -10,7 +10,7 @@
 import type { ChartData } from '../types/game';
 import { beatToSecondsMultiBpm } from './beatTime';
 import { SPEED_RAMP_STEPS } from './beatTime';
-import { EASING_FNS } from './easing';
+import { EASING_FNS, easingXY } from './easing';
 import {
   buildLayerTree as coreBuildLayerTree,
   type LayerTree,
@@ -53,6 +53,8 @@ export function buildLayerTree(chart: ChartData): LayerTree {
       const fn = (EASING_FNS as Record<string, (v: number) => number>)[name] || EASING_FNS['linear'];
       return fn(t);
     },
+    // offset_change 的 (offsetX, offsetY) 按 x/y 独立曲线插值（含 6 种二维轨迹缓动）。
+    easeXY: easingXY,
     // 与全局变速轴用同一离散步进，保证图层斜坡与顶层斜坡采样一致。
     rampSteps: SPEED_RAMP_STEPS,
   });

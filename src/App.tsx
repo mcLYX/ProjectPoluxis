@@ -34,6 +34,7 @@ import { getSkin, loadSkinImages, loadSkinTextures } from './data/skinStore';
 import type { EditorLaunchInfo, SongItem } from './types/beatmap';
 import { calculateNoteScore, calculateRank } from './utils/scoring';
 import { clampInt } from './utils/math';
+import { normalizePlaceBeat, firstSlideNodeLaterThan, shiftSelectedChildIds } from './utils/editorCoords';
 import { safeStorage } from './utils/storage';
 import { createFrameGate } from './utils/frameLimiter';
 import { getChartDuration, beatToSecondsMultiBpm, secondsToBeatMultiBpm, countPlayableNotes, getFirstNoteTime } from './utils/beatTime';
@@ -1823,7 +1824,7 @@ export function App() {
    * 直接裁掉，导致「指哪不打哪」（设计 §4.3/§4.4）。
    */
   const handlePlaceEditorNote = useCallback((x: number, y: number, beat?: number, offset?: { x: number; y: number }): { id: string; x: number; y: number; beat: number } | null => {
-    const exactBeat = Math.round((beat ?? playheadStore.getSnapshot().beat) * 1000) / 1000;
+    const exactBeat = normalizePlaceBeat(beat ?? playheadStore.getSnapshot().beat);
     const ox = offset?.x ?? 0;
     const oy = offset?.y ?? 0;
     const bx = Math.round((x - ox) * 10) / 10;
@@ -1836,10 +1837,14 @@ export function App() {
     const sel = base ? currentChartRef.current.notes.find((n) => n.id === base) : undefined;
 
     // Only the slide tool auto-chains: placing while a node of an existing slide
-    // chain is selected appends a child node to that chain. Two rules:
+    // chain is selected connects a new child node to that chain. Three rules:
     //  1. 落点时间**早于**当前选中节点（头节点或子节点）→ 不连接，落进下方分支
-    //     另起一条新的 slide 链（原来是把节点硬推到链末之后）。
-    //  2. 连接成功后选中**刚放下的那个子节点**（原来保持选中链头，便于连续追加）。
+    //     另起一条新的 slide 链（所以选中尾节点再往前放会新建链）。
+    //  2. 连接时一律插到「第一个严格晚于落点的子节点」之前，没有则追加到链尾；
+    //     拍数始终就是落点拍。落点与已有节点同拍时，新节点排在所有同拍节点之后、
+    //     更晚节点之前 —— 同拍节点相邻正是直角 slide 需要的形状。
+    //  3. 连接成功后选中**刚放下的那个子节点**，并同步重编号多选集合里的
+    //     `head#j` id（中间插入会让其后的子节点整体后移一位）。
     // Tap/Touch (and any non-chainable case) place a standalone note and select it.
     if (editorTool === 'place-slide' && sel && sel.type === noteType) {
       // 选中节点自身的时间：id 带 `#i` 即子节点，否则是链头。
@@ -1847,24 +1852,44 @@ export function App() {
       const selIdx = hash >= 0 ? parseInt(selectedNoteId!.slice(hash + 1), 10) - 1 : -1;
       const selNode = hash >= 0 ? sel.nodes?.[selIdx] : undefined;
       const selBeat = selNode ? selNode.beat : sel.beat;
-      // 0.001 与既有 beat 容差一致：落点不早于选中节点才连接（相等仍按原逻辑顺延）。
+      // 0.001 与既有 beat 容差一致：落点不早于选中节点才连接（同拍也连接）。
       if (exactBeat >= selBeat - 0.001) {
-        const lastBeat = sel.nodes && sel.nodes.length > 0 ? sel.nodes[sel.nodes.length - 1].beat : sel.beat;
-        const step = Math.max(snapSubdivision, 0.05);
-        const newBeat = exactBeat > lastBeat + 0.001
-          ? exactBeat
-          : Math.round((lastBeat + step) * 1000) / 1000;
-        const childIndex = (sel.nodes ?? []).length;
+        const existingNodes = sel.nodes ?? [];
+        /* 一律插到「第一个严格晚于落点的子节点」之前，没有则追加到链尾；拍数就是
+         * 落点拍，不再按链尾 + 吸附步长顺延。
+         * - 1 2 3，选中 1 或 2 放 2.5 → 1 2 2.5 3；
+         * - 1 2 3，选中 1 或 2 放 2   → 1 2 2 3（同拍节点相邻 = 直角 slide）。
+         * 旧的「同拍就顺延到链尾」是直角 slide 做不出来的根因，已移除。
+         * 选中尾节点且落点更早时，`exactBeat >= selBeat` 不成立，落进下方新链分支。 */
+        const insertAt = firstSlideNodeLaterThan(existingNodes, exactBeat);
+        const newBeat = exactBeat;
+        const childIndex = insertAt >= 0 ? insertAt : existingNodes.length;
         const childId = `${sel.id}#${childIndex + 1}`;
         setCurrentChart((prev) => {
-          const updatedNotes = prev.notes.map((n) =>
-            n.id === sel.id ? { ...n, nodes: [...(n.nodes ?? []), { beat: newBeat, x: bx, y: by }] } : n
-          );
+          const updatedNotes = prev.notes.map((n) => {
+            if (n.id !== sel.id) return n;
+            const nodes = n.nodes ?? [];
+            const newNode = { beat: newBeat, x: bx, y: by };
+            return {
+              ...n,
+              nodes: insertAt >= 0 && insertAt <= nodes.length
+                ? [...nodes.slice(0, insertAt), newNode, ...nodes.slice(insertAt)]
+                : [...nodes, newNode],
+            };
+          });
           return { ...prev, notes: updatedNotes };
         });
-        // 选中刚放下的子节点：单选焦点与多选集合同步（Ctrl 切多选时集合不会为空）。
+        /* 中间插入会让插入点及其后的 `head#j` 整体后移一位：同步改写选中集合，
+         * 否则这些位置派生的 id 会指向被顶走的旧节点。 */
+        const prevIds = selectionStore.getSnapshot().ids;
+        const idsForNew = insertAt >= 0 ? shiftSelectedChildIds(prevIds, sel.id, insertAt) : prevIds;
+        // 选中刚放下的子节点：多选模式下**追加**到集合，不冲掉已有选择。
         selectionStore.setFocus(childId);
-        selectionStore.setIds([childId]);
+        if (effectiveMultiSelect) {
+          selectionStore.setIds(idsForNew.includes(childId) ? idsForNew : [...idsForNew, childId]);
+        } else {
+          selectionStore.setIds([childId]);
+        }
         // 返回新子节点的 id 与 x/y/beat（slide 子节点不受 DSL 影响，即传入值）。
         return { id: childId, x: bx, y: by, beat: newBeat };
       }
@@ -1882,15 +1907,19 @@ export function App() {
       placeTargetLayerId && placeTargetLayerId !== ''
         ? { ...dslNote, layerId: placeTargetLayerId }
         : dslNote;
-    // 统一选中数据源：单选焦点与多选集合都指向新音符，避免 Ctrl 切到多选后
-    // 该音符不被视为已选中（多选集合为空）。
+    // 统一选中数据源：新音符一定要出现在多选集合里；多选模式下**追加**，
+    // 不冲掉已有选择（否则「放置工具新放置的音符也自动选上」会反过来清空多选）。
     selectionStore.setFocus(newNoteId);
-    selectionStore.setIds([newNoteId]);
+    if (effectiveMultiSelect) {
+      selectionStore.setIds((prev) => (prev.includes(newNoteId) ? prev : [...prev, newNoteId]));
+    } else {
+      selectionStore.setIds([newNoteId]);
+    }
     setCurrentChart((prev) => ({ ...prev, notes: [...prev.notes, newNote].sort((a, b) => a.beat - b.beat) }));
     // 返回新音符 id 与 DSL 处理后的实际 x/y/beat，供 2D 放置后仅调整 y、
     // x/beat 使用规则结果（不再拉回拖动前的原值）。
     return { id: newNoteId, x: newNote.x, y: newNote.y, beat: newNote.beat };
-  }, [editorTool, selectedNoteId, snapSubdivision, placeTargetLayerId]);
+  }, [editorTool, selectedNoteId, placeTargetLayerId, effectiveMultiSelect]);
 
   const handleMoveEditorNote = useCallback((id: string, x: number, y: number, beat?: number) => {
     const hashIdx = id.indexOf('#');
@@ -2258,11 +2287,13 @@ export function App() {
    * 期间每次判定回传都会让整棵 3D 子树重渲染，React.memo 完全失效。
    */
   const handlePlaceEditorNoteFromViewport = useCallback(
-    (x: number, y: number) => {
+    (x: number, y: number, beatArg?: number) => {
       // 3D 编辑视图所见 = 合成后落点；写回前反解出存储坐标 base（§4.3：
-      // 偏移按「被放置音符自己的时间」取值，这里即当前编辑拍的时刻）。
+      // 偏移按「被放置音符自己的时间」取值，这里即落点拍的时刻）。
+      // `beatArg` 来自 3D 的「时间平面选择模式」：把落点拍推到所选未来平面；
+      // 缺省（2D-lite 等）仍走播放头。
       const meta = currentChartRef.current.metadata;
-      const b = playheadStore.getSnapshot().beat;
+      const b = beatArg ?? playheadStore.getSnapshot().beat;
       const t = beatToSecondsMultiBpm(b, meta.bpm, meta.offset, meta.bpmlist);
       const tree = buildLayerTree(currentChartRef.current);
       const idx = tree.byId[placeTargetLayerId] ?? 0;
@@ -2336,6 +2367,7 @@ export function App() {
           onFirstFrame={handleFirstFrame}
           onSelectEditorNote={handleSelectEditorNote}
           onMoveEditorNote={handleMoveEditorNote}
+          onMoveEditorNotes={handleMoveEditorNotes}
           onPlaceEditorNote={handlePlaceEditorNoteFromViewport}
           onApplyQuickCreateDelta={handleApplyQuickCreateDelta}
           skinTextures={skinTextures}
@@ -2380,6 +2412,7 @@ export function App() {
           onFirstFrame={handleFirstFrame}
           onSelectEditorNote={handleSelectEditorNote}
           onMoveEditorNote={handleMoveEditorNote}
+          onMoveEditorNotes={handleMoveEditorNotes}
           onPlaceEditorNote={handlePlaceEditorNoteFromViewport}
           onApplyQuickCreateDelta={handleApplyQuickCreateDelta}
           skinImages={skinImages}

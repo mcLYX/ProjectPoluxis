@@ -586,6 +586,9 @@
   /* shared/layers.ts 禁止运行时 import，beat→秒 / easing / 斜坡步进都要在这注入
    * （完整版由 src/utils/layers.ts 注入）。⚠️ 直接调用 buildLayerTree(chart) 会因
    * deps 缺失而抛错 —— 必须走这个包装。 */
+  /* easeLite 是**标量**缓动，只给 speed_change 的 duration 斜坡用；
+   * offset_change 的 (offsetX, offsetY) 是二维过渡，交给 easingXY 的 x/y 曲线对
+   * （由构建期内联 shared/easing.ts 提供，未知名字内部兜底 linear）。 */
   function easeLite(name, t) {
     var fn = EASING_FNS[name] || EASING_FNS.linear;
     return fn(t);
@@ -597,6 +600,7 @@
         return beatToSecondsMultiBpm(beat, meta.bpm, meta.offset, meta.bpmlist);
       },
       ease: easeLite,
+      easeXY: easingXY,
       rampSteps: SPEED_RAMP_STEPS
     });
   }
@@ -749,7 +753,10 @@
           /* Gate on TIME, not eased position: for sine-out etc. ease(τ) hits
            * ~0.999 well before τ=1, which would hide a long tail too early. */
           if (tau >= 0.999) continue;
-          var easeFn = EASING_FNS[nodeB.easing || 'linear'] || EASING_FNS.linear;
+          /* 二维轨迹缓动：x/y 各自独立曲线（EASING_XY_FNS / easingXY 由构建期
+           * 内联 shared/easing.ts 提供）。采样、按住判定点、两端 cap 都用同一对。 */
+          var segPair = easingXY(nodeB.easing || 'linear');
+          var easeX = segPair.x, easeY = segPair.y;
 
           /* A speed_change strictly between A and B makes z(τ) non-linear; sample
            * the real scroll-distance profile so the pipe length / playhead honour
@@ -804,8 +811,8 @@
           samples.length = 0;
           for (var sk = 0; sk <= SEGS; sk++) {
             var tt = visLo + (visHi - visLo) * (sk / SEGS);
-            var wx = nodeA.x + easeFn(tt) * ex;
-            var wy = nodeA.y + easeFn(tt) * ey;
+            var wx = nodeA.x + easeX(tt) * ex;
+            var wy = nodeA.y + easeY(tt) * ey;
             var wz = zAtTau(tt);
             /* Tail node not yet visible → visible band ends exactly at the far
              * plane (spawnLimit). Floating-point error makes zAtTau(visHi) fall
@@ -852,8 +859,8 @@
               hasAnyBound = true;
               var hbp = game.pointers[hbpid];
               if (hbp && hbp.down && tCross !== null) {
-                var cx = nodeA.x + easeFn(tCross) * ex;
-                var cy = nodeA.y + easeFn(tCross) * ey;
+                var cx = nodeA.x + easeX(tCross) * ex;
+                var cy = nodeA.y + easeY(tCross) * ey;
                 if (Math.abs(hbp.x - cx) < SLIDE_HIT_HALF && Math.abs(hbp.y - cy) < SLIDE_HIT_HALF) {
                   isHolding = true;
                   break;
@@ -879,11 +886,11 @@
           var capA0 = Math.max(0, 1 - Math.abs(wz0) / capZ);
           var capAN = Math.max(0, 1 - Math.abs(wzN) / capZ);
           if (capA0 > 0.01
-            && projectInto(_capP2a, nodeA.x + easeFn(visLo) * ex, nodeA.y + easeFn(visLo) * ey, wz0, spawnLimit)) {
+            && projectInto(_capP2a, nodeA.x + easeX(visLo) * ex, nodeA.y + easeY(visLo) * ey, wz0, spawnLimit)) {
             drawPipeCap(_capP2a, pipeColor, capA0 * Math.min(1, brightness), _capP2a.scale, vScale);
           }
           if (capAN > 0.01
-            && projectInto(_capP2b, nodeA.x + easeFn(visHi) * ex, nodeA.y + easeFn(visHi) * ey, wzN, spawnLimit)) {
+            && projectInto(_capP2b, nodeA.x + easeX(visHi) * ex, nodeA.y + easeY(visHi) * ey, wzN, spawnLimit)) {
             drawPipeCap(_capP2b, pipeColor, capAN * Math.min(1, brightness), _capP2b.scale, vScale);
           }
         }

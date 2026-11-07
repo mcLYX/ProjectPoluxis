@@ -24,8 +24,10 @@
  * （Lite 侧因为同 IIFE 恰好可用，属于「侥幸成功」，不能依赖）。
  *
  * 因此 beat→秒 与 easing 一律由调用方通过 `LayerDeps` 注入：
+ *  - `ease`：标量（speed_change 的 duration 斜坡）；
+ *  - `easeXY`：二维曲线对（offset_change 的 x/y），不注入则回退 `ease` 两轴同曲线；
  *  - full app：`src/utils/layers.ts` 注入真实实现；
- *  - Lite：`09-engine.js` 注入同作用域的实现。
+ *  - Lite：`09-engine.js` 注入同作用域的 `EASING_FNS` / `easingXY`。
  *
  * ## 约定
  *
@@ -42,12 +44,21 @@ import type { ChartData, LayerData } from '../types/game';
  */
 export var DEFAULT_LAYER_ID = '';
 
-/** 由调用方注入的两个外部依赖，见文件头「依赖注入」。 */
+/** 二维缓动曲线对（full app / Lite 均注入 shared/easing.ts 的 easingXY）。 */
+interface EasingPair {
+  x: (t: number) => number;
+  y: (t: number) => number;
+}
+
+/** 由调用方注入的外部依赖，见文件头「依赖注入」。 */
 export interface LayerDeps {
   /** beat → 秒。 */
   beatToSec: (beat: number) => number;
-  /** easing 名 → 缓动后的进度。未知名称应回退到 linear。 */
+  /** 标量缓动：speed_change 的 duration 斜坡。未知名称应回退到 linear。 */
   ease: (name: string, t: number) => number;
+  /** 二维缓动曲线对：offset_change 的 offsetX / offsetY 各自独立插值。
+   *  不注入时 stepValueAtInto 回退到 `ease` 两轴同曲线（旧行为，逐位兼容）。 */
+  easeXY?: (name: string) => EasingPair;
   /** 变速斜坡的离散段数。必须与 `shared/beatTime.ts` 的 `SPEED_RAMP_STEPS` 一致
    *  （两个 shared 文件之间禁止运行时 import，故由调用方注入）。缺省 24。 */
   rampSteps?: number;
@@ -121,7 +132,11 @@ export interface LayerTree {
   /** 下标 0 恒为默认根图层。 */
   nodes: LayerNode[];
   byId: { [id: string]: number };
+  /** 标量缓动（speed_change 斜坡）。 */
   ease: (name: string, t: number) => number;
+  /** 二维曲线对（offset_change 的 x/y）。可选仅为兼容外部手工构造的树：
+   *  缺失时 stepValueAtInto 回退到 `ease` 两轴同曲线。 */
+  easeXY?: (name: string) => EasingPair;
 }
 
 function isNum(v: any): boolean {
@@ -139,6 +154,14 @@ function stepValueAtInto(
   var p = (t - step.timeSec) / step.duration;
   if (p < 0) p = 0;
   if (p > 1) p = 1;
+  // offset_change 是二维 (x,y) 过渡：xiyo / xsine-in 等类型两轴曲线不同，
+  // 偏移轨迹会变成平面弧线。缺 easeXY（外部手工构造的树）时退回标量两轴同曲线。
+  var pair = tree.easeXY ? tree.easeXY(step.easing) : null;
+  if (pair) {
+    out.x = step.fromX + (step.toX - step.fromX) * pair.x(p);
+    out.y = step.fromY + (step.toY - step.fromY) * pair.y(p);
+    return;
+  }
   var e = tree.ease(step.easing, p);
   out.x = step.fromX + (step.toX - step.fromX) * e;
   out.y = step.fromY + (step.toY - step.fromY) * e;
@@ -303,7 +326,7 @@ export function buildLayerTree(chart: ChartData, deps: LayerDeps): LayerTree {
   var nodes: LayerNode[] = [];
   var byId: { [id: string]: number } = {};
 
-  var tree: LayerTree = { nodes: nodes, byId: byId, ease: deps.ease };
+  var tree: LayerTree = { nodes: nodes, byId: byId, ease: deps.ease, easeXY: deps.easeXY };
   var rampSteps = deps.rampSteps && deps.rampSteps > 0 ? deps.rampSteps : FALLBACK_RAMP_STEPS;
 
   // 索引 0：默认根图层。它的偏移时间轴就是**顶层 events**（旧格式的事件轴），

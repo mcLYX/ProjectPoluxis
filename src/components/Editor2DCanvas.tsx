@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { globalAudio } from '../audio/AudioManager';
 import { beatToSecondsMultiBpm, secondsToBeatMultiBpm } from '../utils/beatTime';
-import { EASING_FNS } from '../utils/easing';
+import { easingXY } from '../utils/easing';
 import { getWaveformPeaks, peakInRange } from '../utils/waveform';
 import type { ChartData, NoteData, EasingType, EventType, EventData } from '../types/game';
 import type { EditorTool, MarqueeMode } from './VisualChartEditor';
 import { liveDragStore } from '../liveDragStore';
+import { noteAnchorStore } from '../noteAnchorStore';
 import { usePropRefs } from '../hooks/usePropRefs';
 import { selectionStore } from '../selectionStore';
 import { buildLayerTree, layerOffsetAt } from '../utils/layers';
@@ -255,6 +256,8 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
     y0: number;
     lastPy: number;
     moved: boolean;
+    /** 单选：这次按下点在了已选中音符上（松手未拖动即取消选中）。 */
+    deselectOnClick?: boolean;
     /** Scrub: last (unsnapped) target beat reported during the drag; snapped on release. */
     lastScrubBeat?: number;
     /** Marquee start pixel (for drawing the selection rectangle). */
@@ -639,17 +642,18 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
         }
       }
 
-      // Slide connectors + playhead markers. The connector is drawn as the easing
-      // curve: the travel axis (horizontal = world x) follows EASING_FNS[easing](τ)
-      // while the time axis (vertical) advances linearly with τ. This bows *along*
-      // the direction of travel, so a left/right slide bows left/right (matching the
-      // 3D pipe). The playhead dot uses the same mapping: eased x, linear-time y.
+      // Slide connectors + playhead markers. 俯视图横轴是世界 x、纵轴是**时间**，
+      // 所以只画二维缓动对的 x 曲线（y 曲线作用在场地内 y，俯视不可见），纵向始终
+      // 随 τ 线性推进。旧 4 种 x/y 同曲线，逐点等价于原来的标量行为；新增 6 种会
+      // 按各自的 x 曲线弯折横向轨迹。playhead dot 用同一映射，避免标记脱离连线。
       const EASE_STEPS = 24;
       for (const chain of slideChains) {
         const pxPts = chain.pts.map((pt) => {
           const tb = beatToSecondsMultiBpm(pt.beat, bpm, offset, bpmlist);
           return worldToPixel(tb, pt.x, cssW, cssH, curTime);
         });
+        // segPairs[i] 是「第 i 个点 → 前一个点」这一段的曲线对。
+        const segPairs = chain.pts.map((pt) => easingXY(pt.easing ?? 'linear'));
         // 非 Slide 链（tap/touch 链）用更细的虚线连接，以示与 Slide 链区分。
         const isSlide = chain.type === 'slide';
         ctx.strokeStyle = chain.color;
@@ -659,11 +663,11 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
         ctx.beginPath();
         for (let s = 0; s < pxPts.length - 1; s++) {
           const a = pxPts[s], b = pxPts[s + 1];
-          const ease = EASING_FNS[chain.pts[s + 1].easing ?? 'linear'] ?? EASING_FNS.linear;
+          const easeX = segPairs[s + 1].x;
           if (s === 0) ctx.moveTo(a.px, a.py);
           for (let k = 1; k <= EASE_STEPS; k++) {
             const tau = k / EASE_STEPS;
-            const e = ease(tau);
+            const e = easeX(tau);
             const x = a.px + (b.px - a.px) * e;
             const y = a.py + (b.py - a.py) * tau;
             ctx.lineTo(x, y);
@@ -681,7 +685,7 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
           const segDur = Math.max(1e-4, tB - tA);
           const tau = Math.min(1, Math.max(0, (curTime - tA) / segDur));
           if (tau <= 0 || tau >= 1) continue;
-          const e = EASING_FNS[chain.pts[s + 1].easing ?? 'linear'](tau);
+          const e = segPairs[s + 1].x(tau);
           const mx = a.px + (b.px - a.px) * e;
           const my = a.py + (b.py - a.py) * tau;
           ctx.beginPath();
@@ -783,6 +787,9 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
         multiSetCache = { ids: multiIds, set: multiIds.length > 0 ? new Set(multiIds) : null };
       }
       const multiSet = multiSetCache.set;
+      /* 同时在绘制选中高亮时回写 DOM 浮层锚点：px/py 已是画布 CSS 像素，画布与
+       * 编辑器浮层同为全屏 inset-0，故可直接用作浮层坐标。 */
+      let focusAnchorWritten = false;
       for (const it of items) {
         const tb = beatToSecondsMultiBpm(it.beat, bpm, offset, bpmlist);
         const { px, py } = worldToPixel(tb, it.x, cssW, cssH, curTime);
@@ -790,7 +797,12 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
         // 高亮精确选中的单位（头节点或子节点独立高亮）。
         const selected = it.id === selSnap.focus || (multiSet != null && multiSet.has(it.id));
         drawNoteShape(it.type, px, py, it.color, selected, it.angle);
+        if (it.id === selSnap.focus) {
+          noteAnchorStore.set('topdown', { id: it.id, x: px, y: py });
+          focusAnchorWritten = true;
+        }
       }
+      if (!focusAnchorWritten) noteAnchorStore.set('topdown', null);
 
       // Draw marquee selection rectangle (if active).
       const mq = marqueeRectRef.current;
@@ -885,7 +897,9 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
     const hit = hitTest(px, py);
     const tool = toolRef.current;
 
-    if (tool === 'select') {
+    /* 多选模式下，放置工具**命中已有音符**时也走这条多选分支（toggle 选中 /
+     * 批量拖动），只有点空白才落到下方放置分支。quick-create 有独立手势，不参与。 */
+    if (tool === 'select' || (tool !== 'quick-create' && multiSelectRef.current && hit)) {
       const isMulti = multiSelectRef.current;
       if (hit) {
         if (isMulti) {
@@ -927,10 +941,12 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
           }
         } else {
           // 单选模式：选中并开始拖拽。offX 基于屏幕坐标；live/提交均为 base。
+          // 再点一次已选中的音符 → 松手未拖动即取消选中。
+          const wasSelected = selectionStore.getSnapshot().ids.includes(hit.id);
           onSelectRef.current(hit.id);
           const { t, worldX } = pixelToWorld(px, py, w, h, curTime);
           const hitSec = beatToSecondsMultiBpm(hit.beat, bpm, offset, bpmlist);
-          dragRef.current = { id: hit.id, isNew: false, isScrub: false, isMarquee: false, isMultiDrag: false, offBeat: t - hitSec, offX: worldX - hit.x, y0: hit.by, lastPy: py, moved: false, mx0: 0, my0: 0, layerId: hit.layerId };
+          dragRef.current = { id: hit.id, isNew: false, isScrub: false, isMarquee: false, isMultiDrag: false, offBeat: t - hitSec, offX: worldX - hit.x, y0: hit.by, lastPy: py, moved: false, mx0: 0, my0: 0, layerId: hit.layerId, deselectOnClick: wasSelected };
           dragLiveRef.current = { id: hit.id, x: hit.bx, y: hit.by, beat: hit.beat };
         }
       } else {
@@ -949,6 +965,24 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
           dragRef.current = { id: null, isNew: false, isScrub: true, isMarquee: false, isMultiDrag: false, offBeat: 0, offX: 0, y0: 0, lastPy: py, moved: false, mx0: 0, my0: 0 };
         }
       }
+      return;
+    }
+
+    // placement tools：先命中已有音符 —— 与选择工具一样「选中 + 拖拽」，
+    // 只有点在空白处才真正放置新音符。（select 分支已提前 return；quick-create
+    // 有自己的手势，不参与这里的命中。）
+    if (tool !== 'quick-create' && hit) {
+      // 放置工具命中已有音符：单选下再点一次同样取消选中。
+      const wasSelected = selectionStore.getSnapshot().ids.includes(hit.id);
+      onSelectRef.current(hit.id);
+      const { t, worldX } = pixelToWorld(px, py, w, h, curTime);
+      const hitSec = beatToSecondsMultiBpm(hit.beat, bpm, offset, bpmlist);
+      dragRef.current = {
+        id: hit.id, isNew: false, isScrub: false, isMarquee: false, isMultiDrag: false,
+        offBeat: t - hitSec, offX: worldX - hit.x, y0: hit.by, lastPy: py, moved: false,
+        mx0: 0, my0: 0, layerId: hit.layerId, deselectOnClick: wasSelected,
+      };
+      dragLiveRef.current = { id: hit.id, x: hit.bx, y: hit.by, beat: hit.beat };
       return;
     }
 
@@ -1174,11 +1208,18 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
     // Single-note drag: 提交最终位置并清除 live override
     //（拖动过程中已吸附，此处再吸附一次兜底）。
     if (dragLiveRef.current) {
-      const m = dragLiveRef.current;
-      dragLiveRef.current = { ...m, beat: round9(snap(m.beat, snapRef.current)) };
-      commitMove();
-      dragLiveRef.current = null;
-      liveDragStore.clear();
+      if (drag && drag.deselectOnClick && !drag.moved) {
+        /* 单选：再次点击已选中的音符且没拖动 → 取消选中（不提交无变化的移动）。 */
+        dragLiveRef.current = null;
+        liveDragStore.clear();
+        onSelectRef.current(null);
+      } else {
+        const m = dragLiveRef.current;
+        dragLiveRef.current = { ...m, beat: round9(snap(m.beat, snapRef.current)) };
+        commitMove();
+        dragLiveRef.current = null;
+        liveDragStore.clear();
+      }
     }
     dragRef.current = null;
   };

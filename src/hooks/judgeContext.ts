@@ -96,9 +96,18 @@ export interface JudgeSystemContext {
   isPausedRef: MutableRefObject<boolean>;
   gameTimeRef: MutableRefObject<number>;
   activeToolRef: MutableRefObject<string | undefined>;
-  onPlaceEditorNoteRef: MutableRefObject<((x: number, y: number) => void) | undefined>;
+  /** 放置音符；`beat` 为指定的落点拍（时间平面选择模式用），缺省走播放头。 */
+  onPlaceEditorNoteRef: MutableRefObject<((x: number, y: number, beat?: number) => void) | undefined>;
   onSelectEditorNoteRef: MutableRefObject<((id: string | null) => void) | undefined>;
   isDraggingRef: MutableRefObject<boolean>;
+  /** 单选模式下这次按下落在了「已选中」的音符上：松手且未拖动则取消选中。 */
+  clickSelectedRef: MutableRefObject<boolean>;
+  /** 多选交互模式（含 Ctrl 临时）：命中决策与批量拖拽的唯一开关，与工具名无关。 */
+  isMultiSelectRef: MutableRefObject<boolean>;
+  /** 多选批量拖拽的起始 base 坐标快照；null = 当前不是多选拖拽。 */
+  multiDragUnitsRef: MutableRefObject<Array<{ id: string; x: number; y: number; beat: number }> | null>;
+  /** 被抓住的单位 id：算统一增量用，松手未移动时据此 toggle 取消选中。 */
+  multiDragGrabIdRef: MutableRefObject<string | null>;
 
   // —— 模块级 helper（值引用）——
   getAllNodes: (note: PreparedNote) => Array<{
@@ -113,6 +122,14 @@ export interface JudgeSystemContext {
    * 编辑器选择与 tap 命中都用「合成后」坐标。slide 子节点由调用方按头节点图层换算。
    */
   getEffectivePos: (note: PreparedNote) => { x: number; y: number };
+  /**
+   * 3D 编辑器命中/拖拽：把「z=0 判定面上的指针坐标」沿相机射线重映射到任意
+   * 深度 z 的平面，得到该平面上「所看到的」世界坐标。3D 里音符分布在各自 z，
+   * 直接拿 z=0 交点去比位置会与画面错位。
+   */
+  pointerAtDepth: (x: number, y: number, z: number) => { x: number; y: number };
+  /** 音符（或其 slide 子节点在 timeSec 时刻）的 3D 深度 z，按所属图层时间轴算。 */
+  noteDepthAt: (note: PreparedNote, timeSec: number) => number;
   /** 音符触发器（§3.4）：判定提交后由渲染器分发该音符触发的事件。 */
   dispatchNoteTrigger: DispatchNoteTrigger;
   /**

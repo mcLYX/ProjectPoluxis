@@ -26,7 +26,10 @@ import type {
   NoteType,
   SkinImageSet,
 } from '../types/game';
-import { clampPlaneX, clampPlaneY } from '../utils/editorCoords';
+import {
+  clampPlaneX, clampPlaneY, normalizePlaceBeat, beatPlaneColor,
+  resolveMultiHit, collectMultiDragUnits, shiftMultiDragUnits,
+} from '../utils/editorCoords';
 import { secondsToBeatMultiBpm, type SpeedPoint } from '../utils/beatTime';
 import { getChartRuntime, scrollDistanceAt, scrollDistWindow, updateLayerCurDist, layerDistAt, type ChartRuntime, type PreparedNote } from '../utils/chartRuntime';
 import { resolveTriggerEvents, isTriggerEventUnsupported } from '../shared/triggers';
@@ -38,7 +41,7 @@ import {
   type SlideJudgeState,
 } from '../systems/slideJudge';
 import { buildLayerTree, layerOffsetAt, layerOffsetAtInto, layerColorAt, noteLayerIdx, type LayerTree } from '../utils/layers';
-import { EASING_FNS } from '../shared/easing';
+import { EASING_FNS, easingXY } from '../shared/easing';
 import { JUDGE_COLORS, JUDGE_SCALE } from '../shared/gameplaySpec';
 import {
   HIT_WINDOW_MS,
@@ -58,8 +61,10 @@ import {
   type TouchJudgeEnv,
 } from '../systems/tapJudge';
 import { globalAudio } from '../audio/AudioManager';
+import { playheadStore } from '../playheadStore';
 import { selectionStore } from '../selectionStore';
 import { liveDragStore } from '../liveDragStore';
+import { noteAnchorStore } from '../noteAnchorStore';
 // 快速制谱手势引擎：与 3D 渲染器共用同一份实现（渲染器只负责喂坐标 + 转发 delta）。
 import {
   createQuickCreateController,
@@ -255,6 +260,8 @@ export interface GameCanvas2DProps {
   gameTime?: number;
   onSelectEditorNote?: (id: string | null) => void;
   onMoveEditorNote?: (id: string, x: number, y: number) => void;
+  /** 多选批量拖拽：一次性提交一组绝对 base 坐标。 */
+  onMoveEditorNotes?: (positions: Array<{ id: string; x: number; y: number; beat: number }>) => void;
   onPlaceEditorNote?: (x: number, y: number) => void;
   /* ---- 皮肤：自定义贴图 + 默认内外框 ---- */
   skinImages?: SkinImageSet | null;
@@ -361,6 +368,50 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       out.scale = view.cd / depth;
       out.alpha = Math.max(0, Math.min(1, (nz - spawnLimit) / FADE_ZONE));
       return true;
+    }
+
+    /** 每帧缓存的深度参数：编辑器点击/拖拽发生在 render 之外，命中时也要能按音符
+     *  真实 z 换算坐标（与 3D 的 editorDepthRef 同构）。 */
+    const editorDepth2D: { layerCurDist: ArrayLike<number>; baseSpeed: number; rt: ChartRuntime | null } = {
+      layerCurDist: [0], baseSpeed: 36, rt: null,
+    };
+
+    /** 把 z=0 判定面上的世界坐标沿视线重映射到 nz 平面（projectInto 的逆运算）。
+     *  projectInto 用 depth = view.cd − nz，screenToWorld 用 depth = view.cd，
+     *  故同一点在 nz 平面上的世界坐标 = 原坐标 × (view.cd − nz)/view.cd。 */
+    function worldAtDepth(wx: number, wy: number, nz: number): { x: number; y: number } {
+      const k = (view.cd - nz) / view.cd;
+      // 音符跑到相机背后时比例 ≤ 0，返回 NaN 让命中自然落空 / 拖拽回退 z=0 坐标。
+      if (!(k > 0) || !Number.isFinite(k)) return { x: NaN, y: NaN };
+      return { x: wx * k, y: (wy - CAMERA_AXIS_Y) * k + CAMERA_AXIS_Y };
+    }
+
+    /** 音符（或 slide 子节点在 timeSec）的透视深度，按**所属图层**时间轴计算。 */
+    function noteDepth2D(n: PreparedNote, timeSec: number): number {
+      const li = n.layerIdx ?? 0;
+      const rt = editorDepth2D.rt;
+      const nd = rt ? layerDistAt(rt, li, timeSec) : (n.scrollDist ?? 0);
+      return JUDGE_Z - (nd - (editorDepth2D.layerCurDist[li] ?? 0)) * editorDepth2D.baseSpeed;
+    }
+
+    /** 选中音符所在拍平面的四角投影缓冲（与 drawJudgePlane 的 _planePts 分开）。 */
+    const _beatPlanePts: P2[] = [_mkP2(), _mkP2(), _mkP2(), _mkP2()];
+    /** 只画拍平面的极浅同色填充：不再描边，避免与音符自身的选中线框混在一起。 */
+    function drawBeatPlaneFill2D(gz: number, color: string): void {
+      // spawnLimit 传极小值 = 不做远裁剪：选中的音符可能还在较远处，平面仍应可见。
+      const lim = -1e9;
+      for (let i = 0; i < 4; i++) {
+        if (!projectInto(_beatPlanePts[i], _TUNNEL_CORNERS[i][0], _TUNNEL_CORNERS[i][1], gz, lim)) return;
+      }
+      ctx!.save();
+      ctx!.beginPath();
+      ctx!.moveTo(_beatPlanePts[0].x, _beatPlanePts[0].y);
+      for (let i = 1; i < 4; i++) ctx!.lineTo(_beatPlanePts[i].x, _beatPlanePts[i].y);
+      ctx!.closePath();
+      ctx!.globalAlpha = 0.05; // 非常浅的一层，只提示「不在判定面」
+      ctx!.fillStyle = color;
+      ctx!.fill();
+      ctx!.restore();
     }
 
     const now = (): number => performance.now();
@@ -1444,7 +1495,9 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
 
     /* ---------------- 渲染 ---------------- */
     function drawProjection(note: { type: NoteType; timeSec: number; x: number; y: number; angle?: number; layerId?: string }, color: string, vScale: number, curTime: number): void {
-      if (propsRef.current.isEditorMode) return; /* 编辑器不画落地投影引导 */
+      /* 编辑器同样画落点提示：3D 版从未按 isEditorMode 屏蔽投影，此前 2D-lite
+       * 在这里提前 return，导致编辑器内投影框消失、与 3D 不一致。可见性仍统一由
+       * effectToggles.projection / projectionLeadMs / 时间窗决定。 */
       const md = (game.chart && game.chart.metadata) as
         | (ChartData['metadata'] & { effectToggles?: { projection?: boolean } })
         | null;
@@ -1503,7 +1556,16 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       const baseSpeed = game.speed * game.speedMul;
       // 各图层「当前时刻」的滚动距离（图层流速已按图层积分；与 3D 同构，原地更新）。
       const layerCurDist = updateLayerCurDist(rtNow, curTime);
+      // 编辑器点击/拖拽发生在 render 之外，缓存本帧深度参数供命中与线框复用。
+      editorDepth2D.layerCurDist = layerCurDist;
+      editorDepth2D.baseSpeed = baseSpeed;
+      editorDepth2D.rt = rtNow;
       const spawnLimit = -game.renderDist;
+      /* 编辑器态完全忽略游玩判定状态：`game.judged` 只在 resetGame 清空，而
+       * 进入/退出编辑器试玩都不改 playSession → 上一局（或正式试玩）的 Miss /
+       * 命中标记会残留，若用它跳过渲染，当前时间之前的音符会「永久消失」。
+       * 与 3D 一致：编辑器按时间决定可见性，游玩态才按 judged 退役音符。 */
+      const useJudged = !propsRef.current.isEditorMode;
       const vScale = game.sizeScale;
       const colorHex = game.currentNoteColor || game.noteColor;
 
@@ -1541,8 +1603,8 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
             const cdSlide = layerCurDist[note.layerIdx];
             const zA = noteZPos(baseSpeed, nodeA.scrollDist, cdSlide);
             const zB = noteZPos(baseSpeed, nodeB.scrollDist, cdSlide);
-            const judgedA = !!game.judged[note.id + '#' + pi];
-            const judgedB = !!game.judged[note.id + '#' + (pi + 1)];
+            const judgedA = useJudged && !!game.judged[note.id + '#' + pi];
+            const judgedB = useJudged && !!game.judged[note.id + '#' + (pi + 1)];
             if (judgedA && judgedB) continue;
             if (zA < spawnLimit && zB < spawnLimit) continue;
             if (zA > 0 && zB > 0) continue;
@@ -1555,7 +1617,10 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
             if (tau < 0) tau = 0;
             else if (tau > 1) tau = 1;
             if (tau >= 0.999) continue;
-            const easeFn = EASING_FNS[nodeB.easing || 'linear'] || EASING_FNS.linear;
+            /* 二维轨迹缓动：x/y 各自独立曲线，二者不同时 (x,y) 轨迹为弧线。
+             * 采样、按住判定点、两端 cap 必须全部走同一对曲线。 */
+            const segPair = easingXY(nodeB.easing || 'linear');
+            const easeX = segPair.x, easeY = segPair.y;
 
             // 用该音符**所属图层**的时间轴采样（含图层自身的 speed_change）。
             const nli2 = note.layerIdx;
@@ -1610,8 +1675,8 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
             samples.length = 0;
             for (let sk = 0; sk <= SEGS; sk++) {
               const tt = visLo + (visHi - visLo) * (sk / SEGS);
-              const wx = nodeA.x + easeFn(tt) * ex;
-              const wy = nodeA.y + easeFn(tt) * ey;
+              const wx = nodeA.x + easeX(tt) * ex;
+              const wy = nodeA.y + easeY(tt) * ey;
               const wz = zAtTau(tt);
               /* 尾节点尚未出现时，可见带上端止于远平面 spawnLimit；此处
                * zAtTau(visHi) 的浮点误差会让样本(不)满足 nz<spawnLimit 而
@@ -1653,8 +1718,8 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
                 hasAnyBound = true;
                 const hbp = game.pointers[hbpid];
                 if (hbp && hbp.down && tCross !== null) {
-                  const cx = nodeA.x + easeFn(tCross) * ex;
-                  const cy = nodeA.y + easeFn(tCross) * ey;
+                  const cx = nodeA.x + easeX(tCross) * ex;
+                  const cy = nodeA.y + easeY(tCross) * ey;
                   if (Math.abs(hbp.x - cx) < SLIDE_HIT_HALF && Math.abs(hbp.y - cy) < SLIDE_HIT_HALF) {
                     isHolding = true;
                     break;
@@ -1676,17 +1741,17 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
             const capA0 = Math.max(0, 1 - Math.abs(wz0) / capZ);
             const capAN = Math.max(0, 1 - Math.abs(wzN) / capZ);
             if (capA0 > 0.01
-              && projectInto(_p2a, nodeA.x + easeFn(visLo) * ex, nodeA.y + easeFn(visLo) * ey, wz0, spawnLimit)) {
+              && projectInto(_p2a, nodeA.x + easeX(visLo) * ex, nodeA.y + easeY(visLo) * ey, wz0, spawnLimit)) {
               drawPipeCap(_p2a, pipeColor, capA0 * Math.min(1, brightness), _p2a.scale, vScale);
             }
             if (capAN > 0.01
-              && projectInto(_p2b, nodeA.x + easeFn(visHi) * ex, nodeA.y + easeFn(visHi) * ey, wzN, spawnLimit)) {
+              && projectInto(_p2b, nodeA.x + easeX(visHi) * ex, nodeA.y + easeY(visHi) * ey, wzN, spawnLimit)) {
               drawPipeCap(_p2b, pipeColor, capAN * Math.min(1, brightness), _p2b.scale, vScale);
             }
           }
           /* slide 节点 + 落地投影引导 */
           for (let nj = 0; nj < allNodes.length; nj++) {
-            if (game.judged[note.id + '#' + nj]) continue;
+            if (useJudged && game.judged[note.id + '#' + nj]) continue;
             const nz = noteZPos(baseSpeed, allNodes[nj].scrollDist, layerCurDist[note.layerIdx]);
             const ent = toDrawAt(toDraw.length);
             if (projectInto(ent.p, allNodes[nj].x, allNodes[nj].y, nz, spawnLimit)) {
@@ -1712,7 +1777,7 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
             }
           }
         } else {
-          if (game.judged[note.id]) continue;
+          if (useJudged && game.judged[note.id]) continue;
           const tz = noteZPos(baseSpeed, note.scrollDist, layerCurDist[note.layerIdx]);
           const off = offOf2D(note);
           const ent = toDrawAt(toDraw.length);
@@ -1746,11 +1811,38 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
        * 故点选不再触发本组件的 React 重渲染。 */
       const selSnap = selectionStore.getSnapshot();
       const selFocus = selSnap.focus;
+      /* 顺带把选中单位的屏幕像素位置回写给 DOM 浮层（item.p 已是画布 CSS 像素）。 */
+      let focusAnchorWritten = false;
       if (propsRef.current.isEditorMode && selFocus) {
+        /* 非判定面时只画极浅的拍平面填充（不描边，避免与音符选中框混淆）：
+         * 颜色按选中单位自己的拍数，深度按所属图层时间轴算，与 3D 同构。 */
+        const selHash = selFocus.indexOf('#');
+        const selHead = noteById.get(selHash >= 0 ? selFocus.slice(0, selHash) : selFocus);
+        if (selHead) {
+          const selUnit = selHash >= 0
+            ? selHead.resolvedNodes?.[parseInt(selFocus.slice(selHash + 1), 10) - 1]
+            : selHead;
+          const selT = selUnit && typeof selUnit.timeSec === 'number' ? selUnit.timeSec : selHead.timeSec;
+          const selBeat = selUnit && typeof selUnit.beat === 'number' ? selUnit.beat : selHead.beat;
+          const selZ = noteDepth2D(selHead, selT);
+          /* 拍平面填充只在**单选**（集合恰好 1 个）时显示：多选时多个平面会互相
+           * 叠色，反而看不清；多选本身已有逐个音符的黄色框做提示。 */
+          if (selSnap.ids.length === 1 && Math.abs(selZ - JUDGE_Z) > 1e-3) {
+            drawBeatPlaneFill2D(selZ, beatPlaneColor(selBeat));
+          }
+        }
         for (const item of toDraw) {
-          if (item.id === selFocus) drawEditorSelection(item.p, item.kind, vScale, item.angle);
+          if (item.id === selFocus) {
+            drawEditorSelection(item.p, item.kind, vScale, item.angle);
+            /* 2D 伪透视同样随深度放大（p.scale）：按与绘制同源的公式回写音符
+             * 屏幕宽度，让浮层左右两列随 Z 分得更开。 */
+            const noteW = TAP_SIZE * view.pxPerUnit * item.p.scale * vScale;
+            noteAnchorStore.set('perspective', { id: item.id, x: item.p.x, y: item.p.y, noteW });
+            focusAnchorWritten = true;
+          }
         }
       }
+      if (!focusAnchorWritten) noteAnchorStore.set('perspective', null);
 
       /* 编辑器：多选高亮。与 3D 一致 —— 仅在多选模式下绘制，且跳过焦点音符
        * （它已由上面的单选高亮绘制，避免双框重叠）。 */
@@ -1889,6 +1981,12 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
     let editorDragLiveY = 0;
     /** 本次拖拽是否真的移动过（纯点击不产生提交，避免无谓重建）。 */
     let editorDragMoved = false;
+    /** 多选批量拖拽：起始 base 快照 / 被抓单位 / 松手待提交的绝对位置。 */
+    let editorMultiDragUnits: Array<{ id: string; x: number; y: number; beat: number }> | null = null;
+    let editorMultiDragGrabId: string | null = null;
+    let editorMultiDragPositions: Array<{ id: string; x: number; y: number; beat: number }> | null = null;
+    /** 单选：这次按下点在了已选中的音符上（松手不拖动即取消选中）。 */
+    let editorClickSelected = false;
 
     /**
      * 拖拽实时跟随：直接改写 runtime 音符的 base 坐标，使下一帧的窗口化渲染循环即按
@@ -1941,9 +2039,11 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       },
     });
 
-    /** 命中最近的音符/子节点 id（判定面世界坐标；仅限 [curBeat-0.1, curBeat+0.5]）。
-     *  比较的是**合成后位置**（base + 当前帧图层偏移），与渲染/拖拽同一口径。 */
-    function hitTestEditorNote(wx: number, wy: number): string | null {
+    /** 命中最近的音符/子节点 id（判定面世界坐标）。比较的是**合成后位置**
+     *  （base + 当前帧图层偏移），与渲染/拖拽同一口径。
+     *  `placeBeat` 非空 = 放置工具：只接受「放置后会落在同一拍」的候选（与 3D
+     *  同口径，防重复落音）；为空 = 选择工具：沿用 [curBeat-0.1, curBeat+0.5]。 */
+    function hitTestEditorNote(wx: number, wy: number, placeBeat?: number | null): string | null {
       const chart = game.chart;
       if (!chart) return null;
       const md = chart.metadata;
@@ -1955,19 +2055,25 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
         const cands =
           n.type === 'slide'
             ? [
-                { id: n.id, x: n.x + off.x, y: n.y + off.y, beat: n.beat, r: 0.7 },
+                { id: n.id, x: n.x + off.x, y: n.y + off.y, beat: n.beat, timeSec: n.timeSec, r: 0.7 },
                 ...(n.resolvedNodes ?? []).map((sn, i) => ({
                   id: `${n.id}#${i + 1}`,
                   x: sn.x + off.x,
                   y: sn.y + off.y,
                   beat: sn.beat,
+                  timeSec: sn.timeSec,
                   r: 0.7,
                 })),
               ]
-            : [{ id: n.id, x: n.x + off.x, y: n.y + off.y, beat: n.beat, r: n.type === 'tap' ? 0.85 : 0.65 }];
+            : [{ id: n.id, x: n.x + off.x, y: n.y + off.y, beat: n.beat, timeSec: n.timeSec, r: n.type === 'tap' ? 0.85 : 0.65 }];
         for (const c of cands) {
-          if (c.beat < curBeat - 0.1 || c.beat > curBeat + 0.5) continue;
-          const d = Math.hypot(wx - c.x, wy - c.y);
+          if (placeBeat != null) {
+            if (Math.abs(normalizePlaceBeat(c.beat) - placeBeat) > 1e-9) continue;
+          } else if (c.beat < curBeat - 0.1 || c.beat > curBeat + 0.5) continue;
+          /* 用「看到的实际位置」命中：把 z=0 判定面上的指针重映射到该音符
+           * 自身深度的平面，再与合成后位置比较（与 3D pointerAtDepth 同构）。 */
+          const at = worldAtDepth(wx, wy, noteDepth2D(n, c.timeSec));
+          const d = Math.hypot(at.x - c.x, at.y - c.y);
           if (d < c.r && d < bestDist) {
             bestId = c.id;
             bestDist = d;
@@ -1987,13 +2093,44 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
         qcTracks[pid] = qc.createTrack(editorCurTime(), editorCurBeat(), w.x, w.y);
         return;
       }
-      if (tool === 'place-tap' || tool === 'place-touch' || tool === 'place-slide') {
-        const cx = Math.round(clampPlaneX(w.x) * 10) / 10;
-        const cy = Math.round(clampPlaneY(w.y) * 10) / 10;
-        p.onPlaceEditorNote?.(cx, cy);
+      const placing = tool === 'place-tap' || tool === 'place-touch' || tool === 'place-slide';
+      // 待放置拍与 3D / App 放置函数同源（playheadStore）、同精度（0.001 拍）。
+      const placeBeat = placing ? normalizePlaceBeat(playheadStore.getSnapshot().beat) : null;
+      const id = hitTestEditorNote(w.x, w.y, placeBeat);
+      const selIds = selectionStore.getSnapshot().ids;
+      const multiAction = resolveMultiHit(id, selIds, !!p.isMultiSelect);
+      editorClickSelected = false;
+      if (multiAction === 'grab-multi' && id) {
+        /* 已选中：不动集合（无条件 onSelectEditorNote 会把它 toggle 掉），建立
+         * 批量拖拽快照；「单击取消」留到松手且确实没移动时补做。 */
+        editorMultiDragUnits = collectMultiDragUnits(p.chart, selIds);
+        editorMultiDragGrabId = id;
+        editorMultiDragPositions = null;
+        editorDragging = true;
+        editorDragPid = pid;
+        editorDragTargetId = id;
+        editorDragMoved = false;
         return;
       }
-      const id = hitTestEditorNote(w.x, w.y);
+      editorMultiDragUnits = null;
+      editorMultiDragGrabId = null;
+      editorMultiDragPositions = null;
+      if (multiAction === 'toggle-add' && id) {
+        p.onSelectEditorNote?.(id); // 未选中 → toggle 加入，本次不拖拽
+        return;
+      }
+      if (placing) {
+        // 点/拖同拍已有音符时与选择工具一致：选中并进入拖拽，不再叠加一个新音符。
+        if (!id) {
+          const cx = Math.round(clampPlaneX(w.x) * 10) / 10;
+          const cy = Math.round(clampPlaneY(w.y) * 10) / 10;
+          p.onPlaceEditorNote?.(cx, cy);
+          return;
+        }
+      }
+      // 单选（含放置工具）：再点一次已选中音符，松手不拖动即取消选中。
+      editorClickSelected = !!id && !p.isMultiSelect &&
+        selectionStore.getSnapshot().ids.includes(id);
       p.onSelectEditorNote?.(id);
       if (id) {
         editorDragging = true;
@@ -2099,20 +2236,29 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
            * ±NOTE_X_RANGE / ±NOTE_Y_RANGE 并 0.1 取整，再反解成存储坐标 base
            * （减去被拖单元**自己 timeSec** 的图层偏移）——否则有图层偏移时「指哪不打哪」。 */
           if (pr.isEditorMode && editorDragging && editorDragPid === String(ev.pointerId) && editorDragTargetId) {
-            const w = screenToWorld(p.x, p.y);
-            const cx = Math.round(clampPlaneX(w.x) * 10) / 10;
-            const cy = Math.round(clampPlaneY(w.y) * 10) / 10;
             const dragSelId = editorDragTargetId;
             const dragHash = dragSelId.indexOf('#');
             const dragHead = noteById.get(dragHash >= 0 ? dragSelId.slice(0, dragHash) : dragSelId);
+            const dragUnit = dragHead
+              ? (dragHash >= 0
+                  ? dragHead.resolvedNodes?.[parseInt(dragSelId.slice(dragHash + 1), 10) - 1]
+                  : dragHead)
+              : undefined;
+            const dragT = dragUnit && typeof dragUnit.timeSec === 'number'
+              ? dragUnit.timeSec
+              : (dragHead?.timeSec ?? 0);
+            /* 与命中同口径：把 z=0 判定面上的指针重映射到被拖音符所在深度，
+             * 否则远处音符拖起来会明显跳位。深度无解时回退 z=0 坐标，绝不写 NaN。 */
+            const w = screenToWorld(p.x, p.y);
+            const at = dragHead ? worldAtDepth(w.x, w.y, noteDepth2D(dragHead, dragT)) : w;
+            const safeX = Number.isFinite(at.x) ? at.x : w.x;
+            const safeY = Number.isFinite(at.y) ? at.y : w.y;
+            const cx = Math.round(clampPlaneX(safeX) * 10) / 10;
+            const cy = Math.round(clampPlaneY(safeY) * 10) / 10;
             let dragOffX = 0;
             let dragOffY = 0;
             if (dragHead) {
-              const dragUnit = dragHash >= 0
-                ? dragHead.resolvedNodes?.[parseInt(dragSelId.slice(dragHash + 1)) - 1]
-                : dragHead;
-              const dragT = dragUnit && typeof dragUnit.timeSec === 'number' ? dragUnit.timeSec : dragHead.timeSec;
-              const dragOff = layerOffAtIdx2D(layerIdxOf2D(dragHead), typeof dragT === 'number' ? dragT : 0);
+              const dragOff = layerOffAtIdx2D(layerIdxOf2D(dragHead), dragT);
               dragOffX = dragOff.x;
               dragOffY = dragOff.y;
             }
@@ -2121,8 +2267,25 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
             /* 即时视觉跟随：直改 runtime 音符坐标（本帧渲染即按新位置），不触发 React
              * 提交；权威位置在拖拽结束时统一落地（见 release）。避免每帧 setCurrentChart
              * → 整局 resetGame（含全谱重预处理）。 */
-            liveMoveResolvedNote2D(dragSelId, bx, by);
-            liveDragStore.set({ id: dragSelId, x: bx, y: by });
+            if (editorMultiDragUnits && editorMultiDragUnits.length > 0) {
+              /* 多选批量：以被抓单位的起始显示位置算统一增量，逐个按自身图层偏移
+               * 反解 base 并钳制，使选中项之间保持相对间距（与俯视批量拖动同构）。 */
+              const grab = editorMultiDragUnits.find((u) => u.id === editorMultiDragGrabId) ?? editorMultiDragUnits[0];
+              const dx = cx - (grab.x + dragOffX);
+              const dy = cy - (grab.y + dragOffY);
+              const shifted = shiftMultiDragUnits(editorMultiDragUnits, dx, dy, (u) => {
+                const head = noteById.get(u.id.split('#')[0]);
+                return head ? offOf2D(head) : { x: 0, y: 0 };
+              });
+              for (const u of shifted) {
+                liveMoveResolvedNote2D(u.id, u.x, u.y);
+                liveDragStore.set({ id: u.id, x: u.x, y: u.y });
+              }
+              editorMultiDragPositions = shifted;
+            } else {
+              liveMoveResolvedNote2D(dragSelId, bx, by);
+              liveDragStore.set({ id: dragSelId, x: bx, y: by });
+            }
             editorDragLiveX = bx;
             editorDragLiveY = by;
             editorDragMoved = true;
@@ -2148,9 +2311,21 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
           if (editorDragPid === String(pid)) {
             /* 拖拽权威提交：整个拖拽只在结束（松手/取消）时落一次 —— 实时位置已由
              * liveMoveResolvedNote2D 上屏，这里把最终 base 写回 React chart 状态。 */
-            if (editorDragMoved && editorDragTargetId) {
+            if (editorDragMoved && editorMultiDragPositions && editorMultiDragPositions.length > 0) {
+              propsRef.current.onMoveEditorNotes?.(editorMultiDragPositions);
+            } else if (!editorDragMoved && editorMultiDragGrabId) {
+              // 多选单击已选中音符且没拖动 → toggle 取消选中。
+              propsRef.current.onSelectEditorNote?.(editorMultiDragGrabId);
+            } else if (!editorDragMoved && editorClickSelected) {
+              // 单选单击已选中音符且没拖动 → 取消选中。
+              propsRef.current.onSelectEditorNote?.(null);
+            } else if (editorDragMoved && editorDragTargetId) {
               propsRef.current.onMoveEditorNote?.(editorDragTargetId, editorDragLiveX, editorDragLiveY);
             }
+            editorMultiDragUnits = null;
+            editorMultiDragGrabId = null;
+            editorMultiDragPositions = null;
+            editorClickSelected = false;
             editorDragging = false;
             editorDragPid = null;
             editorDragTargetId = null;
