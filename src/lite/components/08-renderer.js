@@ -1,7 +1,8 @@
 /* === 5. Renderer — full perspective projection (mirrors Three.js camera) === */
   var canvas = document.getElementById('game-canvas');
-  var ctx = canvas.getContext('2d');
-  ctx.imageSmoothingEnabled = false;
+  /* 拿不到 2d context 时不要在加载阶段抛错（否则整页白屏，菜单也一起废掉） */
+  var ctx = (canvas && canvas.getContext) ? canvas.getContext('2d') : null;
+  if (ctx) ctx.imageSmoothingEnabled = false;
   var view = { w: 0, h: 0, aspect: 1, cd: 4.96, dpr: 1, pxPerUnit: 0 };
 
   function fitCameraDistance(aspect) {

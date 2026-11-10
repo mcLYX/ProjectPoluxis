@@ -8,13 +8,9 @@
     buildMenu();
   });
   showMenu();
-  /* Detect IE11 (no Web Audio API) early — without creating an AudioContext.
-   * In HTML5 mode, demo tracks are silent (no synth). Show a hint on the
-   * upload button so the user knows to import an audio file for sound. */
+  /* 提前识别没有 Web Audio 的浏览器（IE11 等）：那类环境只能靠导入音频出声。 */
   if (!(window.AudioContext || window.webkitAudioContext)) {
     audio.useHtml5 = true;
-    var _upLabel = document.getElementById('editor-audio-label');
-    if (_upLabel) _upLabel.textContent = L('edImportAudio');
   }
   /* UI click sound — delegated from the document so every button/card gets it
    * without touching each handler. Walks a few levels up from the event target

@@ -27,13 +27,17 @@ import type {
   SkinImageSet,
 } from '../types/game';
 import {
-  clampPlaneX, clampPlaneY, normalizePlaceBeat, beatPlaneColor,
+  clampPlaneX, clampPlaneY, normalizePlaceBeat, beatPlaneColor, isFreeSnap, roundCoord,
   resolveMultiHit, collectMultiDragUnits, shiftMultiDragUnits,
+  collectTimePlaneCandidates, pickTimePlaneTarget, type TimePlaneCandidate,
 } from '../utils/editorCoords';
-import { secondsToBeatMultiBpm, type SpeedPoint } from '../utils/beatTime';
+import { secondsToBeatMultiBpm, beatToSecondsMultiBpm, type SpeedPoint } from '../utils/beatTime';
 import { getChartRuntime, scrollDistanceAt, scrollDistWindow, updateLayerCurDist, layerDistAt, type ChartRuntime, type PreparedNote } from '../utils/chartRuntime';
 import { resolveTriggerEvents, isTriggerEventUnsupported } from '../shared/triggers';
-import { calculateNoteScore } from '../utils/scoring';
+import { calculateNoteScore, JUDGEMENT_COLORS } from '../utils/scoring';
+import {
+  BAR_HEIGHT_PX, BAND_STOPS, hexToRgb, markerT, mixWhite, type TimingMarker,
+} from './timingBarShared';
 import {
   processSlideCore,
   recordBinding,
@@ -62,6 +66,8 @@ import {
 } from '../systems/tapJudge';
 import { globalAudio } from '../audio/AudioManager';
 import { playheadStore } from '../playheadStore';
+import { timePlaneStore } from '../timePlaneStore';
+import { beatGuideStore } from '../beatGuideStore';
 import { selectionStore } from '../selectionStore';
 import { liveDragStore } from '../liveDragStore';
 import { noteAnchorStore } from '../noteAnchorStore';
@@ -86,6 +92,12 @@ const TAN_HALF_FOV = Math.tan((CAMERA_VFOV * Math.PI) / 180 / 2); // ≈0.4877
 const FADE_ZONE = 12;
 const PLANE_HALF_X = 3.8;
 const PLANE_HALF_Y = 2.5;
+/** 时间平面可选范围：最远平面的屏幕尺度不低于判定面的 1/16（与 3D 一致）。 */
+const TIME_PLANE_MIN_SCALE = 1 / 16;
+/** 候选档位枚举上限（与 collectTimePlaneCandidates 的 maxSteps 一致）。 */
+const TIME_PLANE_MAX_STEPS = 512;
+/** 2D-lite 候选线框的实际绘制上限：lite 优先性能，更远的平面看不清也无意义。 */
+const TIME_PLANE_DRAW_MAX = 96;
 const SLIDE_PIPE_HALF = SLIDE_HALF * 0.82;
 const SLIDE_RED = '#ff0000';
 const JUDGE_Z = 0;
@@ -223,6 +235,12 @@ type ResolvedEventEntry = EventData & { timeSec: number };
 
 export type EditorToolKind = 'select' | 'place-tap' | 'place-touch' | 'place-slide' | 'quick-create';
 
+/** hex + alpha → rgba 字符串（canvas 径向渐变需要逐档 alpha 做长过渡）。 */
+function rgbaHex(hex: string, a: number): string {
+  const [r, g, b] = hexToRgb(hex);
+  return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${a})`;
+}
+
 export interface GameCanvas2DProps {
   chart: ChartData;
   /** 背景媒体（歌曲目录约定 bg.jpg / bga.mp4，开局由 App 解析传入）；优先级 video > image。 */
@@ -262,7 +280,8 @@ export interface GameCanvas2DProps {
   onMoveEditorNote?: (id: string, x: number, y: number) => void;
   /** 多选批量拖拽：一次性提交一组绝对 base 坐标。 */
   onMoveEditorNotes?: (positions: Array<{ id: string; x: number; y: number; beat: number }>) => void;
-  onPlaceEditorNote?: (x: number, y: number) => void;
+  /** `beat` 来自时间平面选择模式：放置落到所选平面；缺省 = 播放头。 */
+  onPlaceEditorNote?: (x: number, y: number, beat?: number) => void;
   /* ---- 皮肤：自定义贴图 + 默认内外框 ---- */
   skinImages?: SkinImageSet | null;
   defaultSkinInnerEnabled?: boolean;
@@ -271,6 +290,11 @@ export interface GameCanvas2DProps {
   defaultSkinOuterColor?: string;
   defaultSkinOuterAlpha?: number;
   defaultSkinJudgeWidth?: number;
+  /**
+   * 顶部判定条（Lite 画质）直接画在本画布上，不占 DOM。
+   * 父级在此注册一个 push 接收判定回传；卸载时以 null 注销。
+   */
+  onRegisterJudgeSink?: (push: ((marker: TimingMarker) => void) | null) => void;
 }
 
 function GameCanvas2DImpl(props: GameCanvas2DProps) {
@@ -324,6 +348,27 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
     /** 按需渲染的脏标记：任何「画面内容已变」的来源（尺寸 / 谱面 / 时间 / 选中）
      *  都会置位，主循环据此决定是否真的重画一帧。 */
     const renderState = { dirty: true };
+
+    /* ---------------- 顶部判定条（画在本画布上，Lite 专用） ----------------
+     * 3D 画质用 DOM + WebGL 的 TimingBar；Lite 本来就只有一个 canvas，
+     * 再叠一层 DOM 光效是纯粹的合成开销，所以这里直接用 canvas 2D 画。
+     * 语义断点 / 范围 / marker 位置换算与 3D 版同源（timingBarShared），
+     * 所以切画质时判定读数是连续的。 */
+    const JUDGE_MARK_LIFE = 0.7; // 秒，与 3D 版 shader 的 HIT_LIFE 一致
+    const judgeMarks: Array<{ x: number; birth: number; color: string }> = [];
+    /** 语义色带缓存（横向渐变 × 垂直羽化），仅宽度变化时重建。 */
+    let judgeBarCache: HTMLCanvasElement | null = null;
+    let judgeBarCacheW = 0;
+
+    const pushJudgeMark = (m: TimingMarker): void => {
+      judgeMarks.push({
+        x: markerT(m),
+        birth: performance.now(),
+        color: JUDGEMENT_COLORS[m.type]?.hex ?? '#ffffff',
+      });
+      if (judgeMarks.length > 12) judgeMarks.splice(0, judgeMarks.length - 12);
+      renderState.dirty = true;
+    };
 
     function fitCameraDistance(aspect: number): number {
       const dV = FIT_HALF / TAN_HALF_FOV;
@@ -412,6 +457,164 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       ctx!.fillStyle = color;
       ctx!.fill();
       ctx!.restore();
+    }
+
+    /* ---------------- 时间平面选择模式（3D 同款逻辑，2D 伪透视绘制） ------------- */
+
+    /** 编辑器里最近一次的指针世界坐标（z=0 判定面）。非播放态 `flushPointerMoves`
+     *  不跑，故单独记录，供选择阶段实时预览平面。 */
+    let tpPointerWorld: { x: number; y: number } | null = null;
+    /** 时间平面矩形四角投影缓冲（候选线框与预览平面共用）。 */
+    const _tpPts: P2[] = [_mkP2(), _mkP2(), _mkP2(), _mkP2()];
+    /** 把某深度平面矩形投影到 `_tpPts`；任一角不可见返回 false。 */
+    function projectPlaneRect(z: number): boolean {
+      // spawnLimit 传极小值 = 不做远裁剪：候选平面本来就在很远处。
+      for (let i = 0; i < 4; i++) {
+        if (!projectInto(_tpPts[i], _TUNNEL_CORNERS[i][0], _TUNNEL_CORNERS[i][1], z, -1e9)) return false;
+      }
+      return true;
+    }
+
+    /** 时间平面相关的每帧可视数据（候选档位 + z 换算），两个功能共用一份。 */
+    interface TimePlaneFrame2D {
+      curBeat: number;
+      snap: number;
+      zAt: (b: number) => number;
+      candidates: TimePlaneCandidate[];
+    }
+
+    /**
+     * 每帧算一次候选档位与深度换算，供「节拍辅助线」与「时间平面选择模式」复用
+     * （与 3D `computeTimePlaneFrame` 同口径）。返回 null = 非编辑器 / 缺谱面。
+     */
+    function computeTimePlaneFrame2D(curTime: number): TimePlaneFrame2D | null {
+      const p = propsRef.current;
+      const chart = game.chart;
+      const rt = game.runtime;
+      if (!p.isEditorMode || !chart || !rt) return null;
+      const md = chart.metadata;
+      const snap = Math.max(0.001, p.snapSubdivision || 0.25);
+      const curBeat = Math.round(
+        secondsToBeatMultiBpm(curTime, md.bpm, md.offset || 0, md.bpmlist) / snap,
+      ) * snap;
+      const timeAt = (b: number): number => beatToSecondsMultiBpm(b, md.bpm, md.offset || 0, md.bpmlist);
+      const lcd = editorDepth2D.layerCurDist;
+      const zAt = (b: number): number =>
+        JUDGE_Z - (layerDistAt(rt, 0, timeAt(b)) - (lcd[0] ?? 0)) * editorDepth2D.baseSpeed;
+      const scaleAt = (z: number): number => {
+        const d = view.cd - z;
+        return d > 0.05 ? view.cd / d : 0;
+      };
+      const candidates = collectTimePlaneCandidates(
+        curBeat, snap, zAt, scaleAt, TIME_PLANE_MIN_SCALE, TIME_PLANE_MAX_STEPS,
+      );
+      return { curBeat, snap, zAt, candidates };
+    }
+
+    /**
+     * 「节拍辅助线」：与时间平面选择模式**完全无关**，只看手动开关（与 3D 同）。
+     * 自由吸附没有离散档位（画出来是一整片密线），不绘制；每档用**各自拍数**的
+     * 配色。lite 按 `TIME_PLANE_DRAW_MAX` 截断以控成本。
+     */
+    function updateBeatGuide2D(frame: TimePlaneFrame2D | null): void {
+      if (!frame || !beatGuideStore.getSnapshot().enabled || isFreeSnap(frame.snap)) return;
+      const n = Math.min(frame.candidates.length, TIME_PLANE_DRAW_MAX);
+      if (n <= 0) return;
+      ctx!.save();
+      ctx!.globalAlpha = 0.22;
+      ctx!.lineWidth = 1;
+      for (let i = 0; i < n; i++) {
+        const c = frame.candidates[i];
+        if (!projectPlaneRect(c.z)) continue;
+        ctx!.beginPath();
+        ctx!.moveTo(_tpPts[0].x, _tpPts[0].y);
+        for (let k = 1; k < 4; k++) ctx!.lineTo(_tpPts[k].x, _tpPts[k].y);
+        ctx!.closePath();
+        ctx!.strokeStyle = beatPlaneColor(c.beat);
+        ctx!.stroke();
+      }
+      ctx!.restore();
+    }
+
+    /**
+     * 时间平面选择模式：画指针所指 / 已选平面，并把拍数标签与 × 的屏幕锚点写回
+     * `timePlaneStore`（DOM 浮层读取）。候选线框归「节拍辅助线」管，这里不再画。
+     * 与 3D `updateTimePlanePreview` 同口径：z=0 不叠填充。
+     */
+    function updateTimePlane2D(frame: TimePlaneFrame2D | null): void {
+      const st = timePlaneStore.getSnapshot();
+      const p = propsRef.current;
+      if (!p.isEditorMode || !st.enabled || p.activeEditorTool === 'quick-create') {
+        if (st.previewBeat !== null) timePlaneStore.setPreview(null);
+        return;
+      }
+      if (!frame) return;
+      const { curBeat, zAt, candidates } = frame;
+
+      let targetBeat: number;
+      if (st.beat !== null) {
+        // 平面固定在所选拍，不随播放头变化（与 3D 一致，避免位置来回跳）。
+        targetBeat = st.beat;
+      } else {
+        if (!tpPointerWorld) {
+          timePlaneStore.setPreview(null);
+          return;
+        }
+        const t0 = Math.max(
+          Math.abs(tpPointerWorld.x) / PLANE_HALF_X,
+          Math.abs(tpPointerWorld.y) / PLANE_HALF_Y,
+        );
+        targetBeat = pickTimePlaneTarget(candidates, t0) ?? curBeat;
+      }
+
+      const planeZ = zAt(targetBeat);
+      const color = beatPlaneColor(targetBeat);
+      if (projectPlaneRect(planeZ)) {
+        ctx!.save();
+        ctx!.beginPath();
+        ctx!.moveTo(_tpPts[0].x, _tpPts[0].y);
+        for (let k = 1; k < 4; k++) ctx!.lineTo(_tpPts[k].x, _tpPts[k].y);
+        ctx!.closePath();
+        // z=0 时判定面本身已有网格，不再叠填充（边缘线仍留作「已对准当前平面」提示）。
+        if (Math.abs(planeZ - JUDGE_Z) > 1e-3) {
+          ctx!.globalAlpha = 0.08;
+          ctx!.fillStyle = color;
+          ctx!.fill();
+        }
+        ctx!.globalAlpha = 0.9;
+        ctx!.strokeStyle = color;
+        ctx!.lineWidth = 1.5;
+        ctx!.stroke();
+        ctx!.restore();
+      }
+
+      /* 拍数标签与 × 组成一行，钉在平面右上角上方；平面过时 / 投影失效时固定到
+       * 屏幕右上角（与 3D 同一套夹取），避免跟着翻转的投影飞回画面中间。 */
+      const pad = 12;
+      const BTN_W = 24;      // × 按钮边长（w-6 / h-6）
+      const BTN_H = 24;
+      const GAP = 6;         // 标签与按钮的间距
+      const LABEL_W = 112;   // 标签估算宽度，仅用于左边界夹取
+      const outdated = targetBeat < curBeat - 1e-6;
+      let anchorX = view.w - pad;
+      let anchorY = pad + BTN_H;
+      if (!outdated && projectPlaneRect(planeZ)) {
+        // _tpPts[2] 正是平面右上角 (PLANE_HALF_X, PLANE_HALF_Y)。
+        anchorX = _tpPts[2].x;
+        anchorY = _tpPts[2].y - 6;
+      }
+      anchorX = Math.min(view.w - pad, Math.max(BTN_W + GAP + LABEL_W + pad, anchorX));
+      anchorY = Math.min(view.h - pad, Math.max(BTN_H + pad, anchorY));
+
+      timePlaneStore.setPreview({
+        beat: targetBeat,
+        refBeat: curBeat,
+        planeZ,
+        labelX: anchorX - BTN_W - GAP,
+        labelY: anchorY,
+        handleX: anchorX,
+        handleY: anchorY,
+      });
     }
 
     const now = (): number => performance.now();
@@ -874,6 +1077,7 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       // 谱面 / 局次变化 → 画面内容变了，按需渲染需补画一帧。
       renderState.dirty = true;
       firstFrameReportedRef.current = false; // 新的一局：重新等待首帧上报
+      judgeMarks.length = 0; // 上一局的判定光点不能残留到新局
       const md = chart.metadata as ChartData['metadata'] & {
         noteColor?: string;
         bgScheme?: { gradientStart?: string; gradientEnd?: string; accentColor?: string };
@@ -1547,6 +1751,162 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       ctx!.restore();
     }
 
+    /**
+     * 顶部 / 底部的渐变黑边。Lite 下这两层原本由 React 的 HUD 容器绘制，
+     * 但它们在 canvas 之上，会把判定条和命中光压暗。改到画布内先画，
+     * 顺序就对了：黑边 → 色带 → 光点（光还能溢出到色带之外）。
+     */
+    function drawHudShade(): void {
+      if (propsRef.current.isEditorMode) return;
+      const g = ctx;
+      const w = view.w;
+      const h = view.h;
+      if (!g || w <= 0 || h <= 0) return;
+      g.save();
+      const topH = Math.min(96, h * 0.2);
+      const tg = g.createLinearGradient(0, 0, 0, topH);
+      tg.addColorStop(0, 'rgba(0,0,0,0.55)');
+      tg.addColorStop(0.45, 'rgba(0,0,0,0.15)');
+      tg.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = tg;
+      g.fillRect(0, 0, w, topH);
+
+      const botH = Math.min(76, h * 0.16);
+      const bg = g.createLinearGradient(0, h - botH, 0, h);
+      bg.addColorStop(0, 'rgba(0,0,0,0)');
+      bg.addColorStop(0.45, 'rgba(0,0,0,0.25)');
+      bg.addColorStop(1, 'rgba(0,0,0,0.75)');
+      g.fillStyle = bg;
+      g.fillRect(0, h - botH, w, botH);
+      g.restore();
+    }
+
+    /** 语义色带（横向渐变 × 垂直羽化），按宽度缓存 —— 宽度不变时零成本。 */
+    function getJudgeBarCache(w: number): HTMLCanvasElement | null {
+      if (judgeBarCache && judgeBarCacheW === w) return judgeBarCache;
+      const c = judgeBarCache ?? document.createElement('canvas');
+      c.width = Math.max(1, Math.round(w));
+      c.height = BAR_HEIGHT_PX;
+      const g = c.getContext('2d');
+      if (!g) return null;
+      g.clearRect(0, 0, c.width, c.height);
+      const lg = g.createLinearGradient(0, 0, c.width, 0);
+      for (let i = 0; i < BAND_STOPS.length; i++) lg.addColorStop(BAND_STOPS[i][0], BAND_STOPS[i][1]);
+      g.fillStyle = lg;
+      g.fillRect(0, 0, c.width, c.height);
+      /* 顶边高光：对应 shader 的 hot = exp(-22·y) / rim = exp(-110·y)。
+       * 3D 那边是**加法**（col += white * rim），语义色只是被提亮、并没有被盖成白，
+       * 所以这里也必须用 'lighter' 而不是 source-over 覆盖，且范围收窄到顶部 10%。 */
+      g.globalCompositeOperation = 'lighter';
+      const hg = g.createLinearGradient(0, 0, 0, BAR_HEIGHT_PX * 0.22);
+      hg.addColorStop(0, 'rgba(255,255,255,0.42)');
+      hg.addColorStop(0.35, 'rgba(255,255,255,0.2)');
+      hg.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = hg;
+      g.fillRect(0, 0, c.width, BAR_HEIGHT_PX * 0.22);
+      g.globalCompositeOperation = 'source-over';
+      /* 垂直羽化：顶部实、向下化成雾，曲线按 exp(-4.2·y) × 底部溶解拟合，
+       * 与 3D 版同一量级（尾部拖得比纯线性更远，视觉高度才对得上）。 */
+      const vg = g.createLinearGradient(0, 0, 0, BAR_HEIGHT_PX);
+      vg.addColorStop(0, 'rgba(0,0,0,1)');
+      vg.addColorStop(0.10, 'rgba(0,0,0,0.70)');
+      vg.addColorStop(0.25, 'rgba(0,0,0,0.40)');
+      vg.addColorStop(0.45, 'rgba(0,0,0,0.20)');
+      vg.addColorStop(0.70, 'rgba(0,0,0,0.06)');
+      vg.addColorStop(0.90, 'rgba(0,0,0,0.01)');
+      vg.addColorStop(1, 'rgba(0,0,0,0)');
+      g.globalCompositeOperation = 'destination-in';
+      g.fillStyle = vg;
+      g.fillRect(0, 0, c.width, c.height);
+      g.globalCompositeOperation = 'source-over';
+      judgeBarCache = c;
+      judgeBarCacheW = c.width;
+      return c;
+    }
+
+    /**
+     * 顶部判定条 + 命中光点（画在所有内容之上）。
+     * 光点用单条连续径向渐变：白 → 混白判定色 → 判定色 → 透明，
+     * 圆心在顶边之上（只露下半圈），叠加方式用 'lighter'（对应 3D 的加光混合）。
+     */
+    function drawJudgeBar(): void {
+      if (propsRef.current.isEditorMode) return;
+      const g = ctx;
+      const w = view.w;
+      if (!g || w <= 0) return;
+      g.save();
+
+      const cache = getJudgeBarCache(w);
+      if (cache) {
+        /* 0.78：3D 版 shader 的 body 项最高约 base × 0.9，0.55 会明显偏暗，
+         * 叠上 HUD 那层黑之后就显得又暗又窄。 */
+        g.globalAlpha = 0.78;
+        g.drawImage(cache, 0, 0);
+        g.globalAlpha = 1;
+      }
+      /* 顶边亮脊：同样走加法 —— 只把语义色提亮一点，不能盖成纯白。 */
+      const rim = g.createLinearGradient(0, 0, w, 0);
+      rim.addColorStop(0, 'rgba(255,255,255,0)');
+      rim.addColorStop(0.24, 'rgba(255,255,255,0.24)');
+      rim.addColorStop(0.5, 'rgba(255,255,255,0.32)');
+      rim.addColorStop(0.76, 'rgba(255,255,255,0.24)');
+      rim.addColorStop(1, 'rgba(255,255,255,0)');
+      g.globalCompositeOperation = 'lighter';
+      g.globalAlpha = 0.5;
+      g.fillStyle = rim;
+      g.fillRect(0, 0, w, 1);
+      g.globalAlpha = 1;
+      g.globalCompositeOperation = 'source-over';
+
+      if (judgeMarks.length > 0) {
+        const now = performance.now();
+        g.globalCompositeOperation = 'lighter';
+        for (let i = 0; i < judgeMarks.length; i++) {
+          const mk = judgeMarks[i];
+          const t = (now - mk.birth) / 1000 / JUDGE_MARK_LIFE;
+          if (t > 1) continue;
+          /* 与 GL 的 shader 完全同形：命中瞬间就最亮（fade = 1），之后按
+           * (1 - t)² 单调衰减，尺寸固定不变 —— GL 里是
+           * `fade = 1 - age / HIT_LIFE; fade *= fade`，没有"冲大"这一步。 */
+          const fade = 1 - t;
+          const alpha = Math.min(1, fade * fade * 1.05);
+          const scale = 1;
+          const cx = mk.x * w;
+          const R = 48 * scale;
+          /* 纵向略压扁（不是 0.46 那种"扁平椭圆"）：横向高斯 ~64px，
+           * 纵向覆盖到色带下方约 10px —— 与 3D 版一样，光会略微溢出色带，
+           * 而不是被闷在 32px 里。 */
+          const sy = 0.74;
+          const CY = -12;
+          g.save();
+          g.translate(cx, CY);
+          g.scale(1, sy);
+          const rg = g.createRadialGradient(0, 0, 0, 0, 0, R);
+          /* alpha 一路衰减到 1.0R：边缘本身就是透明的，
+           * 不会像之前那样在 0.9R 处突然归零（那正是"椭圆边缘明显"的原因）。 */
+          rg.addColorStop(0, 'rgba(255,255,255,1)');
+          rg.addColorStop(0.2, 'rgba(255,255,255,1)');
+          rg.addColorStop(0.4, mixWhite(mk.color, 0.55, 0.9));
+          rg.addColorStop(0.56, mixWhite(mk.color, 0.85, 0.67));
+          rg.addColorStop(0.7, rgbaHex(mk.color, 0.3));
+          rg.addColorStop(0.86, rgbaHex(mk.color, 0.05));
+          rg.addColorStop(1, rgbaHex(mk.color, 0));
+          g.globalAlpha = alpha;
+          g.fillStyle = rg;
+          /* 覆盖到色带下方 24px（超出部分已透明，不会切边）。 */
+          g.fillRect(-R, 0, R * 2, (BAR_HEIGHT_PX + 24 - CY) / sy);
+          g.restore();
+        }
+        g.globalAlpha = 1;
+        g.globalCompositeOperation = 'source-over';
+        /* 过期清理放在画完之后：本帧已把它衰减到 0，下一帧自然不再需要补画。 */
+        for (let i = judgeMarks.length - 1; i >= 0; i--) {
+          if ((now - judgeMarks[i].birth) / 1000 > JUDGE_MARK_LIFE) judgeMarks.splice(i, 1);
+        }
+      }
+      g.restore();
+    }
+
     function render(): void {
       const chart = game.chart;
       const rtNow = game.runtime;
@@ -1796,6 +2156,16 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       }
 
       if (toggles.gridLines !== false) drawJudgePlane();
+      /* 时间平面相关：候选档位换算一次，分别驱动两个互不依赖的功能。
+       * 都画在判定面之上、音符之下（不遮挡音符本体）。 */
+      const pr2d = propsRef.current;
+      const needTpFrame = pr2d.isEditorMode && (
+        beatGuideStore.getSnapshot().enabled ||
+        (timePlaneStore.getSnapshot().enabled && pr2d.activeEditorTool !== 'quick-create')
+      );
+      const tpFrame2d = needTpFrame ? computeTimePlaneFrame2D(curTime) : null;
+      updateBeatGuide2D(tpFrame2d);
+      updateTimePlane2D(tpFrame2d);
 
       const inEditor = propsRef.current.isEditorMode;
       for (const item of toDraw) {
@@ -1827,7 +2197,11 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
           const selZ = noteDepth2D(selHead, selT);
           /* 拍平面填充只在**单选**（集合恰好 1 个）时显示：多选时多个平面会互相
            * 叠色，反而看不清；多选本身已有逐个音符的黄色框做提示。 */
-          if (selSnap.ids.length === 1 && Math.abs(selZ - JUDGE_Z) > 1e-3) {
+          /* 「就在当前拍」按**拍数**判断（与 3D 同口径）：放置拍规整到 0.001，
+           * 渲染时钟却是连续值，比 z 深度会把这点舍入误差放大成假平面。
+           * 当前拍取自 playheadStore —— 与放置用的是同一个源、同一精度。 */
+          const playheadBeat = normalizePlaceBeat(playheadStore.getSnapshot().beat);
+          if (selSnap.ids.length === 1 && Math.abs(normalizePlaceBeat(selBeat) - playheadBeat) > 1e-3) {
             drawBeatPlaneFill2D(selZ, beatPlaneColor(selBeat));
           }
         }
@@ -1859,6 +2233,10 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
 
       drawBursts();
 
+      /* 上下渐变黑边：Lite 下由画布自己画，替代 React HUD 那两层
+       * （它们在 canvas 之上，会把判定条和命中光压暗）。 */
+      drawHudShade();
+
       /* 事件文字（镜像 GameCanvas 事件文本叠层） */
       if (game.currentText) {
         ctx!.save();
@@ -1872,6 +2250,9 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
         ctx!.fillText(game.currentText, view.w / 2, view.h * 0.35);
         ctx!.restore();
       }
+
+      /* 判定条画在最上层（HUD 文字由 DOM 覆盖在上面，这里只管光）。 */
+      drawJudgeBar();
 
       /* 歌曲结束检测 */
       if (!propsRef.current.isEditorMode && propsRef.current.isPlaying && !game.songEnded && game.totalNotes > 0) {
@@ -2094,9 +2475,38 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
         return;
       }
       const placing = tool === 'place-tap' || tool === 'place-touch' || tool === 'place-slide';
+      /* 时间平面选择模式（与 3D useEditorGestures 同口径）：
+       * - 选择阶段（beat === null）：点击只确定平面（松手时写入），不选中、不放置。
+       * - 放置阶段（beat !== null）：指针落在所选平面矩形内 → 落点拍 = 平面拍
+       *   （时间轴已滚过则回落到当前拍），xy 还要重映射到该平面深度；框外沿用当前拍。 */
+      const tp = timePlaneStore.getSnapshot();
+      // 快速制谱已在上方提前返回，这里不必再排除。
+      const tpActive = tp.enabled;
+      if (tpActive && tp.beat === null) {
+        // 选择阶段顺手清掉可能残留的拖拽状态，避免已选中音符被这次点击拖动。
+        editorMultiDragUnits = null;
+        editorMultiDragGrabId = null;
+        editorMultiDragPositions = null;
+        editorDragging = false;
+        return;
+      }
+      const playheadBeat = normalizePlaceBeat(playheadStore.getSnapshot().beat);
+      let inPlane = false;
+      if (tpActive && tp.beat !== null) {
+        const expired = normalizePlaceBeat(tp.beat) < playheadBeat - 1e-6;
+        const at = expired ? { x: NaN, y: NaN } : worldAtDepth(w.x, w.y, tp.planeZ);
+        inPlane = Number.isFinite(at.x) && Number.isFinite(at.y) &&
+          Math.abs(at.x) <= PLANE_HALF_X && Math.abs(at.y) <= PLANE_HALF_Y;
+      }
+      const planeBeat = tp.beat !== null ? normalizePlaceBeat(tp.beat) : null;
+      const targetBeat = inPlane && planeBeat !== null
+        ? Math.max(planeBeat, playheadBeat)
+        : playheadBeat;
       // 待放置拍与 3D / App 放置函数同源（playheadStore）、同精度（0.001 拍）。
-      const placeBeat = placing ? normalizePlaceBeat(playheadStore.getSnapshot().beat) : null;
-      const id = hitTestEditorNote(w.x, w.y, placeBeat);
+      const placeBeat = placing ? targetBeat : (inPlane ? planeBeat : null);
+      let id = hitTestEditorNote(w.x, w.y, placeBeat);
+      // 选择工具在平面框内先按平面拍命中；没找到再退回常规时间窗（与 3D 同）。
+      if (!id && !placing && inPlane) id = hitTestEditorNote(w.x, w.y, null);
       const selIds = selectionStore.getSnapshot().ids;
       const multiAction = resolveMultiHit(id, selIds, !!p.isMultiSelect);
       editorClickSelected = false;
@@ -2122,9 +2532,17 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       if (placing) {
         // 点/拖同拍已有音符时与选择工具一致：选中并进入拖拽，不再叠加一个新音符。
         if (!id) {
-          const cx = Math.round(clampPlaneX(w.x) * 10) / 10;
-          const cy = Math.round(clampPlaneY(w.y) * 10) / 10;
-          p.onPlaceEditorNote?.(cx, cy);
+          /* 平面内：把判定面上的指针重映射到平面深度（与 3D 同），落点拍 = 平面拍；
+           * 无解时回退原坐标，绝不写 NaN。 */
+          let sx2 = w.x;
+          let sy2 = w.y;
+          if (inPlane) {
+            const at = worldAtDepth(w.x, w.y, tp.planeZ);
+            if (Number.isFinite(at.x) && Number.isFinite(at.y)) { sx2 = at.x; sy2 = at.y; }
+          }
+          const cx = roundCoord(clampPlaneX(sx2));
+          const cy = roundCoord(clampPlaneY(sy2));
+          p.onPlaceEditorNote?.(cx, cy, inPlane ? targetBeat : undefined);
           return;
         }
       }
@@ -2186,6 +2604,24 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
         const r = rect();
         return { x: e.clientX - r.left, y: e.clientY - r.top };
       };
+      /** 记录指针世界坐标：时间平面选择阶段靠它实时预览；编辑器静态「按需渲染」
+       *  下还必须显式置脏，否则移动指针时平面不跟着走。 */
+      const trackTpPointer = (sx: number, sy: number): void => {
+        if (!propsRef.current.isEditorMode) return;
+        const w = screenToWorld(sx, sy);
+        tpPointerWorld = { x: w.x, y: w.y };
+        if (timePlaneStore.getSnapshot().enabled) renderState.dirty = true;
+      };
+      /** 选择阶段结束：抬起那一刻把预览平面定为放置平面（与 3D 一致）。 */
+      const commitTimePlaneSelection = (): void => {
+        const tpS = timePlaneStore.getSnapshot();
+        const prS = propsRef.current;
+        if (prS.isEditorMode && tpS.enabled && prS.activeEditorTool !== 'quick-create' &&
+            tpS.beat === null && tpS.previewBeat !== null) {
+          timePlaneStore.setBeat(tpS.previewBeat);
+          renderState.dirty = true;
+        }
+      };
 
       if (window.PointerEvent) {
         add(el, 'pointerdown', (e) => {
@@ -2195,10 +2631,18 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
              判定任何分支，也不写入 pendingMoves（无配对 pointerup 会残留）。 */
           if (shouldDeselectOnRightClick(ev.button, !!propsRef.current.isEditorMode, propsRef.current.activeEditorTool)) {
             if (ev.preventDefault) ev.preventDefault();
+            /* 时间平面选择模式：没有选中音符时右键 = 退回「选择平面」阶段
+             *（与点击平面右上角的 × 等效，和 3D 一致）。 */
+            const tpR = timePlaneStore.getSnapshot();
+            if (tpR.enabled && tpR.beat !== null && selectionStore.getSnapshot().focus === null) {
+              timePlaneStore.setBeat(null);
+              renderState.dirty = true;
+            }
             propsRef.current.onSelectEditorNote?.(null);
             return;
           }
           const p = offset(ev);
+          trackTpPointer(p.x, p.y);
           if (ev.preventDefault) ev.preventDefault();
           try {
             el.setPointerCapture(ev.pointerId);
@@ -2221,6 +2665,7 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
         add(el, 'pointermove', (e) => {
           const ev = e as PointerEvent;
           const p = offset(ev);
+          trackTpPointer(p.x, p.y);
           const pr = propsRef.current;
           /* 快速制谱：手势分类依赖即时的速度/位移采样，不走 pendingMoves 的每帧
            * 合并（等价 3D 版 onPointerMove 的 inQC 分支）。 */
@@ -2253,8 +2698,9 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
             const at = dragHead ? worldAtDepth(w.x, w.y, noteDepth2D(dragHead, dragT)) : w;
             const safeX = Number.isFinite(at.x) ? at.x : w.x;
             const safeY = Number.isFinite(at.y) ? at.y : w.y;
-            const cx = Math.round(clampPlaneX(safeX) * 10) / 10;
-            const cy = Math.round(clampPlaneY(safeY) * 10) / 10;
+            /* 夹取后只抹浮点噪声：不再量化到 0.1，保证按吸附列对齐的落点仍压在竖线上。 */
+            const cx = roundCoord(clampPlaneX(safeX));
+            const cy = roundCoord(clampPlaneY(safeY));
             let dragOffX = 0;
             let dragOffY = 0;
             if (dragHead) {
@@ -2262,8 +2708,8 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
               dragOffX = dragOff.x;
               dragOffY = dragOff.y;
             }
-            const bx = Math.round((cx - dragOffX) * 10) / 10;
-            const by = Math.round((cy - dragOffY) * 10) / 10;
+            const bx = roundCoord(cx - dragOffX);
+            const by = roundCoord(cy - dragOffY);
             /* 即时视觉跟随：直改 runtime 音符坐标（本帧渲染即按新位置），不触发 React
              * 提交；权威位置在拖拽结束时统一落地（见 release）。避免每帧 setCurrentChart
              * → 整局 resetGame（含全谱重预处理）。 */
@@ -2345,6 +2791,7 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
             qc.up(qcTrack);
             delete qcTracks[String(pid)];
           }
+          commitTimePlaneSelection();
           release(pid);
         });
         add(el, 'pointercancel', (e) => release((e as PointerEvent).pointerId));
@@ -2366,6 +2813,7 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
         for (let i = 0; i < ev.changedTouches.length; i++) {
           const t = ev.changedTouches[i];
           const r = rect();
+          trackTpPointer(t.clientX - r.left, t.clientY - r.top);
           handleTapInput(t.clientX - r.left, t.clientY - r.top, String(t.identifier), 'touch');
         }
       });
@@ -2375,6 +2823,7 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
         for (let i = 0; i < ev.changedTouches.length; i++) {
           const t = ev.changedTouches[i];
           const r = rect();
+          trackTpPointer(t.clientX - r.left, t.clientY - r.top);
           pendingMoves[String(t.identifier)] = {
             sx: t.clientX - r.left,
             sy: t.clientY - r.top,
@@ -2386,6 +2835,7 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       });
       add(el, 'touchend', (e) => {
         const ev = e as TouchEvent;
+        commitTimePlaneSelection();
         for (let i = 0; i < ev.changedTouches.length; i++) {
           delete pendingMoves[String(ev.changedTouches[i].identifier)];
           handleReleaseInput(String(ev.changedTouches[i].identifier));
@@ -2402,11 +2852,13 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       add(el, 'mousedown', (e) => {
         const ev = e as MouseEvent;
         const r = rect();
+        trackTpPointer(ev.clientX - r.left, ev.clientY - r.top);
         handleTapInput(ev.clientX - r.left, ev.clientY - r.top, 'mouse', 'mouse');
       });
       add(el, 'mousemove', (e) => {
         const ev = e as MouseEvent;
         const r = rect();
+        trackTpPointer(ev.clientX - r.left, ev.clientY - r.top);
         pendingMoves['mouse'] = {
           sx: ev.clientX - r.left,
           sy: ev.clientY - r.top,
@@ -2424,11 +2876,20 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
     resize();
     const unbindInput = bindInput(canvas);
     resetGame(propsRef.current.chart);
+    /* 判定回传：Lite 不再渲染 DOM 判定条，改由本画布绘制。 */
+    propsRef.current.onRegisterJudgeSink?.(pushJudgeMark);
+
+    /* 勾选 / 取消「节拍辅助线」「时间平面选择模式」都不经过画布 props；订阅 store
+     * 主动置脏补画一帧。预览回写走 setPreview 且 store 内部去重，不会形成重绘死循环。 */
+    const unsubscribeTp = timePlaneStore.subscribe(() => { renderState.dirty = true; });
+    const unsubscribeBg = beatGuideStore.subscribe(() => { renderState.dirty = true; });
 
     let raf = 0;
     let lastRenderedTime = Number.NaN;
     let lastRenderedSelection: string | null = null;
     let lastRenderedMode = '';
+    /** 上次绘制用的音符速度：编辑器侧栏调整后需要补画一帧（按需渲染）。 */
+    let lastRenderedSpeed = Number.NaN;
     // 帧率上限门控（设置-图形）：绘制工作量按目标帧率线性下降。
     const frameGate = createFrameGate();
 
@@ -2437,6 +2898,8 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       const renderDirty = renderState.dirty;
       const modeTag = p.isPlaying ? 'play' : p.isPaused ? 'pause' : p.isEditorMode ? 'edit' : 'idle';
       if (p.viewportActive === false) {
+        // 视口被 2D 俯视图接管：收起时间平面浮层，避免残留标签挂在画布上。
+        if (timePlaneStore.getSnapshot().previewBeat !== null) timePlaneStore.setPreview(null);
         raf = requestAnimationFrame(loop);
         return;
       }
@@ -2488,6 +2951,10 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
         needRender = true; // 尺寸变化等外部请求
       } else if (modeTag !== lastRenderedMode) {
         needRender = true; // 刚进入暂停 / 编辑器：补一帧
+      } else if (p.speedMultiplier !== lastRenderedSpeed) {
+        needRender = true; // 编辑器内临时调整「音符速度」
+      } else if (judgeMarks.length > 0) {
+        needRender = true; // 判定光点还在衰减：临时进入连续绘制
       }
 
       if (needRender) {
@@ -2495,6 +2962,7 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
         lastRenderedTime = timeSource;
         lastRenderedSelection = selectionStore.getSnapshot().focus;
         lastRenderedMode = modeTag;
+        lastRenderedSpeed = p.speedMultiplier;
         renderState.dirty = false;
         if (p.isPlaying) flushPointerMoves();
         render();
@@ -2510,10 +2978,15 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
 
     return () => {
       cancelAnimationFrame(raf);
+      unsubscribeTp();
+      unsubscribeBg();
       unbindInput();
+      propsRef.current.onRegisterJudgeSink?.(null);
       window.removeEventListener('resize', resize);
       if (ro) ro.disconnect();
       resetRef.current = null;
+      // 卸载后不再有人逐帧回写锚点，清掉预览避免 DOM 浮层残留（与 3D 卸载同）。
+      timePlaneStore.setPreview(null);
     };
   }, []);
 

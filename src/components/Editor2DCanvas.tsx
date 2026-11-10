@@ -9,10 +9,13 @@ import { liveDragStore } from '../liveDragStore';
 import { noteAnchorStore } from '../noteAnchorStore';
 import { usePropRefs } from '../hooks/usePropRefs';
 import { selectionStore } from '../selectionStore';
+import { playheadStore } from '../playheadStore';
 import { buildLayerTree, layerOffsetAt } from '../utils/layers';
 import { shouldDeselectOnRightClick } from '../utils/editorPointer';
 import { NOTE_X_RANGE } from '../types/game';
-import { clampPlaneX, clampDisplayToBaseX, clampDisplayToBaseY } from '../utils/editorCoords';
+import {
+  clampPlaneX, clampDisplayToBaseX, clampDisplayToBaseY, snapLaneX, laneStepOf, roundCoord,
+} from '../utils/editorCoords';
 
 /** 判定平面世界 X 范围（权威源 types/game.NOTE_X_RANGE）。屏幕坐标钳制同用它。 */
 const X_MIN = -NOTE_X_RANGE;
@@ -95,6 +98,11 @@ interface Editor2DCanvasProps {
   /** Seek the playhead to `beat`. `opts.snap === false` seeks WITHOUT beat snapping
    *  (used while drag-scrubbing; the snap is applied once on release). */
   onSeekBeat: (beat: number, opts?: { snap?: boolean }) => void;
+  /**
+   * 时间步进（滚轮）：与侧栏 ▲/▼、透视视口滚轮共用同一实现 —— 先暂停预览播放，
+   * 再按吸附格前后跳一格。拖拽 / 点击进度条不走这里，所以不会暂停。
+   */
+  onStepBeat: (dir: 1 | -1) => void;
   /** 覆盖式设置多选集合（null = 清空）。 */
   onSelectNotes: (ids: string[] | null) => void;
   /** 按当前 marqueeMode 合并框选命中的 note id 到多选集合。 */
@@ -148,6 +156,7 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
   onMoveNote,
   onSelectNote,
   onSeekBeat,
+  onStepBeat,
   onSelectNotes,
   onMarqueeSelect,
   onMoveNotes,
@@ -198,6 +207,7 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
   const onMoveRef = useRef(onMoveNote);
   const onSelectRef = useRef(onSelectNote);
   const onSeekRef = useRef(onSeekBeat);
+  const onStepRef = useRef(onStepBeat);
   const onSelectNotesRef = useRef(onSelectNotes);
   const onMarqueeSelectRef = useRef(onMarqueeSelect);
   const onMoveNotesRef = useRef(onMoveNotes);
@@ -229,7 +239,7 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
   usePropRefs(
     {
       activeTool, isPlaying, gameTime,
-      onPlaceNote, onMoveNote, onSelectNote, onSeekBeat, onSelectNotes, onMarqueeSelect, onMoveNotes,
+      onPlaceNote, onMoveNote, onSelectNote, onSeekBeat, onStepBeat, onSelectNotes, onMarqueeSelect, onMoveNotes,
       isMultiSelect, marqueeMode,
       vlineCount, pxPerBeat, showWaveform,
       preview, chart, snapSubdivision,
@@ -237,7 +247,7 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
     {
       activeTool: toolRef, isPlaying: isPlayingRef, gameTime: gameTimeRef,
       preview: previewRef, chart: chartRef, snapSubdivision: snapRef,
-      onPlaceNote: onPlaceRef, onMoveNote: onMoveRef, onSelectNote: onSelectRef, onSeekBeat: onSeekRef,
+      onPlaceNote: onPlaceRef, onMoveNote: onMoveRef, onSelectNote: onSelectRef, onSeekBeat: onSeekRef, onStepBeat: onStepRef,
       onSelectNotes: onSelectNotesRef, onMarqueeSelect: onMarqueeSelectRef, onMoveNotes: onMoveNotesRef,
       isMultiSelect: multiSelectRef, marqueeMode: marqueeModeRef,
       vlineCount: vlineRef, pxPerBeat: pxPerBeatRef, showWaveform: showWaveformRef,
@@ -254,15 +264,15 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
     offBeat: number;
     offX: number;
     y0: number;
-    lastPy: number;
     moved: boolean;
     /** 单选：这次按下点在了已选中音符上（松手未拖动即取消选中）。 */
     deselectOnClick?: boolean;
     /** Scrub: last (unsnapped) target beat reported during the drag; snapped on release. */
     lastScrubBeat?: number;
-    /** Marquee start pixel (for drawing the selection rectangle). */
-    mx0: number;
-    my0: number;
+    /** Scrub: 按下时的拍数与像素 y —— 拖动按**总位移**映射（绝对），不逐帧累加，
+     *  否则 React 提交延迟会让实际滚动幅度小于手指位移（"不跟手"）。 */
+    scrubStartBeat?: number;
+    scrubStartPy?: number;
     /** 被拖单位所属图层 id（单点拖拽提交时按新 beat 反解偏移用）。 */
     layerId?: string;
     /** Multi-drag: snapshot of all selected units at drag start.
@@ -289,6 +299,17 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
 
   /** Current marquee rectangle in CSS pixels (for drawing during drag). */
   const marqueeRectRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  /**
+   * 框选**起点角**锚定在时间轴（time + worldX），**拖动角**就是鼠标当前的像素位置。
+   *
+   * 两者坐标系不同是刻意的：
+   * - 起点锚在时间轴 → 拖框时滚轮步进，起点跟着内容一起移动，能"边滚边扩范围"；
+   * - 拖动角跟鼠标 → 那一角始终压在指针下（滚轮时指针不动，框因此是"拉开"而不是
+   *   整体平移）。
+   */
+  const marqueeAnchorRef = useRef<{ t0: number; x0: number } | null>(null);
+  /** 框选拖动角的当前像素位置（指针不动时保持不动，见上面的坐标说明）。 */
+  const marqueePointerRef = useRef<{ px: number; py: number } | null>(null);
 
   /** Multi-drag live positions: id (head or child "head#i") -> absolute position.
    *  Read by the render loop for real-time drawing; committed once on release. */
@@ -408,7 +429,8 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
       // Lane separators (vertical) — same inner inset as notes, so they align.
       ctx.lineWidth = 1;
       const vlines = Math.max(2, vlineRef.current | 0);
-      const xStep = X_SPAN / (vlines - 1);
+      // 与吸附共用同一步长定义，避免「画出来的线」和「吸到的位置」各算一套。
+      const xStep = laneStepOf(vlines);
       for (let i = 0; i < vlines; i++) {
         const lx = X_MIN + i * xStep;
         const lx01 = (lx - X_MIN) / X_SPAN;
@@ -744,6 +766,10 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
             grd.addColorStop(1, ev.gradientEnd || '#1b072c');
             ctx.fillStyle = grd;
             ctx.fillText('B', cx, cy);
+          } else if (ev.eventType === 'offset_change') {
+            // 图层偏移：玫红 M（与 EVENT_STYLE.offset_change 同色）。
+            ctx.fillStyle = EVENT_STYLE.offset_change.solid;
+            ctx.fillText('M', cx, cy);
           } else {
             ctx.fillStyle = '#fde047'; // 黄色 T
             ctx.fillText('T', cx, cy);
@@ -804,7 +830,17 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
       }
       if (!focusAnchorWritten) noteAnchorStore.set('topdown', null);
 
-      // Draw marquee selection rectangle (if active).
+      /* 框选：起点角锚在时间轴（每帧按当前播放位置重投影，跟着内容走），拖动角就是
+       * 指针像素（跟着鼠标走）—— 拖框时滚轮步进，框是"从起点拉开"而不是整体平移。 */
+      const mqa = marqueeAnchorRef.current;
+      const mqp = marqueePointerRef.current;
+      if (mqa && mqp) {
+        // 起点角按当前播放位置重投影（跟着内容走），拖动角保持指针像素（跟着鼠标）。
+        const p0 = worldToPixel(mqa.t0, mqa.x0, cssW, cssH, curTime);
+        marqueeRectRef.current = { x0: p0.px, y0: p0.py, x1: mqp.px, y1: mqp.py };
+      } else {
+        marqueeRectRef.current = null;
+      }
       const mq = marqueeRectRef.current;
       if (mq) {
         const x = Math.min(mq.x0, mq.x1);
@@ -886,6 +922,8 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
       e.preventDefault();
       dragRef.current = null;
       marqueeRectRef.current = null;
+      marqueeAnchorRef.current = null;
+      marqueePointerRef.current = null;
       onSelectRef.current(null);
       return;
     }
@@ -927,8 +965,7 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
             const hitSec = beatToSecondsMultiBpm(hit.beat, bpm, offset, bpmlist);
             dragRef.current = {
               id: hit.id, isNew: false, isScrub: false, isMarquee: false, isMultiDrag: true,
-              offBeat: t - hitSec, offX: worldX - hit.x, y0: hit.y, lastPy: py, moved: false,
-              mx0: 0, my0: 0,
+              offBeat: t - hitSec, offX: worldX - hit.x, y0: hit.y, moved: false,
               multiSnapshot: snapshot, multiGrabId: hit.id, multiGrabBaseId: hit.id,
             };
             // 初始化所有选中音符的 live-drag（用各自当前位置，后续 move 更新）。
@@ -946,7 +983,7 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
           onSelectRef.current(hit.id);
           const { t, worldX } = pixelToWorld(px, py, w, h, curTime);
           const hitSec = beatToSecondsMultiBpm(hit.beat, bpm, offset, bpmlist);
-          dragRef.current = { id: hit.id, isNew: false, isScrub: false, isMarquee: false, isMultiDrag: false, offBeat: t - hitSec, offX: worldX - hit.x, y0: hit.by, lastPy: py, moved: false, mx0: 0, my0: 0, layerId: hit.layerId, deselectOnClick: wasSelected };
+          dragRef.current = { id: hit.id, isNew: false, isScrub: false, isMarquee: false, isMultiDrag: false, offBeat: t - hitSec, offX: worldX - hit.x, y0: hit.by, moved: false, layerId: hit.layerId, deselectOnClick: wasSelected };
           dragLiveRef.current = { id: hit.id, x: hit.bx, y: hit.by, beat: hit.beat };
         }
       } else {
@@ -956,13 +993,20 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
         const fr = fieldRect(w, h);
         const inField = px >= fr.left && px <= fr.left + fr.width;
         if (isMulti && inField) {
-          // 多选模式 → 框选（不 scrub，不清除选中）。
-          dragRef.current = { id: null, isNew: false, isScrub: false, isMarquee: true, isMultiDrag: false, offBeat: 0, offX: 0, y0: 0, lastPy: py, moved: false, mx0: px, my0: py };
+          // 多选模式 → 框选（不 scrub，不清除选中）。起始角锚定「时间 + 世界 x」。
+          const { t, worldX } = pixelToWorld(px, py, w, h, curTime);
+          dragRef.current = { id: null, isNew: false, isScrub: false, isMarquee: true, isMultiDrag: false, offBeat: 0, offX: 0, y0: 0, moved: false };
+          marqueeAnchorRef.current = { t0: t, x0: worldX };
+          marqueePointerRef.current = { px, py };
           marqueeRectRef.current = { x0: px, y0: py, x1: px, y1: py };
         } else {
-          // 区域外 / 单选模式 → 移动时间轴（scrub）。
+          // 区域外 / 单选模式 → 移动时间轴（scrub）。记下起点，拖动按总位移映射。
           onSelectRef.current(null);
-          dragRef.current = { id: null, isNew: false, isScrub: true, isMarquee: false, isMultiDrag: false, offBeat: 0, offX: 0, y0: 0, lastPy: py, moved: false, mx0: 0, my0: 0 };
+          dragRef.current = {
+            id: null, isNew: false, isScrub: true, isMarquee: false, isMultiDrag: false,
+            offBeat: 0, offX: 0, y0: 0, moved: false,
+            scrubStartBeat: timeToBeat(curTime, segsRef.current), scrubStartPy: py,
+          };
         }
       }
       return;
@@ -979,8 +1023,8 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
       const hitSec = beatToSecondsMultiBpm(hit.beat, bpm, offset, bpmlist);
       dragRef.current = {
         id: hit.id, isNew: false, isScrub: false, isMarquee: false, isMultiDrag: false,
-        offBeat: t - hitSec, offX: worldX - hit.x, y0: hit.by, lastPy: py, moved: false,
-        mx0: 0, my0: 0, layerId: hit.layerId, deselectOnClick: wasSelected,
+        offBeat: t - hitSec, offX: worldX - hit.x, y0: hit.by, moved: false,
+        layerId: hit.layerId, deselectOnClick: wasSelected,
       };
       dragLiveRef.current = { id: hit.id, x: hit.bx, y: hit.by, beat: hit.beat };
       return;
@@ -989,10 +1033,9 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
     // placement tools
     const { t, worldX } = pixelToWorld(px, py, w, h, curTime);
     const beat = round9(snap(timeToBeat(t, segsRef.current), snapRef.current));
-    const xStep = X_SPAN / Math.max(1, (vlineRef.current | 0) - 1);
     // x 为**屏幕坐标**（所见即所得）；上层 onPlaceNote 按放置目标图层在该 beat
     // 的合成偏移反解 base（y=0 屏幕同样会被反解）。
-    const x = round9(clampPlaneX(snap(worldX, xStep)));
+    const x = roundCoord(clampPlaneX(snapLaneX(worldX, vlineRef.current)));
     // 放置音符；返回新 note/子节点 id，以便按住不放上下拖动调整 Y 值。
     const placed = onPlaceRef.current(x, 0, beat);
     if (placed) {
@@ -1005,7 +1048,7 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
       const placeOy = offAt(pn?.layerId, placed.beat).y;
       dragRef.current = {
         id: placed.id, isNew: true, isScrub: false, isMarquee: false, isMultiDrag: false,
-        offBeat: 0, offX: 0, y0: placed.y, lastPy: py, moved: false, mx0: 0, my0: 0,
+        offBeat: 0, offX: 0, y0: placed.y, moved: false,
         isPlacing: true, placeStartPy: py, placeY: placed.y, placeX: placed.x, placeBeat: placed.beat,
         placeOy,
       };
@@ -1021,13 +1064,14 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
     // Scrub mode: vertical drag on empty space moves the playhead.
     if (drag.isScrub) {
       const pxPerBeat = pxPerBeatRef.current;
-      const dy = py - drag.lastPy;
-      drag.lastPy = py;
+      /* 绝对映射：从**按下点**算总位移，而不是逐帧累加"当前拍 + dy/pxPerBeat"。
+       * 逐帧写法依赖 curTime 已经反映上一帧的 seek，而 `onSeekBeat` 走 React
+       * setState（可能合并/延迟一帧）→ 部分增量被丢掉，画面滚得比手指慢（不跟手）。 */
+      const startPy = drag.scrubStartPy ?? py;
+      const startBeat = drag.scrubStartBeat ?? timeToBeat(curTime, segsRef.current);
       // Drag down = forward through the chart (playhead advances).
-      const dBeat = (dy / pxPerBeat);
-      const curBeat = timeToBeat(curTime, segsRef.current);
       /* 拖动过程中不做节拍吸附（大节拍步进下会「跳格」，难以微调），松手时再吸附。 */
-      const targetBeat = round9(curBeat + dBeat);
+      const targetBeat = roundCoord(startBeat + (py - startPy) / pxPerBeat);
       drag.lastScrubBeat = targetBeat;
       onSeekRef.current(targetBeat, { snap: false });
       drag.moved = true;
@@ -1049,7 +1093,7 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
       // 绝对目标值，而非基于已更新的 placeY 累加（否则会犯与批量拖动相同的
       // 增量累积错误）。钳制在**屏幕 y** 上（±NOTE_Y_RANGE）：屏幕 = base + 图层偏移。
       const oy = drag.placeOy ?? 0;
-      const y = round9(clampDisplayToBaseY((drag.y0 ?? 0) + oy + steps * 0.1, oy));
+      const y = roundCoord(clampDisplayToBaseY((drag.y0 ?? 0) + oy + steps * 0.1, oy));
       if (y !== drag.placeY) {
         drag.placeY = y;
         drag.moved = true;
@@ -1066,9 +1110,16 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
       return;
     }
 
-    // Marquee box-selection: update the rectangle (drawn by the render loop).
+    // Marquee box-selection: 拖动角就是指针像素；起点角是时间轴锚点（每帧重投影）。
     if (drag.isMarquee) {
-      marqueeRectRef.current = { x0: drag.mx0, y0: drag.my0, x1: px, y1: py };
+      const a = marqueeAnchorRef.current;
+      const pt = marqueePointerRef.current;
+      if (a && pt) {
+        pt.px = px;
+        pt.py = py;
+        const p0 = worldToPixel(a.t0, a.x0, w, h, curTime);
+        marqueeRectRef.current = { x0: p0.px, y0: p0.py, x1: px, y1: py };
+      }
       drag.moved = true;
       return;
     }
@@ -1082,7 +1133,7 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
       /* 拖动过程中即吸附节拍：以被抓取音符吸附后的位移作为统一增量，
        * 与松手时的处理一致（始终吸附）。 */
       const grabBeat = round9(snap(timeToBeat(t - drag.offBeat, segsRef.current), snapRef.current));
-      const grabX = round9(clampPlaneX(snap(worldX - drag.offX, X_SPAN / Math.max(1, (vlineRef.current | 0) - 1))));
+      const grabX = round9(clampPlaneX(snapLaneX(worldX - drag.offX, vlineRef.current)));
       // Delta from the grabbed note's original position (屏幕坐标增量).
       const grabSnap = drag.multiSnapshot.find((s) => s.id === drag.multiGrabId);
       if (!grabSnap) return;
@@ -1093,7 +1144,7 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
       // 每个单位：屏幕目标 = base + 自身偏移 + dx，钳 ±2.4 后反解 base 提交。
       const liveMap = new Map<string, { x: number; y: number; beat: number }>();
       for (const s of drag.multiSnapshot) {
-        const nx = round9(clampDisplayToBaseX(s.x + s.ox + dx, s.ox));
+        const nx = roundCoord(clampDisplayToBaseX(s.x + s.ox + dx, s.ox));
         liveMap.set(s.id, { x: nx, y: s.y, beat: s.beat + dBeat });
       }
       multiLiveRef.current = liveMap;
@@ -1108,9 +1159,8 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
     const { t, worldX } = pixelToWorld(px, py, w, h, curTime);
     /* 拖动过程中即吸附节拍（与松手规则一致，始终吸附）。 */
     const beat = round9(snap(timeToBeat(t - drag.offBeat, segsRef.current), snapRef.current));
-    const xStep = X_SPAN / Math.max(1, (vlineRef.current | 0) - 1);
     /* 屏幕坐标钳 ±2.4 后，按被拖音符图层在**新 beat** 的偏移反解 base 提交。 */
-    const x = round9(clampDisplayToBaseX(snap(worldX - drag.offX, xStep), offAt(drag.layerId, beat).x));
+    const x = roundCoord(clampDisplayToBaseX(snapLaneX(worldX - drag.offX, vlineRef.current), offAt(drag.layerId, beat).x));
     drag.moved = true;
     // Preserve the note's original y (2D ignores y, but keep it intact on drag).
     // Update the live-drag ref so the canvas draws the note in real time,
@@ -1142,8 +1192,28 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
     }
 
     // Marquee: collect hit notes and apply via onMarqueeSelect.
-    if (drag && drag.isMarquee && marqueeRectRef.current) {
+    if (drag && drag.isMarquee && marqueeAnchorRef.current) {
+      /* 先用最新播放位置把时间轴锚点投影成像素矩形：拖框期间可能刚滚轮步进过，
+       * 绘制循环那一帧的矩形可能还没跟上。 */
+      {
+        const a = marqueeAnchorRef.current;
+        const pt = marqueePointerRef.current;
+        const wrapEl = wrapRef.current!;
+        const rect = wrapEl.getBoundingClientRect();
+        const now = isPlayingRef.current ? globalAudio.getCurrentTime() : gameTimeRef.current;
+        const p0 = worldToPixel(a.t0, a.x0, rect.width, rect.height, now);
+        marqueeRectRef.current = {
+          x0: p0.px, y0: p0.py,
+          x1: pt ? pt.px : p0.px, y1: pt ? pt.py : p0.py,
+        };
+      }
       const r = marqueeRectRef.current;
+      if (!r) {
+        marqueeAnchorRef.current = null;
+        marqueePointerRef.current = null;
+        dragRef.current = null;
+        return;
+      }
       const x0 = Math.min(r.x0, r.x1);
       const x1 = Math.max(r.x0, r.x1);
       const y0 = Math.min(r.y0, r.y1);
@@ -1176,6 +1246,8 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
         }
       }
       marqueeRectRef.current = null;
+      marqueeAnchorRef.current = null;
+      marqueePointerRef.current = null;
       dragRef.current = null;
       return;
     }
@@ -1224,27 +1296,47 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
     dragRef.current = null;
   };
 
-  // Mouse wheel scrubs the playhead: one notch = one snap subdivision.
+  // Mouse wheel steps the playhead by one snap grid point.
   // Attached as a NATIVE non-passive listener: React (17+) binds synthetic wheel
   // events passively, so e.preventDefault() there throws
   // "Unable to preventDefault inside passive event listener invocation" — and
   // worse, the page/container would still scroll. `{ passive: false }` lets us
   // actually prevent default (blocks trackpad inertia / parent scrolling too).
+  //
+  // 步进本身交给 `onStepBeat`（与侧栏 ▲/▼、透视视口滚轮同一实现）：那里会先暂停
+  // 预览播放、再按吸附格取相邻格点。原先在这里自己做「当前拍 ± 一格」再交给
+  // onSeekBeat，既没有暂停、吸附口径也和按键不一致。
+  // stopPropagation 保留：外层 App 的 onWheel 不再重复处理。
   useEffect(() => {
     const cv = canvasRef.current;
     if (!cv) return;
     const onWheelNative = (e: WheelEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      const dir = e.deltaY > 0 ? 1 : -1; // scroll down = forward through chart
-      const deltaBeats = dir * (snapRef.current || 0.25);
-      const curTime = isPlayingRef.current ? globalAudio.getCurrentTime() : gameTimeRef.current;
-      const curBeat = timeToBeat(curTime, segsRef.current);
-      onSeekRef.current(curBeat + deltaBeats);
+      onStepRef.current(e.deltaY > 0 ? 1 : -1); // scroll down = forward through chart
     };
     cv.addEventListener('wheel', onWheelNative, { passive: false });
     return () => cv.removeEventListener('wheel', onWheelNative);
   }, []);
+
+  /**
+   * 框选矩形**即时**跟随播放头。
+   *
+   * 拖框过程中滚轮步进只改播放位置、不产生 pointermove；绘制循环虽然每帧也会重算，
+   * 但它依赖下一帧的 rAF（后台标签页/长帧会被节流），表现就是"框要等鼠标动一下才
+   * 更新"。这里直接订阅播放头 store，在 seek 的同一拍就把像素矩形算好，下一帧绘制
+   * 立即生效；没有框选时首行就返回，开销可忽略。
+   */
+  useEffect(() => playheadStore.subscribe(() => {
+    const a = marqueeAnchorRef.current;
+    const pt = marqueePointerRef.current;
+    const wrap = wrapRef.current;
+    if (!a || !pt || !wrap) return;
+    const r = wrap.getBoundingClientRect();
+    const curTime = isPlayingRef.current ? globalAudio.getCurrentTime() : gameTimeRef.current;
+    const p0 = worldToPixel(a.t0, a.x0, r.width, r.height, curTime);
+    marqueeRectRef.current = { x0: p0.px, y0: p0.py, x1: pt.px, y1: pt.py };
+  }), [worldToPixel]);
 
   return (
     <div ref={wrapRef} className="absolute inset-0 overflow-hidden">

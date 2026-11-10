@@ -13,9 +13,20 @@ import { clamp } from './math';
  * ±NOTE_X_RANGE / ±NOTE_Y_RANGE。带图层偏移时 base 可合法越界，故一律先换算到
  * 显示坐标再夹、必要时再换回 base。
  *
- * 注意：**不含** 0.1 / round9 取整——各调用点取整口径不同（0.1 vs round9，夹在
- * base 前或后），保持现状不动，以免产生数值行为变更。
+ * 取整口径见 {@link roundCoord}：全精度，只抹浮点噪声（不再量化到 0.1）。
  */
+
+/**
+ * 音符坐标写入前的取整：量化到 **0.001**（3 位小数），不再量化到 0.1。
+ *
+ * 旧行为 `Math.round(v * 10) / 10` 会把「按吸附列对齐」的落点推离竖线（列宽不是
+ * 0.1 的整数倍时最多偏 0.05，肉眼可见地"压线不齐"）；0.001 的误差最多 0.0005
+ * 世界单位（约 0.07px），既保住对齐，又避免属性面板的输入框显示一长串小数。
+ * 同时它足以抹掉 `0.1 + 0.2` 这类浮点噪声。
+ */
+export function roundCoord(v: number): number {
+  return Math.round(v * 1000) / 1000;
+}
 
 /** 夹取**显示坐标**到 ±range。 */
 export function clampPlane(v: number, range: number): number {
@@ -35,6 +46,28 @@ export function clampPlaneY(y: number): number {
 /** 夹取**显示坐标**并换算回存储坐标 base（offset = 该音符时刻图层偏移）。 */
 export function clampDisplayToBaseX(displayX: number, offsetX: number): number {
   return clampPlaneX(displayX) - offsetX;
+}
+
+/**
+ * 2D 俯视编辑器：「吸附列数」→ X 方向列宽（世界单位）。
+ * 竖线画在 `-NOTE_X_RANGE + i * step`（i = 0..n-1），即**锚在左边线**。
+ */
+export function laneStepOf(vlines: number): number {
+  return (NOTE_X_RANGE * 2) / Math.max(1, (vlines | 0) - 1);
+}
+
+/**
+ * 把 X 吸附到 2D 俯视编辑器的竖线上。
+ *
+ * ⚠️ 必须相对**左边线** `-NOTE_X_RANGE` 取整，不能相对 0：列数为奇数时 (n-1) 是偶数，
+ * 左边线恰好落在步长的整数倍上（`-(n-1)/2 * step`），相对 0 取整才碰巧等价；列数为
+ * 偶数时左边线在**半格**处（`-k·step - step/2`），相对 0 取整会让落点整体偏半格 ——
+ * 也就是「吸附列数为偶数时音符吸到两条竖线中间」的根因。
+ */
+export function snapLaneX(v: number, vlines: number): number {
+  const step = laneStepOf(vlines);
+  const min = -NOTE_X_RANGE;
+  return min + Math.round((v - min) / step) * step;
 }
 
 /** 同 {@link clampDisplayToBaseX}，Y 轴。 */
@@ -231,13 +264,12 @@ export function shiftMultiDragUnits(
   dy: number,
   offsetOf?: (u: MultiDragUnit) => { x: number; y: number },
 ): MultiDragUnit[] {
-  const r1 = (v: number): number => Math.round(v * 10) / 10;
   return units.map((u) => {
     const off = offsetOf ? offsetOf(u) : { x: 0, y: 0 };
     return {
       id: u.id,
-      x: r1(clampDisplayToBaseX(u.x + off.x + dx, off.x)),
-      y: r1(clampDisplayToBaseY(u.y + off.y + dy, off.y)),
+      x: roundCoord(clampDisplayToBaseX(u.x + off.x + dx, off.x)),
+      y: roundCoord(clampDisplayToBaseY(u.y + off.y + dy, off.y)),
       beat: u.beat,
     };
   });

@@ -380,82 +380,166 @@
     comboBursts.length = write;
   }
 
-  /* === Rainbow timing bar (mirrors TimingBar.tsx) ===
-   * ADOFAI-style accuracy bar at the top: red-blue-yellow-orange-yellow-blue-red
-   * gradient. Each hit drops a dot at its dt position; miss pins to far right. */
+  /* === Rainbow timing bar (canvas 版，与 GameCanvas2D 的判定条同源) ===
+   * 全宽语义色带：横向语义渐变 × 纵向羽化（顶部实、向下迅速化成雾），
+   * 顶边再叠一层**加法**白光（只提亮语义色，不盖成纯白）。
+   * 命中时在对应 Δt 位置点亮一个光点：出生即最亮，随后按 (1-t)² 单调衰减，
+   * 尺寸固定（与 3D 版 shader 的 fade 曲线一致）。 */
   var TIMING_RANGE_MS = 240;
+  var TIMING_BAR_H = 32;
+  /* 两端内缩：marker 不落在水平羽化的边缘上。 */
+  var TIMING_X_INSET = 0.03;
+  var TIMING_MARK_LIFE = 0.7;
   var timingMarkers = [];
-  /* 边界刻度（常量，避免每帧重建数组 + forEach 闭包）。 */
-  var TIMING_TICKS = [41.67, 58.33, 33.33, 66.67];
-  var TIMING_BAR_GRADIENT = (function () {
-    /* Pre-compute gradient stops as RGB so we can build it per-frame (canvas
-     * gradients are tied to coordinates and IE11 has no CSS-style string). */
-    return [
-      [0,    '#ef4444'], [8,  '#ef4444'],
-      [16.7, '#38bdf8'], [26, '#38bdf8'],
-      [33.3, '#ffd700'], [37, '#ffd700'],
-      [44,   '#ff8c00'], [56, '#ff8c00'],
-      [63,   '#ffd700'], [66.7,'#ffd700'],
-      [74,   '#38bdf8'], [83.3,'#38bdf8'],
-      [92,   '#ef4444'], [100, '#ef4444']
-    ];
-  })();
+  var timingBarCache = null;
+  var timingBarCacheW = 0;
+  var TIMING_BAR_STOPS = [
+    [0,    '#ef4444'], [8,  '#ef4444'],
+    [16.7, '#38bdf8'], [26, '#38bdf8'],
+    [33.3, '#ffd700'], [37, '#ffd700'],
+    [44,   '#ff8c00'], [56, '#ff8c00'],
+    [63,   '#ffd700'], [66.7,'#ffd700'],
+    [74,   '#38bdf8'], [83.3,'#38bdf8'],
+    [92,   '#ef4444'], [100, '#ef4444']
+  ];
+  function timingHexToRgb(hex) {
+    var v = parseInt(String(hex).replace('#', ''), 16);
+    return [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
+  }
+  /* 白 → 判定色插值（amount = 判定色占比），alpha 可选。 */
+  function timingMixWhite(hex, amount, alpha) {
+    var c = timingHexToRgb(hex);
+    var a = Math.max(0, Math.min(1, amount));
+    var r = Math.round(255 * (c[0] * a + (1 - a)));
+    var g = Math.round(255 * (c[1] * a + (1 - a)));
+    var b = Math.round(255 * (c[2] * a + (1 - a)));
+    if (alpha === undefined || alpha >= 1) return 'rgb(' + r + ',' + g + ',' + b + ')';
+    return 'rgba(' + r + ',' + g + ',' + b + ',' + Math.max(0, Math.min(1, alpha)) + ')';
+  }
+  function timingRgba(hex, alpha) {
+    var c = timingHexToRgb(hex);
+    return 'rgba(' + Math.round(c[0] * 255) + ',' + Math.round(c[1] * 255) + ','
+      + Math.round(c[2] * 255) + ',' + alpha + ')';
+  }
+  function timingMarkerX(j, dt) {
+    var t01 = j === 'Miss'
+      ? 1
+      : (Math.max(-TIMING_RANGE_MS, Math.min(TIMING_RANGE_MS, dt)) + TIMING_RANGE_MS) / (TIMING_RANGE_MS * 2);
+    return TIMING_X_INSET + t01 * (1 - 2 * TIMING_X_INSET);
+  }
   function addTimingMarker(j, dt) {
-    var pct;
-    if (j === 'Miss') pct = 100;
-    else {
-      var clamped = Math.max(-TIMING_RANGE_MS, Math.min(TIMING_RANGE_MS, dt));
-      pct = ((clamped + TIMING_RANGE_MS) / (TIMING_RANGE_MS * 2)) * 100;
+    timingMarkers.push({ x: timingMarkerX(j, dt), color: JUDGE_COLORS[j] || '#ffffff', birth: now() });
+    /* 上限保护：长曲子里不能无限增长。 */
+    if (timingMarkers.length > 16) timingMarkers.shift();
+  }
+  /** 语义色带（横向渐变 × 纵向羽化 × 顶边加法高光），按宽度缓存。 */
+  function getTimingBarCache(w) {
+    if (timingBarCache && timingBarCacheW === w) return timingBarCache;
+    var c = timingBarCache || document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w));
+    c.height = TIMING_BAR_H;
+    var g = c.getContext('2d');
+    if (!g) return null;
+    g.clearRect(0, 0, c.width, c.height);
+    var lg = g.createLinearGradient(0, 0, c.width, 0);
+    for (var i = 0; i < TIMING_BAR_STOPS.length; i++) {
+      lg.addColorStop(TIMING_BAR_STOPS[i][0] / 100, TIMING_BAR_STOPS[i][1]);
     }
-    timingMarkers.push({ pct: pct, color: JUDGE_COLORS[j], start: now(), dur: 1150 });
-    /* Cap marker count to avoid unbounded growth in long songs. */
-    if (timingMarkers.length > 40) timingMarkers.shift();
+    g.fillStyle = lg;
+    g.fillRect(0, 0, c.width, c.height);
+    /* 顶边高光：加法叠加（只提亮语义色，不覆盖成白）。 */
+    g.globalCompositeOperation = 'lighter';
+    var hg = g.createLinearGradient(0, 0, 0, TIMING_BAR_H * 0.22);
+    hg.addColorStop(0, 'rgba(255,255,255,0.42)');
+    hg.addColorStop(0.35, 'rgba(255,255,255,0.2)');
+    hg.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = hg;
+    g.fillRect(0, 0, c.width, TIMING_BAR_H * 0.22);
+    g.globalCompositeOperation = 'source-over';
+    /* 纵向羽化：顶部实、向下迅速化成雾。 */
+    var vg = g.createLinearGradient(0, 0, 0, TIMING_BAR_H);
+    vg.addColorStop(0, 'rgba(0,0,0,1)');
+    vg.addColorStop(0.10, 'rgba(0,0,0,0.70)');
+    vg.addColorStop(0.25, 'rgba(0,0,0,0.40)');
+    vg.addColorStop(0.45, 'rgba(0,0,0,0.20)');
+    vg.addColorStop(0.70, 'rgba(0,0,0,0.06)');
+    vg.addColorStop(0.90, 'rgba(0,0,0,0.01)');
+    vg.addColorStop(1, 'rgba(0,0,0,0)');
+    g.globalCompositeOperation = 'destination-in';
+    g.fillStyle = vg;
+    g.fillRect(0, 0, c.width, c.height);
+    g.globalCompositeOperation = 'source-over';
+    timingBarCache = c;
+    timingBarCacheW = c.width;
+    return c;
   }
   function drawTimingBar() {
-    var barH = 10, barY = 4, barX = view.w * 0.15, barW = view.w * 0.7;
-    if (barW < 100) { barX = 10; barW = view.w - 20; }
+    var w = view.w;
+    if (w <= 0) return;
     ctx.save();
-    /* Rainbow gradient track */
-    var grad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
-    for (var i = 0; i < TIMING_BAR_GRADIENT.length; i++) {
-      grad.addColorStop(TIMING_BAR_GRADIENT[i][0] / 100, TIMING_BAR_GRADIENT[i][1]);
+    /* 语义色带（横向渐变 × 纵向羽化），按宽度缓存 */
+    var cache = getTimingBarCache(w);
+    if (cache) {
+      ctx.globalAlpha = 0.78;
+      ctx.drawImage(cache, 0, 0);
+      ctx.globalAlpha = 1;
     }
-    ctx.globalAlpha = 0.9;
-    ctx.fillStyle = grad;
-    ctx.fillRect(barX, barY, barW, barH);
-    /* Center tick (0ms) */
-    ctx.globalAlpha = 0.6;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(barX + barW * 0.5 - 1, barY - 3, 2, barH + 6);
-    /* Boundary ticks at ±40ms / ±80ms */
-    ctx.globalAlpha = 0.25;
-    for (var ti = 0; ti < TIMING_TICKS.length; ti++) {
-      ctx.fillRect(barX + barW * TIMING_TICKS[ti] / 100 - 0.5, barY - 2, 1, barH + 4);
+    /* 顶边亮脊：加法提亮，不盖成纯白 */
+    var rim = ctx.createLinearGradient(0, 0, w, 0);
+    rim.addColorStop(0, 'rgba(255,255,255,0)');
+    rim.addColorStop(0.24, 'rgba(255,255,255,0.24)');
+    rim.addColorStop(0.5, 'rgba(255,255,255,0.32)');
+    rim.addColorStop(0.76, 'rgba(255,255,255,0.24)');
+    rim.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.5;
+    ctx.fillStyle = rim;
+    ctx.fillRect(0, 0, w, 1);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+
+    if (timingMarkers.length > 0) {
+      var t = now();
+      ctx.globalCompositeOperation = 'lighter';
+      for (var m = 0; m < timingMarkers.length; m++) {
+        var mk = timingMarkers[m];
+        var age = (t - mk.birth) / 1000 / TIMING_MARK_LIFE;
+        if (age < 0 || age > 1) continue;
+        /* 出生即最亮，之后 (1-t)² 单调衰减，尺寸不变。 */
+        var fade = 1 - age;
+        var alpha = Math.min(1, fade * fade * 1.05);
+        var cx = mk.x * w;
+        var R = 48;
+        var sy = 0.74;
+        var CY = -12;
+        ctx.save();
+        ctx.translate(cx, CY);
+        ctx.scale(1, sy);
+        var rg = ctx.createRadialGradient(0, 0, 0, 0, 0, R);
+        rg.addColorStop(0, 'rgba(255,255,255,1)');
+        rg.addColorStop(0.2, 'rgba(255,255,255,1)');
+        rg.addColorStop(0.4, timingMixWhite(mk.color, 0.55, 0.9));
+        rg.addColorStop(0.56, timingMixWhite(mk.color, 0.85, 0.67));
+        rg.addColorStop(0.7, timingRgba(mk.color, 0.3));
+        rg.addColorStop(0.86, timingRgba(mk.color, 0.05));
+        rg.addColorStop(1, timingRgba(mk.color, 0));
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = rg;
+        /* 覆盖到色带下方 24px（超出部分已透明，不会切边）。 */
+        ctx.fillRect(-R, 0, R * 2, (TIMING_BAR_H + 24 - CY) / sy);
+        ctx.restore();
+      }
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+      /* 过期清理（原地压缩，避免每帧 new 数组）。 */
+      var write = 0;
+      for (var k = 0; k < timingMarkers.length; k++) {
+        var kept = timingMarkers[k];
+        if ((t - kept.birth) / 1000 / TIMING_MARK_LIFE > 1) continue;
+        timingMarkers[write++] = kept;
+      }
+      timingMarkers.length = write;
     }
-    /* Marker dots — animate in then fade (mirrors timingMarkerAnim 1.15s) */
-    var t = now();
-    /* 原地压缩（代替每帧 new kept 数组）。 */
-    var write = 0;
-    for (var m = 0; m < timingMarkers.length; m++) {
-      var mk = timingMarkers[m];
-      var prog = (t - mk.start) / mk.dur;
-      if (prog >= 1) continue;
-      var mx = barX + barW * mk.pct / 100;
-      var my = barY + barH * 0.5;
-      var appear = Math.min(1, prog * 8);     /* quick fade-in */
-      var alpha = appear * (1 - prog);
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = mk.color;
-      ctx.beginPath();
-      ctx.arc(mx, my, 5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.globalAlpha = alpha * 0.8;
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      timingMarkers[write++] = mk;
-    }
-    timingMarkers.length = write;
     ctx.restore();
   }
 
@@ -1485,8 +1569,11 @@
     }
   }
 
-  /* Unified pointer/touch/mouse binding. Pointer Events cover most modern
-   * browsers; fall back to Touch Events then Mouse Events for IE11/Safari<13. */
+  /* Unified pointer/touch/mouse binding.
+   * Pointer Events（IE11+/现代）、MSPointer Events（IE10 专有前缀）、
+   * Touch Events（老 Safari / Android / Chrome）、Mouse（纯桌面）四级降级。
+   * IE10 既没有 window.PointerEvent，也不支持 W3C Touch Events，必须单独接
+   * 带 MSPointer 前缀的那套事件，否则触摸设备会掉进单指 mouse 分支。 */
   function bindInput() {
     var canvasEl = document.getElementById('game-canvas');
     /* Cached canvas rect. Recomputing getBoundingClientRect() on every
@@ -1528,14 +1615,53 @@
       }, { passive: false });
     }
 
-    if (window.PointerEvent) {
+    var isMSPointer = !window.PointerEvent && !!window.MSPointerEvent;
+    if (window.PointerEvent || isMSPointer) {
+      /* 事件名 / 捕捉方法在 IE10 全带 MSPointer 前缀。MSPointerOut 不在结尾绑定：
+       * 老 WebKit / IE 会在多指之间派发 out，绑了就会把仍按住的触点提前释放
+       * （与 Safari 双 slide 断触同理），只靠 up / cancel 收尾最稳。 */
+      var PE = isMSPointer
+        ? { down: 'MSPointerDown', move: 'MSPointerMove', up: 'MSPointerUp', cancel: 'MSPointerCancel' }
+        : { down: 'pointerdown', move: 'pointermove', up: 'pointerup', cancel: 'pointercancel', leave: 'pointerleave' };
+      var capFn = isMSPointer ? 'msSetPointerCapture' : 'setPointerCapture';
+      var relFn = isMSPointer ? 'msReleasePointerCapture' : 'releasePointerCapture';
+      /* IE10 的 MSPointerEvent.pointerType 是数字（2=touch / 3=pen / 4=mouse），
+       * IE11+ 是字符串；下游只用 `type === 'mouse'` 区分 hover 语义，必须归一。 */
+      var pointerKind = function (e) {
+        var t = e.pointerType;
+        if (typeof t === 'number') return t === 2 ? 'touch' : (t === 3 ? 'pen' : 'mouse');
+        return t || 'mouse';
+      };
+      /* IE10 忽略 HTML 元素上的 `pointer-events:none`，`.overlay` / `#hud` 会挡在
+       * canvas 前面：真正的触摸目标是它们，不是 canvas。仅把监听器绑在 canvas 上
+       * 时，第二根手指（以及第一指之后的 move/up）很容易落到别的层而丢事件。
+       * 所以 IE10 改为绑到 document 的**捕获阶段**，无论落点在哪都能收到；
+       * 再用 uiHit() 把菜单 / 按钮上的触点排除掉。IE11+ 的 pointer-events 生效，
+       * 仍绑 canvas，避免全文档拦截。
+       * 注意：这里不再走 02-polyfills 的事件转发（会与 document 捕获重复判定）。 */
+      var useDocInput = isMSPointer;
+      var inputEl = useDocInput ? document : canvasEl;
+      var uiHit = function (e) {
+        if (!useDocInput) return false;
+        var t = e.target || e.srcElement;
+        for (var d = 0; t && d < 6; d++) {
+          var tag = t.tagName;
+          if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+          var cn = t.className;
+          if (typeof cn === 'string' && /(^|\s)screen(\s|$)/.test(cn)) return true;
+          if (t === document || t === document.body || t === document.documentElement) break;
+          t = t.parentNode;
+        }
+        return false;
+      };
       /* IE11 (and modern) Pointer Events. pointerdown judges taps immediately
        * (timing-critical). pointermove only updates the per-frame coalesced
        * buffer (pendingMoves) — flushed once per rAF frame via
        * flushPointerMoves() in loop(). Collapses N_fingers × ~100Hz events
        * down to one update per pointer per frame, with no precision loss
        * (render reads pointer state once per frame anyway). */
-      canvasEl.addEventListener('pointerdown', function (e) {
+      var onDown = function (e) {
+        if (uiHit(e)) return;
         var p = offset(e);
         if (e.preventDefault) e.preventDefault();
         /* setPointerCapture routes ALL subsequent events for this pointer
@@ -1543,8 +1669,8 @@
          * every ancestor on every move. This cuts per-move routing cost (a real
          * multiplier under 2+ fingers on weak Atoms). Also stops pointerleave
          * firing as the finger slides across child/edge regions. */
-        try { canvasEl.setPointerCapture(e.pointerId); } catch (err) {}
-        handleTapInput(p.x, p.y, e.pointerId, e.pointerType || 'mouse');
+        try { canvasEl[capFn](e.pointerId); } catch (err) {}
+        handleTapInput(p.x, p.y, e.pointerId, pointerKind(e));
         /* Store raw SCREEN coords in pendingMoves — defer screenToWorld to the
          * once-per-frame flush. On IE11 (no coalesced events) multi-touch floods
          * pointermove at ~100Hz/finger, and screenToWorld costs a matrix multiply
@@ -1552,33 +1678,39 @@
          * large CPU win for 2+ fingers on weak Atoms (the "multi-touch slows
          * down over time" symptom). */
         var prev = pendingMoves[e.pointerId];
-        if (prev) { prev.sx = p.x; prev.sy = p.y; prev.down = true; prev.active = true; prev.type = e.pointerType || 'mouse'; }
-        else pendingMoves[e.pointerId] = { sx: p.x, sy: p.y, down: true, active: true, type: e.pointerType || 'mouse' };
-      });
+        if (prev) { prev.sx = p.x; prev.sy = p.y; prev.down = true; prev.active = true; prev.type = pointerKind(e); }
+        else pendingMoves[e.pointerId] = { sx: p.x, sy: p.y, down: true, active: true, type: pointerKind(e) };
+      };
+      inputEl.addEventListener(PE.down, onDown, useDocInput);
       /* Disable the right-click context menu — long-press on IE / touch also
        * fires contextmenu, which would pop a menu mid-play. */
       canvasEl.addEventListener('contextmenu', function (e) {
         if (e.preventDefault) e.preventDefault();
         return false;
       });
-      canvasEl.addEventListener('pointermove', function (e) {
+      var onMove = function (e) {
+        if (uiHit(e)) return;
         var p = offset(e);
         var prev = pendingMoves[e.pointerId];
         if (prev) { prev.sx = p.x; prev.sy = p.y; }       /* mutate in place — no per-event allocation, no per-event world transform */
         else {
-          var type = e.pointerType || 'mouse';
+          var type = pointerKind(e);
           pendingMoves[e.pointerId] = { sx: p.x, sy: p.y, down: false, active: type === 'mouse', type: type };
         }
-      });
+      };
+      inputEl.addEventListener(PE.move, onMove, useDocInput);
       /* Function *expression*, not a declaration: IE11 strict mode forbids
        * function declarations nested inside a block (SCRIPT1044). */
       var release = function (pid) {
-        try { canvasEl.releasePointerCapture(pid); } catch (err) {}
+        try { canvasEl[relFn](pid); } catch (err) {}
         delete pendingMoves[pid]; handleReleaseInput(pid);
       };
-      canvasEl.addEventListener('pointerup', function (e) { release(e.pointerId); });
-      canvasEl.addEventListener('pointercancel', function (e) { release(e.pointerId); });
-      canvasEl.addEventListener('pointerleave', function (e) { release(e.pointerId); });
+      var onUp = function (e) { release(e.pointerId); };
+      /* up / cancel 不做 uiHit 过滤：即使在按钮上抬起也必须释放，否则指针残留。 */
+      inputEl.addEventListener(PE.up, onUp, useDocInput);
+      inputEl.addEventListener(PE.cancel, onUp, useDocInput);
+      /* IE10 不绑 out/leave：多指之间会派发 out，绑了会误删仍按住的触点。 */
+      if (PE.leave) inputEl.addEventListener(PE.leave, onUp, useDocInput);
       return;
     }
     /* Touch fallback (old Safari — IE11 uses Pointer Events above). Cached

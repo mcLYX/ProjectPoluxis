@@ -24,6 +24,36 @@ const OUT = path.join(root, 'public', 'lite', 'index.html');
 
 const minify = process.env.LITE_MINIFY !== 'false';
 
+/* Strip comments / whitespace from CSS via esbuild (keeps -webkit- prefixed
+ * declarations, drops the explanatory /* *\/ blocks). */
+async function minifyCss(src) {
+  if (!minify) return src;
+  return (await transform(src, { loader: 'css', minify: true })).code;
+}
+
+/* Minify the template's inline <script> blocks (head UA detection + boot
+ * sentinel) so their JS comments and whitespace don't reach the product.
+ * Runs before placeholder substitution, so it never touches <!--LITE_*-->. */
+async function minifyInlineScripts(html) {
+  if (!minify) return html;
+  const re = /<script(\s[^>]*)?>([\s\S]*?)<\/script>/g;
+  let out = '', last = 0, m;
+  while ((m = re.exec(html))) {
+    out += html.slice(last, m.index);
+    const attrs = m[1] || '';
+    let code = m[2];
+    if (code.trim()) {
+      try {
+        code = (await transform(code, { loader: 'js', target: ['es5'], minify: true })).code;
+      } catch (e) { /* keep original on parse failure */ }
+    }
+    out += '<script' + attrs + '>' + code + '</script>';
+    last = m.index + m[0].length;
+  }
+  out += html.slice(last);
+  return out;
+}
+
 /* Embedding toggles (CLI flag wins; env var kept for compatibility):
  *  - --no-pwa    : drop the PWA manifest <link> and the service-worker registration.
  *  - --no-server : drop the user-facing "custom server" row from the Lite settings modal.
@@ -81,10 +111,12 @@ let bundle =
   sharedFragment +
   '\n';
 for (const f of files) {
-  bundle += '\n/* ===== ' + f + ' ===== */\n' + fs.readFileSync(path.join(COMP_DIR, f), 'utf8');
+  /* 启动断点：把"最后开始执行的组件文件"记到 window，供页面里的哨兵报告 */
+  bundle += '\n/* ===== ' + f + ' ===== */\nwindow.__liteBootStep=' + JSON.stringify(f) + ';\n'
+    + fs.readFileSync(path.join(COMP_DIR, f), 'utf8');
 }
-/* Shared scope: wrap all components in one IIFE, same as the original. */
-const wrapped = '(function(){"use strict";' + bundle + '})();';
+/* Shared scope: one IIFE for all components. __liteBooted = 整个 IIFE 跑完了。 */
+const wrapped = '(function(){"use strict";' + bundle + '\nwindow.__liteBooted=1;})();';
 
 /* 2. esbuild: ES5 + optional minify. Source is already ES5, so this is mostly
  *    a safety down-level + minify pass that guarantees no ES2015+ leaks. */
@@ -95,6 +127,18 @@ const result = await transform(wrapped, {
   legalComments: 'none',
 });
 let appJs = result.code;
+/* 保留字当属性名是 ES5 才放宽的写法，老 V8 / 早期 WebKit 会整段 SyntaxError
+ * （页面渲染出来但脚本一行没跑）。改成方括号，对现代浏览器等价。 */
+appJs = appJs
+  .replace(/\.default\b/g, "['default']")
+  .replace(/\.delete\b/g, "['delete']")
+  .replace(/\.catch\b/g, "['catch']")
+  .replace(/([{,])\s*delete\s*:/g, "$1'delete':");
+/* 护栏：源码再引入这类写法就直接构建失败，别等真机白屏 */
+const leftover = appJs.match(/\.(delete|default|catch)\b|\{\s*delete\s*:/);
+if (leftover) {
+  throw new Error('lite bundle still has a reserved-word property access: ' + leftover[0]);
+}
 /* Guard against a literal </script> inside the bundle breaking the HTML. */
 appJs = appJs.replace(/<\/script>/gi, '<\\/script>');
 
@@ -102,11 +146,16 @@ appJs = appJs.replace(/<\/script>/gi, '<\\/script>');
  * ie9.css is now plain, standard CSS whose every rule is scoped to `.ie9`
  * (the class the head script in the template adds to <html> for IE9). It is
  * inlined unconditionally — no IE conditional comments anywhere in the build. */
-const baseCss = fs.readFileSync(path.join(STYLE_DIR, 'base.css'), 'utf8');
-const ieCss = fs.readFileSync(path.join(STYLE_DIR, 'ie9.css'), 'utf8');
+const baseCssRaw = fs.readFileSync(path.join(STYLE_DIR, 'base.css'), 'utf8');
+const ieCssRaw = fs.readFileSync(path.join(STYLE_DIR, 'ie9.css'), 'utf8');
+const baseCss = await minifyCss(baseCssRaw);
+const ieCss = await minifyCss(ieCssRaw);
 
 /* 4. Inline into the template. */
 let tpl = fs.readFileSync(TPL, 'utf8');
+/* 压缩内联脚本 + 剥掉非占位符的 HTML 注释（结构说明性注释不进产物）。 */
+tpl = await minifyInlineScripts(tpl);
+tpl = tpl.replace(/<!--(?!LITE_).*?-->/gs, '');
 const PLACEHOLDERS = [
   '<!--LITE_BASE_CSS-->',
   '<!--LITE_IE_CSS-->',
@@ -129,10 +178,10 @@ const PWA_SW =
   '<script type="module" src="../registerSW.js"></script>';
 const SERVER_ROW =
   '<!-- Server connection (IE9-compatible, no persistence). Address = beatmaps dir. -->\n' +
-  '      <div class="modal-row" style="align-items:center;">\n' +
+  '      <div class="modal-row" style="-webkit-box-align:center;-webkit-align-items:center;align-items:center;">\n' +
   '        <label data-i18n="srvLabel" style="margin-right:8px;">服务器</label>\n' +
   '        <input type="text" id="srv-url" placeholder="https://host/beatmaps" spellcheck="false"\n' +
-  '               style="-ms-flex:1 1 auto;flex:1 1 auto;min-width:0;padding:6px 8px;background:#05070d;border:1px solid rgba(6,182,212,0.3);border-radius:6px;color:#e2e8f0;font-family:inherit;font-size:12px;">\n' +
+  '               style="-webkit-box-flex:1;-webkit-flex:1 1 auto;-ms-flex:1 1 auto;flex:1 1 auto;min-width:0;padding:6px 8px;background:#05070d;border:1px solid rgba(6,182,212,0.3);border-radius:6px;color:#e2e8f0;font-family:inherit;font-size:12px;">\n' +
   '        <button type="button" class="btn-tool" id="btn-srv-connect" data-i18n="srvConnect" style="margin-left:8px;">连接</button>\n' +
   '      </div>';
 
@@ -144,6 +193,10 @@ tpl = tpl.replace('<!--LITE_APP_JS-->', () => '<script>\n' + appJs + '\n</script
 tpl = tpl.replace('<!--LITE_PWA_MANIFEST-->', () => (enablePwa ? PWA_MANIFEST : ''));
 tpl = tpl.replace('<!--LITE_PWA_SW-->', () => (enablePwa ? PWA_SW : ''));
 tpl = tpl.replace('<!--LITE_SERVER-->', () => (enableServer ? SERVER_ROW : ''));
+
+/* Strip any remaining HTML comments (e.g. the ones baked into the PWA / server
+ * row strings) so the product carries none. */
+tpl = tpl.replace(/<!--.*?-->/gs, '');
 
 fs.writeFileSync(OUT, tpl);
 

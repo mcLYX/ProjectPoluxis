@@ -19,7 +19,7 @@ import { createPointerBridge } from './utils/storyboardPointerBridge';
 import { dirOfUrl, isFetchableAssetBase, resolveAssetPath } from './utils/storyboardAssets';
 import { SongSelect, SongSelectNavState, ResultInfo } from './components/SongSelect';
 import { OrientationHint } from './components/OrientationHint';
-import { TimingBar, type TimingBarHandle } from './components/TimingBar';
+import { TimingBar, type TimingBarHandle, type TimingMarker } from './components/TimingBar';
 import { DEMO_CHARTS } from './data/demoCharts';
 import { storeFile, storeFileDedup, getFile, generateId } from './data/idb';
 import { getAlbumById, createAlbum, addSong, findSongById, findAlbumTitleForSong, addDifficultyToSong, updateDifficultyOfSong, updateSongById } from './data/libraryStore';
@@ -34,7 +34,11 @@ import { getSkin, loadSkinImages, loadSkinTextures } from './data/skinStore';
 import type { EditorLaunchInfo, SongItem } from './types/beatmap';
 import { calculateNoteScore, calculateRank } from './utils/scoring';
 import { clampInt } from './utils/math';
-import { normalizePlaceBeat, firstSlideNodeLaterThan, shiftSelectedChildIds } from './utils/editorCoords';
+import {
+  normalizePlaceBeat, firstSlideNodeLaterThan, shiftSelectedChildIds, roundCoord,
+} from './utils/editorCoords';
+import { chartHistoryStore } from './chartHistoryStore';
+import { inferChartEdit, filterValidSelectionIds } from './utils/chartHistory';
 import { safeStorage } from './utils/storage';
 import { createFrameGate } from './utils/frameLimiter';
 import { getChartDuration, beatToSecondsMultiBpm, secondsToBeatMultiBpm, countPlayableNotes, getFirstNoteTime } from './utils/beatTime';
@@ -196,7 +200,7 @@ export function App() {
   const loadChartAbortRef = useRef<AbortController | null>(null);
   useEffect(() => () => loadChartAbortRef.current?.abort(), []);
 
-  const [currentChart, setCurrentChart] = useState<ChartData>(DEMO_CHARTS['neon-cyberspace']);
+  const [currentChart, setChartState] = useState<ChartData>(DEMO_CHARTS['neon-cyberspace']);
   /** 当前局的背景媒体（歌曲目录约定 bg.jpg / bga.mp4；编辑器预览恒为空 → 纯渐变）。 */
   const [bgMedia, setBgMedia] = useState<{ image?: string; video?: string } | undefined>(undefined);
   /** 当前局的故事板脚本地址（歌曲目录约定 story.js，§3.7；仅 3D 渲染器挂载）。 */
@@ -340,6 +344,12 @@ export function App() {
   const [editorPxPerBeat, setEditorPxPerBeat] = useState<number>(100);
   const [editorViewMode, setEditorViewMode] = useState<'3d' | '2d'>('3d');
   const [editorPreview3D, setEditorPreview3D] = useState(false);
+  /**
+   * 编辑器内的临时「音符速度」覆盖值（null = 未调整，跟随设置）。
+   * 只影响编辑器视口，不写回设置；退出编辑器后视口按设置值渲染。
+   */
+  const [editorSpeedOverride, setEditorSpeedOverride] = useState<number | null>(null);
+  const editorNoteSpeed = editorSpeedOverride ?? speedMultiplier;
   /** 2D 编辑器画布上是否叠加音频波形（需已加载真实音频，非自带合成器）。 */
   const [editorShowWaveform, setEditorShowWaveform] = useState(false);
   const [isPlayTestMode, setIsPlayTestMode] = useState(false);
@@ -407,6 +417,62 @@ export function App() {
   const currentChartRef = useRef(currentChart);
   currentChartRef.current = currentChart;
 
+  /* ---------------- 谱面修改的撤销 / 重做 ----------------
+   * 把 `setCurrentChart` 包装成**唯一的谱面提交入口**：它在写 React state 的同时
+   * 把修改后的完整谱面记进历史。于是已有的 9 处写入点几乎无需改动也不会漏。
+   * DSL、播放头、选中态、视图/吸附/画质、保存导出都不写 currentChart，天然不进历史。
+   *
+   * 用 `currentChartRef` 同步算 next（而不是在函数式 updater 里做副作用）是为了
+   * 规避 React 批处理：同一 tick 内多次提交能读到上一次的结果，不会丢中间步骤。 */
+  interface ChartCommitOptions {
+    labelKey?: string;
+    coalesceKey?: string | null;
+    breakCoalesce?: boolean;
+    detail?: string;
+    /** 由 prev/next 自动推断标签（默认开启，覆盖 VCE 的几十种写入）。 */
+    infer?: boolean;
+    /** 换谱面 / 导入：重置为新基线，不能撤销到上一张谱面。 */
+    reset?: boolean;
+  }
+  const setCurrentChart = useCallback((
+    arg: ChartData | ((prev: ChartData) => ChartData),
+    opts: ChartCommitOptions = {},
+  ): void => {
+    const prev = currentChartRef.current;
+    const next = typeof arg === 'function' ? (arg as (p: ChartData) => ChartData)(prev) : arg;
+    if (next === prev) return;
+    currentChartRef.current = next;
+    setChartState(next);
+    if (opts.reset) {
+      chartHistoryStore.reset(next, opts.labelKey);
+      return;
+    }
+    const info = opts.infer !== false ? inferChartEdit(prev, next) : undefined;
+    // 推断出「谱面其实没变」且没有显式标签：只更新 state，不记这一步。
+    if (opts.infer !== false && info === null && !opts.labelKey) return;
+    chartHistoryStore.commit(next, opts.labelKey ?? info?.labelKey ?? 'editor.historyEdit', {
+      coalesceKey: opts.coalesceKey !== undefined ? opts.coalesceKey : info?.coalesceKey,
+      detail: opts.detail ?? info?.detail,
+      breakCoalesce: opts.breakCoalesce,
+    });
+  }, []);
+
+  /** 撤销/重做/跳转时把目标谱面写回 React，并清掉已失效的选中项。 */
+  useEffect(() => {
+    chartHistoryStore.setApplyHandler((chart) => {
+      currentChartRef.current = chart;
+      setChartState(chart);
+      const ids = filterValidSelectionIds(chart, selectionStore.getSnapshot().ids);
+      selectionStore.setIds(ids);
+      selectionStore.setFocus(ids.length === 1 ? ids[0] : null);
+    });
+    // 进入编辑器时若无历史，以当前谱面建立基线（覆盖所有进入路径）。
+    if (gameState === 'editor' && chartHistoryStore.getSnapshot().steps.length === 0) {
+      chartHistoryStore.reset(currentChartRef.current);
+    }
+  }, [gameState]);
+  useEffect(() => () => chartHistoryStore.setApplyHandler(null), []);
+
   // —— 图层（Layer）编辑态 ——
   // editorLayerId：null = 总览（合成视图）；'' = 默认根图层；其它 = 显式图层 id。
   const [editorLayerId, setEditorLayerId] = useState<string | null>(null);
@@ -432,6 +498,12 @@ export function App() {
   const scoreRef = useRef<HTMLDivElement | null>(null);
   const accRankRef = useRef<HTMLDivElement | null>(null);
   const timingBarRef = useRef<TimingBarHandle | null>(null);
+  /** Lite 画质的判定条画在游戏画布上：由 GameCanvas2D 注册接收函数（3D 下为 null）。 */
+  const judgeSinkRef = useRef<((marker: TimingMarker) => void) | null>(null);
+  /** 引用稳定：GameCanvas2D 是 memo 组件，回调每次新建会破坏其 props 比较。 */
+  const registerJudgeSink = useCallback((push: ((marker: TimingMarker) => void) | null) => {
+    judgeSinkRef.current = push;
+  }, []);
   /** HUD rAF 的帧率上限门控（见 utils/frameLimiter）。 */
   const hudGateRef = useRef(createFrameGate());
   const chartDurationRef = useRef(0);
@@ -791,7 +863,7 @@ export function App() {
       pendingAudioStartRef.current = { startSec: 0, leadIn };
       audioStartFallbackRef.current = window.setTimeout(startPendingAudio, 5000);
 
-      setCurrentChart(chartData);
+      setCurrentChart(chartData, { reset: true, labelKey: 'editor.historyLoadChart' });
       setHasCustomAudio(useCustomAudio);
       setStats({
         score: 0, combo: 0, maxCombo: 0, sPerfectCount: 0, perfectCount: 0, perfectEarly: 0, perfectLate: 0, goodEarly: 0, goodLate: 0,
@@ -1081,7 +1153,7 @@ export function App() {
     setEditorTarget(info);
     // 同上：换谱面时把图层隔离复位到总览，避免沿用上一张谱面的图层 id。
     setEditorLayerId(null);
-    setCurrentChart(chart);
+    setCurrentChart(chart, { reset: true, labelKey: 'editor.historyLoadChart' });
     setGameState('editor');
   }, []);
 
@@ -1360,8 +1432,11 @@ export function App() {
       setComboBurst({ key: Date.now(), value: newCombo });
     }
 
-    // 精度条 marker：命令式推给 TimingBar（其内部自管生命周期与清理 timer）。
-    timingBarRef.current?.push({ id: `${fb.id}-${fb.createdAt}`, dt: fb.deltaT, type: fb.type });
+    /* 精度条 marker：3D 推给 DOM 的 TimingBar（WebGL），Lite 推给游戏画布自绘。
+     * 两者互斥挂载（画质决定），所以这里不必判断画质，靠 ref 为空天然分流。 */
+    const marker = { id: `${fb.id}-${fb.createdAt}`, dt: fb.deltaT, type: fb.type };
+    timingBarRef.current?.push(marker);
+    judgeSinkRef.current?.(marker);
   }, []);
 
   /** 立即排空判定缓冲（结算 / 暂停等需要读到最新 stats 的时刻调用）。 */
@@ -1626,14 +1701,25 @@ export function App() {
     };
   }, [pauseGame]);
 
+  /**
+   * 暂停编辑器预览播放。
+   *
+   * 时间步进（滚轮 / 浮窗 ▲▼）前必须先暂停：否则音频时钟继续跑，seek 会被下一次
+   * tick 覆盖，用户看到的是"跳了一下又继续播"。拖动画布 / 进度条不走这里，不暂停。
+   */
+  const pauseEditorPreview = useCallback(() => {
+    if (!editorPreviewPlaying) return;
+    globalAudio.pause();
+    // Snapshot the live position so resume (globalAudio.play(gameTime)) is
+    // exact — the editor rAF loop stops driving gameTime the moment preview
+    // playback halts, so without this a mid-song pause would resume from 0.
+    setGameTime(globalAudio.getCurrentTime());
+    setEditorPreviewPlaying(false);
+  }, [editorPreviewPlaying]);
+
   const handleEditorTogglePlay = () => {
     if (editorPreviewPlaying) {
-      globalAudio.pause();
-      // Snapshot the live position so resume (globalAudio.play(gameTime)) is
-      // exact — the editor rAF loop stops driving gameTime the moment preview
-      // playback halts, so without this a mid-song pause would resume from 0.
-      setGameTime(globalAudio.getCurrentTime());
-      setEditorPreviewPlaying(false);
+      pauseEditorPreview();
     } else {
       globalAudio.setOffset(audioOffsetMs / 1000);
       if (!hasCustomAudio) {
@@ -1669,16 +1755,35 @@ export function App() {
     }
   };
 
+  /**
+   * 时间步进（滚轮 与 右侧浮窗 ▲/▼ 共用）：**先暂停预览播放**，再按吸附格前后
+   * 跳一格。
+   *
+   * 吸附口径与浮窗按钮原实现一致：先把当前拍对齐到格点，再取"严格大于/小于当前拍"
+   * 的相邻格点。旧滚轮实现是「当前拍 ± 一格再四舍五入」，在非格点上会越过最近的
+   * 格点（1.12 后退一格落到 0.75 而不是 1.00）——两者现已统一到这里。
+   *
+   * 拖动画布 / 拖动进度条不经过本函数，因此不会被暂停。
+   */
+  const handleEditorStepBeat = useCallback((dir: 1 | -1) => {
+    pauseEditorPreview();
+    const step = snapSubdivision || 0.25;
+    // 用时间源而非 gameTime：预览播放期间 gameTime 不再每帧更新。
+    const cur = playheadStore.getSnapshot().beat;
+    const eps = 1e-6;
+    handleSeekBeat(
+      dir > 0
+        ? Math.ceil((cur + eps) / step) * step
+        : Math.floor((cur - eps) / step) * step,
+    );
+  }, [pauseEditorPreview, snapSubdivision, handleSeekBeat]);
+
   /** Mouse-wheel / trackpad scrubbing of the editor timeline (global, both 2D & 3D).
-   *  One notch = exactly one snap subdivision. Scroll down = forward. */
+   *  One notch = one snap grid step. Scroll down = forward. */
   const handleEditorWheel = useCallback((e: React.WheelEvent) => {
     if (gameState !== 'editor') return;
-    const dir = e.deltaY > 0 ? 1 : -1;
-    const deltaBeats = dir * (snapSubdivision || 0.25);
-    // 用时间源而非 gameTime：预览播放期间 gameTime 不再每帧更新。
-    const curBeat = playheadStore.getSnapshot().beat;
-    handleSeekBeat(curBeat + deltaBeats);
-  }, [gameState, snapSubdivision, handleSeekBeat]);
+    handleEditorStepBeat(e.deltaY > 0 ? 1 : -1);
+  }, [gameState, handleEditorStepBeat]);
 
   // 编辑器放置工具快捷键：q=tap, w=touch, e=slide, r=select(移动)
   useEffect(() => {
@@ -1693,6 +1798,22 @@ export function App() {
       if (e.key === 'Control') {
         setCtrlHeld(true);
         return;
+      }
+
+      // 撤销 / 重做：只作用于谱面修改历史（输入框内保留浏览器原生文本撤销）。
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === 'z') {
+          e.preventDefault();
+          if (e.shiftKey) chartHistoryStore.redo();
+          else chartHistoryStore.undo();
+          return;
+        }
+        if (k === 'y') {
+          e.preventDefault();
+          chartHistoryStore.redo();
+          return;
+        }
       }
 
       let next: EditorTool | null = null;
@@ -1827,8 +1948,10 @@ export function App() {
     const exactBeat = normalizePlaceBeat(beat ?? playheadStore.getSnapshot().beat);
     const ox = offset?.x ?? 0;
     const oy = offset?.y ?? 0;
-    const bx = Math.round((x - ox) * 10) / 10;
-    const by = Math.round((y - oy) * 10) / 10;
+    /* 全精度写入（只抹浮点噪声）：旧实现量化到 0.1，会让按吸附列对齐的落点
+     * 被推离竖线（列宽非 0.1 整数倍时最多偏 0.05），放下后"压线不齐"。 */
+    const bx = roundCoord(x - ox);
+    const by = roundCoord(y - oy);
 
     const noteType: NoteData['type'] =
       editorTool === 'place-slide' ? 'slide' : editorTool === 'place-touch' ? 'touch' : 'tap';
@@ -2073,8 +2196,8 @@ export function App() {
         beatToSecondsMultiBpm(beat, qcMeta.bpm, qcMeta.offset, qcMeta.bpmlist)
       );
       return {
-        x: Math.round((x - o.x) * 10) / 10,
-        y: Math.round((y - o.y) * 10) / 10,
+        x: roundCoord(x - o.x),
+        y: roundCoord(y - o.y),
         off: o,
       };
     };
@@ -2179,7 +2302,7 @@ export function App() {
         .sort((a, b) => a.beat - b.beat);
 
       return { ...prev, notes: updatedNotes };
-    });
+    }, { labelKey: 'editor.historyQuickCreate', coalesceKey: 'quick-create' });
 
     // Per spec: suppressSelection → never auto-select notes or show panel.
     // In quick-create we always suppress, so just clear any stale selection.
@@ -2346,7 +2469,7 @@ export function App() {
           isPlaying={gameState === 'playing' || (gameState === 'editor' && editorPreviewPlaying)}
           isPaused={gameState === 'paused'}
           gameTime={gameTime}
-          speedMultiplier={speedMultiplier}
+          speedMultiplier={gameState === 'editor' ? editorNoteSpeed : speedMultiplier}
           projectionLeadMs={projectionLeadMs}
           noteRenderDistance={noteRenderDistance}
           noteSizeScale={noteSizeScale}
@@ -2402,7 +2525,7 @@ export function App() {
           snapSubdivision={snapSubdivision}
           gameTime={gameTime}
           playSession={playSession}
-          speedMultiplier={speedMultiplier}
+          speedMultiplier={gameState === 'editor' ? editorNoteSpeed : speedMultiplier}
           projectionLeadMs={projectionLeadMs}
           noteRenderDistance={noteRenderDistance}
           noteSizeScale={noteSizeScale}
@@ -2422,6 +2545,7 @@ export function App() {
           defaultSkinOuterColor={defaultSkinOuterColor}
           defaultSkinOuterAlpha={defaultSkinOuterAlpha}
           defaultSkinJudgeWidth={defaultSkinJudgeWidth}
+          onRegisterJudgeSink={registerJudgeSink}
         />
         </Suspense>
       </div>
@@ -2429,6 +2553,8 @@ export function App() {
 
       {/* 2D top-down editor viewport (replaces 3D when in 2D mode) */}
       {gameState === 'editor' && editorViewMode === '2d' && (
+        // 滚轮由 Editor2DCanvas 的**原生非 passive** 监听器处理（需要 preventDefault
+        // 阻止页面滚动），并 stopPropagation，故这里不再挂 onWheel。
         <div className="absolute inset-0 z-0" data-viewport="2d">
           <Suspense fallback={null}>
           <Editor2DCanvas
@@ -2454,6 +2580,7 @@ export function App() {
             onMoveNote={(id, x, y, beat) => handleMoveEditorNote(id, x, y, beat)}
             onSelectNote={handleSelectEditorNote}
             onSeekBeat={handleSeekBeat}
+            onStepBeat={handleEditorStepBeat}
             onSelectNotes={handleSelectNotes}
             onMarqueeSelect={handleMarqueeSelect}
             onMoveNotes={handleMoveEditorNotes}
@@ -2529,10 +2656,11 @@ export function App() {
               setBatchSelection({ startBeat: null, endBeat: null });
             }
           }}
-          onUpdateChart={(updated) => setCurrentChart((prev) => ({ ...prev, ...updated }))}
+          onUpdateChart={(updated, opts) => setCurrentChart((prev) => ({ ...prev, ...updated }), opts)}
           editorLayerId={editorLayerId}
           onEditorLayerChange={setEditorLayerId}
           onSeekBeat={handleSeekBeat}
+          onStepBeat={handleEditorStepBeat}
           onTogglePlay={handleEditorTogglePlay}
           onSetActiveTool={(tool) => {
             handleSetEditorTool(tool);
@@ -2555,6 +2683,8 @@ export function App() {
           onSetVlineCount={(n) => setEditorVlineCount(n)}
           pxPerBeat={editorPxPerBeat}
           onSetPxPerBeat={(n) => setEditorPxPerBeat(n)}
+          noteSpeed={editorNoteSpeed}
+          onSetNoteSpeed={(n) => setEditorSpeedOverride(n)}
           playbackRate={editorPlaybackRate}
           onSetPlaybackRate={(rate) => {
             setEditorPlaybackRate(rate);
@@ -2627,8 +2757,24 @@ export function App() {
           </div>
 
           {/* Top HUD overlay */}
-          <div className="absolute inset-x-0 top-0 z-10 pointer-events-none bg-gradient-to-b from-black/55 via-black/15 to-transparent">
-            <TimingBar ref={timingBarRef} key={playSession} accentColor={accent} />
+          <div
+            className={`absolute inset-x-0 top-0 z-10 pointer-events-none bg-gradient-to-b ${
+              /* Lite 画质：这层黑边交给 canvas 画（见 GameCanvas2D.drawHudShade），
+                 否则它压在 canvas 上会把判定条和命中光压暗。3D 的判定条是 DOM，
+                 在本层之上，保持原强度。 */
+              isLiteRenderer
+                ? 'from-transparent to-transparent'
+                : 'from-black/55 via-black/15 to-transparent'
+            }`}
+          >
+            {/* 判定条：3D 画质用 DOM + WebGL 片元着色器；Lite 画质直接画在游戏
+                canvas 上（见 GameCanvas2D 的 drawJudgeBar），这里不再渲染 DOM 层，
+                省一次全宽合成。绝对定位 = 不参与文档流，否则会把曲名 / 分数顶下去。 */}
+            {quality.qualityMode !== 'lite' && (
+              <div className="absolute inset-x-0 top-0">
+                <TimingBar ref={timingBarRef} key={playSession} accentColor={accent} />
+              </div>
+            )}
 
             <div className="flex items-start justify-between px-4 pt-2">
               <div>
@@ -2770,7 +2916,14 @@ export function App() {
           )}
 
           {/* Bottom HUD: Progress Bar is pinned to the absolute bottom */}
-          <div className="absolute inset-x-0 bottom-0 z-10 pointer-events-auto px-4 pb-1.5 bg-gradient-to-t from-black/75 via-black/25 to-transparent pt-6">
+          <div
+            className={`absolute inset-x-0 bottom-0 z-10 pointer-events-auto px-4 pb-1.5 bg-gradient-to-t pt-6 ${
+              /* 同上：Lite 的底部黑边由 canvas 画，避免叠在画布内容之上。 */
+              isLiteRenderer
+                ? 'from-transparent via-transparent to-transparent'
+                : 'from-black/75 via-black/25 to-transparent'
+            }`}
+          >
             <div
               className="w-full h-1 rounded-full overflow-hidden border backdrop-blur-sm"
               style={{

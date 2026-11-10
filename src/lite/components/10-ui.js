@@ -393,10 +393,10 @@
   function showMenu() {
     audio.stop();
     game.state = STATE.MENU;
-    menuScreen.classList.remove('hidden');
-    resultScreen.classList.add('hidden');
-    pauseScreen.classList.add('hidden');
-    hud.classList.remove('active');
+    removeClass(menuScreen, 'hidden');
+    addClass(resultScreen, 'hidden');
+    addClass(pauseScreen, 'hidden');
+    removeClass(hud, 'active');
   }
   function startGame() {
     if (!selectedKey) return;
@@ -461,10 +461,9 @@
     audio.setEffectVolume(settings.effectVolume);
     audio.setOffset(settings.audioOffsetMs / 1000);
 
-    /* Reset audio state before loading new song to avoid playing previous song's audio.
-     * If the new song has no audio file, we must NOT reuse the old buffer.
-     * Exception: if user uploaded an audio file in the editor, keep it. */
-    if (!audio.hasUploadedAudio) {
+    /* 先丢掉上一首的音频，否则无音频的谱面会继续放上一首的曲子。
+     * 例外：编辑器里手动导入的音频要留给自定义谱面用。 */
+    if (!audio.uploadedLocal) {
       audio.bgmBuffer = null;
       if (audio.htmlAudioEl) {
         try { audio.htmlAudioEl.pause(); audio.htmlAudioEl.src = ''; } catch (e) {}
@@ -492,10 +491,10 @@
       setStartLoading(null);
       manualClock.time = 0; manualClock.lastStamp = 0;
       game.state = STATE.PLAYING;
-      menuScreen.classList.add('hidden');
-      pauseScreen.classList.add('hidden');
-      resultScreen.classList.add('hidden');
-      hud.classList.add('active');
+      addClass(menuScreen, 'hidden');
+      addClass(pauseScreen, 'hidden');
+      addClass(resultScreen, 'hidden');
+      addClass(hud, 'active');
       document.getElementById('hud-chart-info').innerHTML =
         '<div class="ci-title">' + chart.metadata.title + '</div>' +
         '<div>' + diffName + ' · BPM ' + chart.metadata.bpm + '</div>';
@@ -516,6 +515,7 @@
       setStartLoading(null);
       setStatus(L('audioFailSynth', { err: (err && err.message) || err }));
       audio.hasUploadedAudio = false;
+      audio.uploadedLocal = false;
       audio.forceSynth = true;
       audio.setSynthesizedTrack(chart.metadata.bpm);
       startPlaying();
@@ -523,6 +523,8 @@
     var adoptBuffer = function (buffer) {
       audio.bgmBuffer = buffer;
       audio.hasUploadedAudio = true;
+      /* 服务器音频：下一首若无音频必须丢掉它 */
+      audio.uploadedLocal = false;
       audio.forceSynth = false;
     };
 
@@ -555,8 +557,8 @@
           setStartLoading(L('audioDecoding'));
         });
       }
-    } else if (audio.hasUploadedAudio && audio.bgmBuffer) {
-      // User uploaded audio file in the editor — use it directly
+    } else if (audio.uploadedLocal && audio.bgmBuffer) {
+      // 只有编辑器里手动导入的音频才在这里复用；服务器音频已在上面被丢掉
       startPlaying();
     } else {
       audio.setSynthesizedTrack(chart.metadata.bpm);
@@ -568,7 +570,7 @@
     if (game.state !== STATE.PLAYING) return;
     audio.pause();
     game.state = STATE.PAUSED;
-    pauseScreen.classList.remove('hidden');
+    removeClass(pauseScreen, 'hidden');
   }
   function resumeGame() {
     if (game.state !== STATE.PAUSED) return;
@@ -576,21 +578,22 @@
      * chart-time coordinate, so it round-trips as-is. */
     audio.play(audio.pauseTime);
     game.state = STATE.PLAYING;
-    pauseScreen.classList.add('hidden');
+    addClass(pauseScreen, 'hidden');
   }
   function endSong(g) {
     g.state = STATE.RESULT;
     audio.stop();
-    hud.classList.remove('active');
+    removeClass(hud, 'active');
     var rank = calculateRank(g.score);
     var acc = g.judgedCount > 0
       ? ((g.counts['S-Perfect'] + g.counts['Perfect'] + g.counts['Good'] * 0.5) / g.judgedCount) * 100 : 0;
-    /* 结算卡元信息：title / artist // difficulty（不显示 BPM）。 */
     var meta = g.chart ? g.chart.metadata : null;
     var metaHtml = '';
     if (meta) {
+      /* 作者与 BPM 合并成一行省高度；难度放底部胶囊。 */
       metaHtml = '<h2 class="result-title">' + (meta.title || 'Unknown') + '</h2>' +
-        '<p class="result-meta">' + (meta.artist || '') + ' // ' + (meta.difficulty || '') + '</p>';
+        '<p class="result-meta">' + (meta.artist || '') +
+        (meta.bpm ? ' &middot; BPM ' + meta.bpm : '') + '</p>';
     }
     /* S-Perfect 并入 Perfect 显示：展示合并后的数量，并用橙色 "(+N)" 后缀标出其中 S-Perfect 的数量。
      * Example: 21 S-Perfect + 17 Perfect → "Perfect: 38(+21)". */
@@ -600,18 +603,43 @@
       : '';
     resultCard.innerHTML =
       metaHtml +
-      '<div class="result-rank">' + rank + '</div>' +
-      '<p class="result-score">' + formatInt(g.score) + '</p>' +
-      '<div class="result-row"><span class="p">Perfect</span><span>' + totalPerfect + sPerfectHtml + '</span></div>' +
-      '<div class="result-row"><span class="g">Good</span><span>' + g.counts['Good'] + '</span></div>' +
-      '<div class="result-row"><span class="m">Miss</span><span>' + g.counts['Miss'] + '</span></div>' +
-      '<div class="result-row"><span>Max Combo</span><span>' + g.maxCombo + '</span></div>' +
-      '<div class="result-row"><span>' + L('resultAcc') + '</span><span>' + acc.toFixed(2) + '%</span></div>' +
-      '<div class="result-actions"><button class="btn-tool" id="btn-retry">' + L('resultRetry') + '</button>' +
-      '<button class="btn-tool" id="btn-back-menu">' + L('resultBack') + '</button></div>';
-    resultScreen.classList.remove('hidden');
-    document.getElementById('btn-retry').onclick = function () { resultScreen.classList.add('hidden'); startGame(); };
-    document.getElementById('btn-back-menu').onclick = function () { resultScreen.classList.add('hidden'); showMenu(); };
+      '<div class="result-clear"><span class="result-clear-bar"></span>' + L('resultClear') + '</div>' +
+      '<div class="result-line">' +
+        '<div class="result-rank">' + rank + '</div>' +
+        '<div class="result-score-wrap">' +
+          '<div class="result-score-k">SCORE</div>' +
+          '<div class="result-score">' + formatInt(g.score) + '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="result-stats">' +
+        '<div class="result-stat result-stat--p">' +
+          '<div class="result-stat-k">PERFECT</div>' +
+          '<div class="result-stat-v">' + totalPerfect + sPerfectHtml + '</div>' +
+        '</div>' +
+        '<div class="result-stat result-stat--g">' +
+          '<div class="result-stat-k">GOOD</div>' +
+          '<div class="result-stat-v">' + g.counts['Good'] + '</div>' +
+        '</div>' +
+        '<div class="result-stat result-stat--m">' +
+          '<div class="result-stat-k">MISS</div>' +
+          '<div class="result-stat-v">' + g.counts['Miss'] + '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="result-foot">' +
+        '<div class="result-diff">' + ((meta && meta.difficulty) || '') + '</div>' +
+        '<div class="result-nums">' +
+          '<span class="result-nums-k">' + L('resultAcc') + '</span> ' + acc.toFixed(2) + '%' +
+          '<span class="result-nums-sep">/</span>' +
+          '<span class="result-nums-k">COMBO</span> ' + g.maxCombo + 'x' +
+        '</div>' +
+      '</div>' +
+      '<div class="result-actions">' +
+        '<button class="btn-tool" id="btn-back-menu">' + L('resultBack') + '</button>' +
+        '<button class="btn-tool" id="btn-retry">' + L('resultRetry') + '</button>' +
+      '</div>';
+    removeClass(resultScreen, 'hidden');
+    document.getElementById('btn-retry').onclick = function () { addClass(resultScreen, 'hidden'); startGame(); };
+    document.getElementById('btn-back-menu').onclick = function () { addClass(resultScreen, 'hidden'); showMenu(); };
   }
 
   /* Accent palette for menu cards that declare no accentColor of their own.
@@ -860,11 +888,24 @@
     }
     try { document.getElementById('set-compat').checked = !!settings.compatMode; } catch (e) {}
     try { document.getElementById('set-noextra').checked = !!settings.disableExtraContent; } catch (e) {}
-    settingsModal.classList.add('active');
+    addClass(settingsModal, 'active');
   }
-  function closeSettings() { settingsModal.classList.remove('active'); }
+  function closeSettings() { removeClass(settingsModal, 'active'); }
   /* Range slider live binding */
   (function () {
+    /* Android 2.3 认得 type=range 却不画控件，只能靠 legacy 标记强制降级成数字框。
+     * 只改 type 不换元素，已绑的监听和 clamp 逻辑照旧。 */
+    (function () {
+      var probe = document.createElement('input');
+      probe.type = 'range';
+      var forced = hasClass(document.documentElement, 'legacy');
+      if (probe.type === 'range' && !forced) return;
+      var box = document.getElementById('settings-modal');
+      var inputs = box ? box.getElementsByTagName('input') : [];
+      for (var i = 0; i < inputs.length; i++) {
+        if (inputs[i].getAttribute('type') === 'range') inputs[i].type = 'number';
+      }
+    })();
     var cfg = [
       ['set-speed', 'val-speed', 'speedMul', function (v) { return v.toFixed(1) + 'x'; }, function (v) { game.speedMul = parseFloat(v); }],
       ['set-size', 'val-size', 'sizeScale', function (v) { return v.toFixed(1) + 'x'; }, function (v) { game.sizeScale = parseFloat(v); }],
@@ -900,30 +941,41 @@
           }
           return v;
         }
-        function update() {
+        /* 文本框只在提交（失焦/回车）时夹取：输入中就夹会让用户删不干净重输。
+         * range 没有非法中间态，仍然实时夹取。 */
+        var isRange = el.getAttribute('type') === 'range';
+        function update(commit) {
           var raw = parseFloat(el.value);
-          var v = clamp(raw);
-          /* If clamp changed it (e.g. IE9 text user typed out of range),
-           * write the corrected value back so the user sees it. */
-          if (el.value !== '' && (isNaN(raw) || raw !== v)) {
-            try { el.value = String(v); } catch (e) {}
+          if (isNaN(raw)) {
+            /* 空 / 非法：输入中什么都不做（让用户继续打）；提交时恢复旧值 */
+            if (commit) {
+              try { el.value = String(settings[key]); } catch (e2) {}
+              valEl.textContent = fmt(settings[key]);
+            }
+            return;
           }
-          settings[key] = v;
-          valEl.textContent = fmt(v);
-          applyFn(v);
-          saveSettings();
+          var v = clamp(raw);
+          if (commit || isRange) {
+            if (el.value !== '' && raw !== v) {
+              try { el.value = String(v); } catch (e3) {}
+            }
+            settings[key] = v;
+            valEl.textContent = fmt(v);
+            applyFn(v);
+            saveSettings();
+          } else {
+            /* 输入中：只刷新右侧读数，不落库、不夹取 */
+            valEl.textContent = fmt(v);
+          }
         }
-        /* IE9 (text input): fires 'change' on blur; 'input' may fire on keystroke.
-         * IE11+ (real range): 'input' continuous + 'change' on release.
-         * Bind both to cover all browsers. */
-        el.addEventListener('input', update);
-        el.addEventListener('change', update);
-        /* IE9 only: if the user pressed Enter in the text box, commit immediately
-         * (without waiting for blur → change). */
+        el.addEventListener('input', function () { update(false); });
+        /* IE9 text input / 降级后的数字框：'change' 在失焦时触发 */
+        el.addEventListener('change', function () { update(true); });
+        /* 回车立即提交（不等失焦） */
         el.addEventListener('keydown', function (e) {
           if (e && (e.keyCode === 13 || e.key === 'Enter')) {
             try { e.preventDefault(); } catch (err) {}
-            update();
+            update(true);
             el.blur();
           }
         });
@@ -968,56 +1020,121 @@
   }
   function openEditor() {
     editorError.textContent = '';
+    editorError.style.color = '';
     /* Pre-fill with the currently-selected chart if textarea is empty */
     if (!editorTextarea.value && selectedKey && DEMO_CHARTS[selectedKey]) {
       editorTextarea.value = JSON.stringify(DEMO_CHARTS[selectedKey], null, 2);
     }
-    editorModal.classList.add('active');
+    addClass(editorModal, 'active');
   }
-  function closeEditor() { editorModal.classList.remove('active'); }
-  function loadChartFromEditor() {
-    var txt = editorTextarea.value;
+  function closeEditor() { removeClass(editorModal, 'active'); }
+  /* 「开始游戏」：解析 → 校验 → 装成当前谱面并立刻开局。导入阶段不校验，这里才校验。 */
+  function startFromEditor() {
     var obj;
-    try { obj = JSON.parse(txt); }
-    catch (e) { editorError.textContent = L('errJsonParse') + e.message; return; }
+    try { obj = JSON.parse(editorTextarea.value); }
+    catch (e) { editorMsg(L('errJsonParse') + e.message); return; }
     var res = validateChart(obj);
-    if (!res.ok) { editorError.textContent = res.error; return; }
+    if (!res.ok) { editorMsg(res.error); return; }
     var key = customChartKey || ('custom-' + Date.now());
     DEMO_CHARTS[key] = res.chart;
     customChartKey = key;
     selectedKey = key;
+    selectedItem = null; /* 自定义谱面不是列表里的卡片项（见 isSelected） */
     buildMenu();
-    editorError.style.color = '#10b981';
-    editorError.textContent = L('errLoaded') + res.chart.metadata.title + ' (' + res.chart.notes.length + ')';
-    window.setTimeout(function () { editorError.style.color = ''; closeEditor(); }, 800);
+    closeEditor();
+    startGame();
   }
-  /* File import */
-  document.getElementById('editor-file').addEventListener('change', function (e) {
-    var file = e.target.files && e.target.files[0];
-    if (!file) return;
+
+  /* 单一入口，按扩展名/MIME 分派：json → textarea，音频 → LiteAudio，zip → 各取第一个。
+   * zip 跳过 info.json：完整版导出的包里第一份 json 恰好是清单。 */
+  var EDITOR_AUDIO_EXT = ['mp3', 'ogg', 'wav', 'm4a', 'aac', 'flac', 'webm'];
+
+  function editorMsg(text, ok) {
+    editorError.style.color = ok ? '#10b981' : '';
+    editorError.textContent = text;
+  }
+  /* Windows 压的 zip 分隔符是反斜杠 */
+  function editorBaseName(name) {
+    return String(name || '').replace(/^.*[\\/]/, '');
+  }
+  function editorExtOf(name) {
+    var base = editorBaseName(name).toLowerCase();
+    var dot = base.lastIndexOf('.');
+    return dot < 0 ? '' : base.slice(dot + 1);
+  }
+  function editorMimeOf(ext) {
+    if (ext === 'mp3') return 'audio/mpeg';
+    if (ext === 'm4a' || ext === 'aac') return 'audio/mp4';
+    return 'audio/' + ext;
+  }
+  function editorImportAudio(blob) {
+    editorMsg(L('errDecoding'));
+    audio.loadAudioFile(blob, function (buffer) {
+      editorMsg(L('errAudioLoaded') + Math.round((buffer && buffer.duration) || 0) + 's)', true);
+    }, function () {
+      editorMsg(L('errImportFail'));
+    });
+  }
+  function editorImportChartFile(file) {
     var reader = new FileReader();
     reader.onload = function () {
       editorTextarea.value = String(reader.result || '');
-      editorError.textContent = L('errReadFile') + file.name + L('errClickLoad');
+      editorMsg(L('errReadFile') + file.name + L('errClickLoad'), true);
     };
-    reader.onerror = function () { editorError.textContent = L('errRead'); };
+    reader.onerror = function () { editorMsg(L('errRead')); };
     reader.readAsText(file);
-    e.target.value = ''; /* allow re-selecting same file */
-  });
-
-  /* Audio file import — mirrors full version's loadAudioFile.
-   * decodeAudioData is async; show status on the upload button label. */
-  var editorAudioLabel = document.getElementById('editor-audio-label');
-  document.getElementById('editor-audio-file').addEventListener('change', function (e) {
+  }
+  function editorImportZip(file) {
+    /* IE9 没有 Uint8Array / readAsArrayBuffer */
+    if (!window.Uint8Array || !window.FileReader || !FileReader.prototype.readAsArrayBuffer) {
+      editorMsg(L('errImport'));
+      return;
+    }
+    editorMsg(L('errDecoding'));
+    var reader = new FileReader();
+    reader.onload = function () {
+      var entries;
+      try { entries = liteUnzip(new Uint8Array(reader.result)); }
+      catch (err) { editorMsg(L('errZipRead') + ((err && err.message) || err)); return; }
+      var gotChart = '';
+      var gotAudio = '';
+      for (var i = 0; i < entries.length; i++) {
+        var base = editorBaseName(entries[i].name);
+        var ext = editorExtOf(base);
+        if (!gotChart && (ext === 'json' || ext === 'chart') && base.toLowerCase() !== 'info.json') {
+          gotChart = base;
+          editorTextarea.value = liteUtf8Decode(entries[i].data);
+        } else if (!gotAudio && EDITOR_AUDIO_EXT.indexOf(ext) >= 0) {
+          gotAudio = base;
+          editorImportAudio(new Blob([entries[i].data], { type: editorMimeOf(ext) }));
+        }
+        if (gotChart && gotAudio) break;
+      }
+      if (gotChart) {
+        /* 音频的解码结果自己会报，这里只确认谱面 */
+        editorMsg(L('errReadFile') + gotChart + L('errClickLoad'), true);
+      } else if (!gotAudio) {
+        editorMsg(L('errZipNothing'));
+      }
+    };
+    reader.onerror = function () { editorMsg(L('errRead')); };
+    reader.readAsArrayBuffer(file);
+  }
+  function editorImportFile(file) {
+    var ext = editorExtOf(file.name);
+    var mime = String(file.type || '');
+    if (ext === 'zip' || mime.indexOf('zip') >= 0) { editorImportZip(file); return; }
+    if (EDITOR_AUDIO_EXT.indexOf(ext) >= 0 || mime.indexOf('audio/') === 0) {
+      editorImportAudio(file);
+      return;
+    }
+    /* 其余按谱面处理（有些系统给 .json 的 MIME 是空串） */
+    editorImportChartFile(file);
+  }
+  document.getElementById('editor-file').addEventListener('change', function (e) {
     var file = e.target.files && e.target.files[0];
     if (!file) return;
-    editorAudioLabel.textContent = L('errDecoding');
-    audio.loadAudioFile(file, function (buffer) {
-      editorAudioLabel.textContent = L('errAudioLoaded') + Math.round(buffer.duration) + 's)';
-    }, function (err) {
-      editorAudioLabel.textContent = L('errImportFail');
-      window.setTimeout(function () { editorAudioLabel.textContent = L('edImportAudio'); }, 2000);
-    });
+    editorImportFile(file);
     e.target.value = ''; /* allow re-selecting same file */
   });
 
@@ -1054,7 +1171,7 @@
   document.getElementById('btn-switch-full').onclick = function () { window.location.href = '../index.html'; };
   document.getElementById('btn-pause').onclick = pauseGame;
   document.getElementById('btn-resume').onclick = resumeGame;
-  document.getElementById('btn-restart').onclick = function () { pauseScreen.classList.add('hidden'); startGame(); };
+  document.getElementById('btn-restart').onclick = function () { addClass(pauseScreen, 'hidden'); startGame(); };
   document.getElementById('btn-pause-menu').onclick = showMenu;
   document.getElementById('btn-settings').onclick = openSettings;
   document.getElementById('btn-settings-close').onclick = closeSettings;
@@ -1078,7 +1195,95 @@
   };
   document.getElementById('btn-editor').onclick = openEditor;
   document.getElementById('btn-editor-close').onclick = closeEditor;
-  document.getElementById('btn-editor-load').onclick = loadChartFromEditor;
+  document.getElementById('btn-editor-start').onclick = startFromEditor;
+
+  /* Android 2.3 的 WebKit 只支持整页触摸滚动，overflow 容器拖不动。
+   * 只在 legacy 下补拖拽（否则和原生滚动打架），且只在真的滚动时才 preventDefault。 */
+  (function () {
+    if (!hasClass(document.documentElement, 'legacy')) return;
+    var cards = [
+      document.querySelector('#settings-modal .modal-card'),
+      document.querySelector('#editor-modal .modal-card'),
+      /* 结算层本身是可滚动容器（内容是 JS 生成的，元素一直存在） */
+      document.getElementById('result-screen')
+    ];
+    for (var ci = 0; ci < cards.length; ci++) {
+      (function (el) {
+        if (!el || !el.addEventListener) return;
+        var startY = 0;
+        var startTop = 0;
+        var active = false;
+        el.addEventListener('touchstart', function (e) {
+          if (!e.touches || e.touches.length !== 1) { active = false; return; }
+          active = true;
+          startY = e.touches[0].clientY;
+          startTop = el.scrollTop;
+        }, false);
+        el.addEventListener('touchmove', function (e) {
+          if (!active || !e.touches || e.touches.length !== 1) return;
+          var next = startTop - (e.touches[0].clientY - startY);
+          var max = el.scrollHeight - el.clientHeight;
+          if (max <= 0) return;
+          if (next < 0) next = 0;
+          else if (next > max) next = max;
+          if (next === el.scrollTop) return;
+          el.scrollTop = next;
+          try { e.preventDefault(); } catch (err) {}
+        }, false);
+        var stop = function () { active = false; };
+        el.addEventListener('touchend', stop, false);
+        el.addEventListener('touchcancel', stop, false);
+      })(cards[ci]);
+    }
+
+    /* 卡片列表同理。方向锁避免和纵向操作打架；拖过之后吞掉紧随的 click，
+     * 免得"滑一下顺手把歌开了"。 */
+    (function () {
+      var list = document.getElementById('chart-list');
+      if (!list || !list.addEventListener) return;
+      var startX = 0;
+      var startY = 0;
+      var startLeft = 0;
+      var axis = 0; /* 0 未定 / 1 横向 / 2 纵向 */
+      var dragged = false;
+      list.addEventListener('touchstart', function (e) {
+        if (!e.touches || e.touches.length !== 1) { axis = 2; dragged = false; return; }
+        axis = 0;
+        dragged = false;
+        startX = e.touches[0].clientX;
+        startY = e.touches[0].clientY;
+        startLeft = list.scrollLeft;
+      }, false);
+      list.addEventListener('touchmove', function (e) {
+        if (!e.touches || e.touches.length !== 1 || axis === 2) return;
+        var dx = e.touches[0].clientX - startX;
+        var dy = e.touches[0].clientY - startY;
+        if (axis === 0) {
+          if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+          axis = Math.abs(dx) > Math.abs(dy) ? 1 : 2;
+          if (axis === 2) return;
+        }
+        var max = list.scrollWidth - list.clientWidth;
+        if (max <= 0) return;
+        var next = startLeft - dx;
+        if (next < 0) next = 0;
+        else if (next > max) next = max;
+        if (next === list.scrollLeft) return;
+        list.scrollLeft = next;
+        dragged = true;
+        try { e.preventDefault(); } catch (err) {}
+      }, false);
+      var endDrag = function () { axis = 0; };
+      list.addEventListener('touchend', endDrag, false);
+      list.addEventListener('touchcancel', endDrag, false);
+      /* 捕获阶段拦下拖拽后的误触；没拖过就放行，卡片点击照常。 */
+      list.addEventListener('click', function (e) {
+        if (!dragged) return;
+        dragged = false;
+        try { e.stopPropagation(); e.preventDefault(); } catch (err) {}
+      }, true);
+    })();
+  })();
 
   /* --- Language switch (self-contained i18n) --- */
   function highlightLang() {
@@ -1107,7 +1312,7 @@
     /* Escape / 'P' toggles pause during gameplay. Modals (settings/editor)
      * swallow Escape themselves via their close buttons, so only act when no
      * modal is active. Enter starts a game from the menu. */
-    var modalActive = settingsModal.classList.contains('active') || editorModal.classList.contains('active');
+    var modalActive = hasClass(settingsModal, 'active') || hasClass(editorModal, 'active');
     if (modalActive) {
       if (e.key === 'Escape' || e.keyCode === 27) {
         closeSettings(); closeEditor();

@@ -158,6 +158,18 @@ html, body {
   border: 1px solid var(--glass-border-strong);
   box-shadow: var(--glass-shadow), var(--glass-rim);
 }
+/* 拖出的侧栏模块：section 外衣被展平，标题栏是面板的第一个子元素。
+ * 1) hover 高亮块裁成与面板一致的圆角顶边，避免出现方形内框；
+ * 2) 标题栏整条显示 grab 光标（整栏可拖）；
+ * 3) 面板 overflow 已裁剪内容，圆角不会被方形子元素顶破。 */
+.floating-section-panel > button:first-child {
+  border-top-left-radius: inherit;
+  border-top-right-radius: inherit;
+  cursor: grab;
+}
+.floating-section-panel > button:first-child:active {
+  cursor: grabbing;
+}
 /* Lightweight glass for nested / small elements (less GPU cost) */
 .glass-sub {
   background: var(--surface-tint);
@@ -291,6 +303,18 @@ html, body {
               inset 0 1px 0 rgba(255, 255, 255, 0.26);
 }
 
+/* 侧栏「导出」类按钮：配色仍用 glass-btn-primary，但把发光压低一档 ——
+ * 侧栏里同时出现两团强光会盖过周围控件。放在 .glass-btn-primary:hover 之后，
+ * 同特异性下后者胜出；配色仍跟随 --hud-accent。 */
+.glass-btn-primary-soft {
+  box-shadow: 0 0 10px color-mix(in srgb, var(--hud-accent, #22d3ee) 16%, transparent),
+              inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+.glass-btn-primary-soft:hover {
+  box-shadow: 0 0 14px color-mix(in srgb, var(--hud-accent, #22d3ee) 24%, transparent),
+              inset 0 1px 0 rgba(255, 255, 255, 0.20);
+}
+
 /* Soft ambient light wash behind top UI (gives glass something to refract) */
 .ambient-light-top::before {
   content: "";
@@ -330,15 +354,6 @@ canvas {
   user-select: none;
 }
 
-/* ADOFAI-style timing marker: instant pop-in, gradual fade-out */
-@keyframes timingMarkerAnim {
-  0% { transform: translate(-50%, -50%) scale(0.3); opacity: 0; }
-  14% { transform: translate(-50%, -50%) scale(1.4); opacity: 1; }
-  30% { transform: translate(-50%, -50%) scale(1); opacity: 1; }
-  70% { transform: translate(-50%, -50%) scale(1); opacity: 0.95; }
-  100% { transform: translate(-50%, -50%) scale(0.75); opacity: 0; }
-}
-
 /* 横屏提示：手机由竖屏转到横屏的循环动画（OrientationHint）。
    0–15% 竖屏停顿 → 45% 转到位 → 65% 保持片刻 → 100% 转回竖屏。
    想改成顺时针，把 -90deg 换成 90deg 即可。 */
@@ -362,6 +377,7 @@ canvas {
   0% { transform: scale(1); opacity: 0.7; }
   100% { transform: scale(1.8); opacity: 0; }
 }
+
 
 @keyframes fadeIn {
   0% { opacity: 0; transform: scale(1.02); }

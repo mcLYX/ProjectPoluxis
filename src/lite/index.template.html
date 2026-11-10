@@ -13,8 +13,65 @@
   <script>
     (function () {
       var dm = document.documentMode; /* undefined outside IE */
-      var el = dm && (document.documentElement || document.body);
-      if (el) el.className += (el.className ? ' ' : '') + 'ie ie' + dm;
+      var root = document.documentElement;
+      if (!root) return;
+      var cls = root.className || '';
+      if (dm) {
+        /* .ie = 任何 IE（渐变文字回退）；.ieN = 版本相关的布局兜底 */
+        root.className = cls + (cls ? ' ' : '') + 'ie ie' + dm;
+        return;
+      }
+      /* Android 2.x/3.x 画不出渐变文字（字被涂透明），且需要 JS 层降级。 */
+      if (/Android\s+[0-3]\./i.test(navigator.userAgent || '')) {
+        root.className = cls + (cls ? ' ' : '') + 'no-gradtext legacy';
+      }
+    })();
+  </script>
+  <!-- 未捕获异常（含内联脚本语法错误）直接显示在顶部：老设备没有 console，
+       白屏是最糟的失败模式。同一句只显示一次，避免 rAF 每帧抛错刷屏。 -->
+  <script>
+    (function () {
+      var seen = {};
+      var shown = 0;
+      function report(text) {
+        if (seen[text] || shown >= 6) return;
+        seen[text] = 1;
+        shown++;
+        var el = document.getElementById('boot-error');
+        if (!el) {
+          el = document.createElement('div');
+          el.id = 'boot-error';
+          el.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99999;padding:8px 10px;'
+            + 'background:rgba(127,29,29,0.95);color:#fff;font:12px/1.5 monospace;white-space:pre-wrap;';
+          (document.body || document.documentElement).appendChild(el);
+        }
+        el.appendChild(document.createTextNode(text + '\n'));
+      }
+      window.__liteReport = report;
+      window.onerror = function (msg, url, line) {
+        report('JS 错误: ' + msg + ' @' + (line || 0));
+        return false;
+      };
+      /* 启动哨兵：主脚本跑完会置 __liteBooted（构建时还逐文件注入 __liteBootStep）。
+       * 1.5s 后仍未置位 = 它没执行完（旧缓存 / 解析失败 / 半路抛错），把断点和
+       * 能力清单打出来 —— 这些设备没有 console，只能靠截图定位。 */
+      window.setTimeout(function () {
+        if (window.__liteBooted) return;
+        function flag(name, ok) { return name + '=' + (ok ? 1 : 0); }
+        var feats = [];
+        try {
+          feats.push(flag('JSON', typeof JSON !== 'undefined'));
+          feats.push(flag('Set', typeof window.Set === 'function'));
+          feats.push(flag('classList', !!(document.documentElement && document.documentElement.classList)));
+          feats.push(flag('raf', !!(window.requestAnimationFrame || window.webkitRequestAnimationFrame)));
+          feats.push(flag('canvas2d', !!(document.createElement('canvas').getContext)));
+        } catch (e) { feats.push('probe-error'); }
+        report('主脚本未执行完，停在第 ' + (window.__liteBootStep || '（未开始）') + ' 个文件');
+        report('UA: ' + (navigator.userAgent || ''));
+        report('viewport: ' + document.documentElement.clientWidth + 'x'
+          + document.documentElement.clientHeight + ' dpr=' + (window.devicePixelRatio || 1));
+        report(feats.join(' '));
+      }, 1500);
     })();
   </script>
   <!--LITE_PWA_MANIFEST-->
@@ -135,17 +192,17 @@
         <input type="range" id="set-sfx" min="0" max="1" step="0.01">
         <span class="val" id="val-sfx">90%</span>
       </div>
-      <div class="modal-row" style="align-items:center;">
+      <div class="modal-row" style="-webkit-box-align:center;-webkit-align-items:center;align-items:center;">
         <label data-i18n="setCompat" style="margin-right:8px;">兼容模式（谱面独立时钟）</label>
         <input type="checkbox" id="set-compat" style="width:18px;height:18px;accent-color:#22d3ee;">
       </div>
-      <div class="modal-row" style="align-items:center;">
+      <div class="modal-row" style="-webkit-box-align:center;-webkit-align-items:center;align-items:center;">
         <label data-i18n="setNoExtra" style="margin-right:8px;">禁用附加内容（背景图）</label>
         <input type="checkbox" id="set-noextra" style="width:18px;height:18px;accent-color:#22d3ee;">
       </div>
-      <div class="modal-row" style="align-items:center;">
+      <div class="modal-row" style="-webkit-box-align:center;-webkit-align-items:center;align-items:center;">
         <label data-i18n="lang" style="margin-right:8px;">语言</label>
-        <div id="lang-switch" style="display:flex;gap:6px;">
+        <div id="lang-switch" style="display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-orient:horizontal;gap:6px;">
           <button type="button" data-lang="zh">中文</button>
           <button type="button" data-lang="en">English</button>
           <button type="button" data-lang="ja">日本語</button>
@@ -159,23 +216,20 @@
   <div class="modal-backdrop" id="editor-modal">
     <div class="modal-card">
       <h3 class="modal-title" data-i18n="edTitle">导入和编辑</h3>
+      <!-- Close sits where the settings modal puts it (top-right glyph). -->
+      <button type="button" class="modal-close" id="btn-editor-close" data-i18n-title="edClose">&#215;</button>
       <p class="editor-hint" data-i18n="edHint">
-        粘贴 JSON 格式的谱面。结构：<code>{ metadata: {...}, notes: [...] }</code>。
+        粘贴 JSON 格式的谱面，或点「导入文件」直接选谱面 JSON / 音频 / zip（zip 取包内第一个 json 与第一个音频）。
         notes 支持 type: <code>tap</code> / <code>touch</code> / <code>slide</code>（slide 带 nodes 数组）。
       </p>
       <textarea class="editor-textarea" id="editor-textarea" spellcheck="false" placeholder='{ "metadata": {...}, "notes": [...] }'></textarea>
       <p class="editor-error" id="editor-error"></p>
       <div class="modal-actions">
         <label class="file-input-wrap">
-          <input type="file" id="editor-file" accept=".json,application/json">
-          <span class="upload-btn" data-i18n="edImportChart">导入谱面</span>
+          <input type="file" id="editor-file" accept=".json,.chart,.zip,audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac">
+          <span class="upload-btn" data-i18n="edImportFile">导入文件</span>
         </label>
-        <label class="file-input-wrap">
-          <input type="file" id="editor-audio-file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac">
-          <span class="upload-btn" id="editor-audio-label" data-i18n="edImportAudio">导入音频</span>
-        </label>
-        <button class="btn-tool" id="btn-editor-load" data-i18n="edLoad">加载谱面</button>
-        <button class="btn-tool" id="btn-editor-close" data-i18n="edClose">关闭</button>
+        <button class="btn-tool" id="btn-editor-start" data-i18n="edStart">开始游戏</button>
       </div>
     </div>
   </div>

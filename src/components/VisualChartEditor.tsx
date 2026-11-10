@@ -1,4 +1,5 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { cssVars } from '../utils/style';
 import { GlassDropdown } from './GlassDropdown';
 import { ChartData, NoteData, EventData, EventType, BpmPoint, EasingType, NoteType, SlideNodeData, NOTE_X_RANGE, NOTE_Y_RANGE, LayerData, NoteTrigger, TriggerAction } from '../types/game';
@@ -6,7 +7,7 @@ import { exportChartJson, parseAndValidateChart } from '../utils/chartParser';
 import { countPlayableNotes, getMaxBeat, beatToSecondsMultiBpm } from '../utils/beatTime';
 import { EASING_TYPES, SCALAR_EASING_TYPES, easingXY } from '../utils/easing';
 import { buildLayerTree, layerOffsetAt, noteLayerIdx } from '../utils/layers';
-import { flipBaseAlongScreen, SNAP_FREE_VALUE, isFreeSnap } from '../utils/editorCoords';
+import { flipBaseAlongScreen, SNAP_FREE_VALUE, isFreeSnap, roundCoord } from '../utils/editorCoords';
 import { isTriggerEventUnsupported } from '../shared/triggers';
 import {
   ChevronLeft,
@@ -41,8 +42,15 @@ import {
   Paperclip,
   Palette,
   MoreHorizontal,
+  Undo2,
+  Redo2,
+  History,
+  PanelLeftClose,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { editorLayoutStore, useEditorLayout, DOCK_EDGE_PX, type EditorSectionKey } from '../editorLayoutStore';
+import { chartHistoryStore, useChartHistory } from '../chartHistoryStore';
+import { clampFloatingPos } from '../utils/chartHistory';
 import { lintDsl, applyDslToNote } from '../utils/editorRules';
 import { useLiveDrag } from '../liveDragStore';
 import { useNoteAnchor } from '../noteAnchorStore';
@@ -101,11 +109,17 @@ interface VisualChartEditorProps {
   snapSubdivision: number;
   playbackRate: number;
   onSetPlaybackRate: (rate: number) => void;
-  onUpdateChart: (updated: ChartData) => void;
+  /** 可选第二参数用于给撤销历史标注语义（导入谱面时 reset 基线）。 */
+  onUpdateChart: (updated: ChartData, opts?: { labelKey?: string; coalesceKey?: string | null; reset?: boolean }) => void;
   /** 图层编辑态：null = 总览（合成视图）；'' = 默认根图层；其它 = 显式图层 id。 */
   editorLayerId: string | null;
   onEditorLayerChange: (id: string | null) => void;
   onSeekBeat: (beat: number) => void;
+  /**
+   * 时间步进（滚轮 与 右侧浮窗 ▲/▼ 共用）：先暂停预览播放，再按吸附格前后跳一格。
+   * 拖动画布 / 进度条不走这里，因此不会暂停播放。
+   */
+  onStepBeat: (dir: 1 | -1) => void;
   onTogglePlay: () => void;
   onSetActiveTool: (tool: EditorTool) => void;
   onSelectNote: (id: string | null) => void;
@@ -126,6 +140,12 @@ interface VisualChartEditorProps {
   /** 2D editor: vertical pixels between adjacent integer beats (time-axis zoom). */
   pxPerBeat: number;
   onSetPxPerBeat: (n: number) => void;
+  /**
+   * 编辑器内「音符速度」：语义与设置里的同名项一致（0.5x~4x），但**只在编辑器
+   * 视口内生效、不写回设置**，退出编辑器/试玩即恢复设置值。
+   */
+  noteSpeed: number;
+  onSetNoteSpeed: (n: number) => void;
   onUploadAudioFile: (file: File) => Promise<void>;
   onExitEditor: () => void;
   /** 保存到本地：将当前谱面写入本地库（覆盖原谱面或存入 Editor 专辑）。 */
@@ -186,6 +206,9 @@ function NumField({
 }) {
   const [text, setText] = useState(value == null ? '' : String(value));
   const ref = useRef<HTMLInputElement>(null);
+  /** 最新已提交值的镜像：失焦后的延迟回填要读「调用方处理后」的真实值。 */
+  const valueRef = useRef(value);
+  valueRef.current = value;
   useEffect(() => {
     if (ref.current && document.activeElement !== ref.current) {
       setText(value == null ? '' : String(value));
@@ -209,9 +232,23 @@ function NumField({
       }}
       onBlur={() => {
         const n = parseFloat(text);
-        const v = Number.isNaN(n) ? null : n;
+        let v = Number.isNaN(n) ? null : n;
+        /* 离开输入框时把越界值夹回 [min, max]：输入过程中允许逐字符提交（便于重打），
+         * 但失焦后字段必须落在合法区间，不能把 999 这种值留在界面上。 */
+        if (v !== null) {
+          if (min != null) v = Math.max(min, v);
+          if (max != null) v = Math.min(max, v);
+        }
         onCommit(v);
         setText(v === null ? '' : String(v));
+        /* 调用方可能还会对提交值做取整 / 步进夹取（如列数取整、缩放吸附步长），
+         * 等这一轮 state 更新完再用最新值回填，避免「输入 21.7 显示 21.7、实际 22」。 */
+        window.setTimeout(() => {
+          if (ref.current && document.activeElement !== ref.current) {
+            const latest = valueRef.current;
+            setText(latest == null ? '' : String(latest));
+          }
+        }, 0);
       }}
       className={className}
     />
@@ -320,13 +357,368 @@ function AngleEasingRow({
  * 只有它们订阅 `timePlaneStore`：画布逐帧回写的预览锚点不会重渲染编辑器主体。
  * ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ *
+ * 侧栏模块「停靠 / 悬浮」
+ *
+ * 侧栏有 overflow-hidden + transform: translateZ(0)，浮层会被裁剪且 fixed
+ * 会退化成相对侧栏定位，所以浮窗一律 createPortal 到 document.body。
+ * 拖拽期间直接改浮窗 DOM 的 left/top，不走 React state —— 避免逐帧重渲染
+ * 这个 3500 行的巨型组件；只有 pointerup 才提交到 editorLayoutStore。
+ * ------------------------------------------------------------------ */
+
+/** 模块 key → 标题的 i18n key。 */
+const SECTION_TITLE_KEYS: Record<EditorSectionKey, string> = {
+  view: 'editor.view', tools: 'editor.modeTools', playtest: 'editor.playTestMode',
+  layers: 'editor.layers', events: 'editor.events', rules: 'editor.rules',
+  metadata: 'editor.metadata', timing: 'editor.timing', batch: 'editor.rangeOp',
+  importExport: 'editor.importExport', extraContent: 'editor.extraContent',
+  history: 'editor.history',
+};
+
+/** 已挂载浮窗的 DOM 节点与当前坐标。拖拽时直写 DOM；React 因 dockHint 重渲染时
+ *  仍从这份坐标读取，避免 style 被弹回挂载时的旧位置。 */
+const floatingSectionNodes = new Map<EditorSectionKey, HTMLDivElement>();
+const floatingSectionPos = new Map<EditorSectionKey, { x: number; y: number }>();
+
+/** 侧边栏右边界（实时读取，兼容展开/收起的宽度动画）。 */
+function getSidebarRight(): number {
+  const el = document.querySelector('.editor-sidebar-glass');
+  return el ? el.getBoundingClientRect().right : 320;
+}
+
+/**
+ * 整栏可拖：从模块任意空白处或标题栏按住都能起拖，但表单控件、链接、内容区按钮
+ * 不拦截（否则输入框/按钮会失灵）。标题栏本身是 `<button>`，特判放行。
+ */
+function shouldIgnoreSectionDrag(target: EventTarget | null, sectionClass: string): boolean {
+  const el = target instanceof Element ? target : null;
+  if (!el) return true;
+  if (el.closest('input, textarea, select, label, a, canvas, [contenteditable="true"], [data-ui-click], [role="slider"]')) return true;
+  const btn = el.closest('button');
+  if (!btn) return false;
+  // 只有「直接挂在 section 容器下的第一个按钮」才是标题栏，允许整条拖动；
+  // 内容区里恰好排在首位的按钮不应被误判。浮窗已展平（section 外衣不进 DOM），
+  // 标题栏直接挂在带 data-floating-section 的面板上。
+  const parent = btn.parentElement;
+  if (!parent) return true;
+  const isSectionRoot = parent.className === sectionClass || parent.hasAttribute('data-floating-section');
+  return !isSectionRoot || parent.firstElementChild !== btn;
+}
+
+/**
+ * 开始拖动模块。
+ * - `fromSidebar`：只有指针**越过侧边栏右边界**才算成功拖出，才真正浮出。
+ *   在侧栏内松手 = 普通点击（标题栏折叠照常生效），不改变任何布局。
+ * - 浮窗标题栏：直接移动，拖到屏幕最左侧收回。
+ * 不调用 preventDefault/stopPropagation，避免吞掉标题栏的折叠 click 与输入框聚焦。
+ */
+function beginSectionDrag(
+  e: React.PointerEvent,
+  key: EditorSectionKey,
+  fromSidebar: boolean,
+): void {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  const sidebarRight = fromSidebar ? getSidebarRight() : 0;
+  let baseX = e.clientX;
+  let baseY = e.clientY;
+  let basePos = editorLayoutStore.getPos(key) ?? clampFloatingPos(
+    e.clientX - 24, e.clientY - 16,
+    window.innerWidth, window.innerHeight,
+  );
+  let lastPos = basePos;
+  // 浮窗本来就已经是浮出状态；侧栏模块要等跨出边界才 detached。
+  let detached = !fromSidebar;
+  let moved = false;
+  floatingSectionPos.set(key, basePos);
+
+  const applyPos = (): void => {
+    floatingSectionPos.set(key, lastPos);
+    const el = floatingSectionNodes.get(key);
+    if (el) { el.style.left = `${lastPos.x}px`; el.style.top = `${lastPos.y}px`; }
+  };
+
+  const move = (ev: PointerEvent) => {
+    if (fromSidebar && !detached) {
+      if (ev.clientX <= sidebarRight) return;
+      // 越过侧边栏右边界 → 成功拖出，浮窗出现在指针附近。
+      detached = true;
+      moved = true;
+      baseX = ev.clientX;
+      baseY = ev.clientY;
+      basePos = clampFloatingPos(
+        ev.clientX - 24, ev.clientY - 16,
+        window.innerWidth, window.innerHeight,
+      );
+      lastPos = basePos;
+      applyPos();
+      editorLayoutStore.setFloating(key, basePos);
+      return;
+    }
+    if (!moved && Math.abs(ev.clientX - baseX) + Math.abs(ev.clientY - baseY) < 4) return;
+    moved = true;
+    lastPos = clampFloatingPos(
+      basePos.x + (ev.clientX - baseX),
+      basePos.y + (ev.clientY - baseY),
+      window.innerWidth, window.innerHeight,
+    );
+    applyPos();
+    editorLayoutStore.setDockHint(ev.clientX <= DOCK_EDGE_PX);
+  };
+  const up = (ev: PointerEvent) => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', up);
+    editorLayoutStore.setDockHint(false);
+    // 没拖出侧栏、或只是点了一下：完全不干预，让标题栏的折叠 click 正常发生。
+    if ((fromSidebar && !detached) || !moved) return;
+    // 真的拖动过才吞掉紧跟 pointerup 的那次 click，避免误折叠模块。
+    const swallow = (ce: MouseEvent) => { ce.stopPropagation(); ce.preventDefault(); };
+    window.addEventListener('click', swallow, true);
+    window.setTimeout(() => window.removeEventListener('click', swallow, true), 0);
+    // 拖到屏幕最左侧 = 收回侧边栏。
+    if (ev.clientX <= DOCK_EDGE_PX) editorLayoutStore.setDocked(key);
+    else editorLayoutStore.setFloating(key, lastPos);
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', up);
+}
+
+/**
+ * 单个浮窗：与音符链编辑等已有浮窗同一套做法 —— **整个浮窗只有一个 DOM 元素**。
+ *
+ * section 原是 `<div class="sectionClass">` 外衣 + 标题栏 + 内容区。若把整块塞进
+ * 磨砂面板，无论怎么改外衣的 class，标题栏的 `hover:bg-white/[0.06]` 和内容区的
+ * `border-t` 都是通栏直角，加上面板 padding 就会看成「圆角框包着方形框」。
+ * 因此这里直接取 section 的**子元素**渲染进面板，外衣不进 DOM；标题栏仍是原来
+ * 那一条，用 `floating-section-panel` 的 CSS 把它的 hover 块裁成圆角顶边。
+ *
+ * 收回只靠拖到屏幕最左侧，不设专门按钮。portal 到 body 会丢掉侧栏的继承链，
+ * 故在定位层显式补回 `font-rajdhani text-white text-xs`，否则未显式设字号的
+ * 按钮会回落成默认大小。不加 padding：标题栏 `px-3 py-2` / 内容区 `p-3`
+ * 自带内边距，正好贴着圆角面板。
+ */
+function FloatingSection({ sectionKey, sectionClass, children }: {
+  sectionKey: EditorSectionKey;
+  sectionClass: string;
+  children: React.ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const p = editorLayoutStore.getPos(sectionKey);
+    if (p) { el.style.left = `${p.x}px`; el.style.top = `${p.y}px`; }
+    floatingSectionNodes.set(sectionKey, el);
+    return () => { floatingSectionNodes.delete(sectionKey); };
+  }, [sectionKey]);
+  // 优先取拖拽中的实时坐标：dockHint 触发重渲染时 style 不会把浮窗弹回旧位置。
+  const initialPos = floatingSectionPos.get(sectionKey) ?? editorLayoutStore.getPos(sectionKey);
+  // 展平：只渲染标题栏与内容区，section 外衣不进 DOM。
+  const body = React.isValidElement(children)
+    ? (children.props as { children?: React.ReactNode }).children
+    : children;
+  return createPortal(
+    <div
+      ref={ref}
+      data-floating-section="1"
+      className="floating-section-panel glass-panel-strong fixed z-[45] pointer-events-auto w-80 font-rajdhani text-white text-xs select-none rounded-2xl max-h-[70vh] overflow-y-auto overflow-x-hidden border-white/15"
+      style={{ left: initialPos?.x ?? 400, top: initialPos?.y ?? 96 }}
+      onContextMenu={(ev) => ev.preventDefault()}
+      onPointerDown={(ev) => {
+        if (shouldIgnoreSectionDrag(ev.target, sectionClass)) return;
+        beginSectionDrag(ev, sectionKey, false);
+      }}
+    >
+      {/* 标题栏整条仍可拖（见 shouldIgnoreSectionDrag），这里不再另加一条；
+          收回统一走「拖到屏幕最左侧」，不设专门的收回按钮。 */}
+      {body}
+    </div>,
+    document.body,
+  );
+}
+
+/** section 在滚动区里的固定顺序；与 `SECTION_TITLE_KEYS` 保持同一套 key。 */
+const SECTION_ORDER: EditorSectionKey[] = [
+  'view', 'tools', 'playtest', 'layers', 'events', 'rules',
+  'metadata', 'timing', 'batch', 'history', 'importExport', 'extraContent',
+];
+
+/**
+ * 包装侧栏滚动区：按 `sectionClass` 识别模块（无需逐个改 11 段 JSX），让整栏
+ * 响应拖动；已浮出的模块在侧栏留占位，内容改由 portal 浮窗渲染。其余子节点
+ * （Beat HUD、底部按钮、条件面板）原样透传。
+ *
+ * 若 section 数量与 `SECTION_ORDER` 不符（将来新增/删除模块忘了同步），安全降级
+ * 为「全部原样渲染」，绝不把 key 错位到别的模块上。
+ */
+function EditorSectionHost({ children, sectionClass }: {
+  children: React.ReactNode;
+  sectionClass: string;
+}) {
+  const { t } = useI18n();
+  const layout = useEditorLayout();
+  // 条件面板（showCheck / showOffsetIssues / DSL 提示）都排在 12 个 section 之后，
+  // 它们显隐不会让 section 的序号漂移；section 用 `docked-${key}` 语义 key 更稳定。
+  // 透传项用显式 `plain-${idx}` key，Fragment 不产生 DOM，space-y-4 仍生效。
+  const items = React.Children.map(children, (c) => c) ?? [];
+  const sectionCount = items.filter(
+    (c) => React.isValidElement(c) && (c.props as { className?: unknown }).className === sectionClass,
+  ).length;
+  const matched = sectionCount === SECTION_ORDER.length;
+  let orderIdx = 0;
+  const floating: Array<{ key: EditorSectionKey; node: React.ReactNode }> = [];
+
+  const rendered = items.map((child, idx) => {
+    if (!React.isValidElement(child)) {
+      return <React.Fragment key={`plain-${idx}`}>{child}</React.Fragment>;
+    }
+    const isSection = (child.props as { className?: unknown }).className === sectionClass;
+    if (!isSection || !matched) {
+      return <React.Fragment key={`plain-${idx}`}>{child}</React.Fragment>;
+    }
+    const key = SECTION_ORDER[orderIdx++];
+    if (!key) return <React.Fragment key={`plain-${idx}`}>{child}</React.Fragment>;
+    const title = t(SECTION_TITLE_KEYS[key]);
+    if (key in layout.floating) {
+      floating.push({ key, node: child });
+      return (
+        <button
+          key={`dock-${key}`}
+          type="button"
+          onClick={() => editorLayoutStore.setDocked(key)}
+          className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl glass-sub border-cyan-400/25 text-[11px] text-cyan-200 hover:bg-white/10 transition cursor-pointer"
+          title={t('editor.dockModule')}
+        >
+          <span className="truncate">{t('editor.floatingModule')} · {title}</span>
+          <PanelLeftClose size={12} />
+        </button>
+      );
+    }
+    return (
+      <div
+        key={`docked-${key}`}
+        className="relative [&>div>button:first-child]:cursor-grab"
+        style={{ touchAction: 'pan-y' }}
+        onPointerDown={(ev) => {
+          if (shouldIgnoreSectionDrag(ev.target, sectionClass)) return;
+          beginSectionDrag(ev, key, true);
+        }}
+      >
+        {child}
+      </div>
+    );
+  });
+
+  return (
+    <>
+      {rendered}
+      {floating.map(({ key, node }) => (
+        <FloatingSection key={`float-${key}`} sectionKey={key} sectionClass={sectionClass}>
+          {node}
+        </FloatingSection>
+      ))}
+      {layout.dockHint && createPortal(
+        <div className="fixed left-0 top-0 bottom-0 w-6 z-[55] pointer-events-none bg-cyan-400/25 border-r-2 border-cyan-300 flex items-center justify-center">
+          <span className="text-[10px] font-bold text-cyan-100 whitespace-nowrap rotate-[-90deg]">
+            {t('editor.dockHint')}
+          </span>
+        </div>,
+        document.body,
+      )}
+    </>
+  );
+}
+
+/** 历史面板：只有它订阅 chartHistoryStore，提交不会重渲染编辑器主体。 */
+function HistoryPanel({ chart }: { chart: ChartData }) {
+  const { t } = useI18n();
+  const hist = useChartHistory();
+  const canUndo = hist.cursor > 0;
+  const canRedo = hist.cursor < hist.steps.length - 1;
+  return (
+    <div className="space-y-2">
+      <div className="flex gap-1.5">
+        <button
+          type="button"
+          disabled={!canUndo}
+          onClick={() => chartHistoryStore.undo()}
+          className="glass-btn flex-1 py-1.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+          title="Ctrl/Cmd + Z"
+        >
+          <Undo2 size={12} /> {t('editor.undo')}
+        </button>
+        <button
+          type="button"
+          disabled={!canRedo}
+          onClick={() => chartHistoryStore.redo()}
+          className="glass-btn flex-1 py-1.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+          title="Ctrl/Cmd + Shift + Z"
+        >
+          <Redo2 size={12} /> {t('editor.redo')}
+        </button>
+        <button
+          type="button"
+          onClick={() => chartHistoryStore.clear(chart)}
+          className="glass-btn px-2 py-1.5 rounded-lg text-[11px] text-white/60 hover:text-white transition cursor-pointer"
+          title={t('editor.historyClearBtn')}
+        >
+          <Trash2 size={12} />
+        </button>
+      </div>
+      <div className="text-[10px] text-white/40 flex justify-between">
+        <span>{hist.cursor + 1} / {hist.steps.length}</span>
+        <span>{t('editor.historyJump')}</span>
+      </div>
+      {hist.trimmed > 0 && (
+        <div className="text-[10px] text-amber-200/70">{t('editor.historyTrimmed', { n: hist.trimmed })}</div>
+      )}
+      {hist.steps.length === 0 ? (
+        <div className="text-[11px] text-white/40 py-2">{t('editor.historyEmpty')}</div>
+      ) : (
+        <div className="max-h-56 overflow-y-auto space-y-1 pr-0.5">
+          {hist.steps.map((step, idx) => {
+            const current = idx === hist.cursor;
+            const future = idx > hist.cursor;
+            return (
+              <button
+                key={step.id}
+                type="button"
+                onClick={() => chartHistoryStore.jumpTo(idx)}
+                className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left text-[11px] transition cursor-pointer border ${
+                  current
+                    ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-100 font-bold'
+                    : future
+                      ? 'bg-white/[0.02] border-white/5 text-white/35'
+                      : 'bg-white/5 border-white/10 text-white/70 hover:bg-white/10'
+                }`}
+                title={t('editor.historyJump')}
+              >
+                <span className="font-mono text-[9px] opacity-60 w-5 shrink-0">{idx}</span>
+                <span className="flex-1 truncate">{t(step.labelKey)}</span>
+                {step.detail && <span className="font-mono text-[9px] text-amber-200/80">{step.detail}</span>}
+                <span className="font-mono text-[9px] opacity-45 shrink-0">
+                  {new Date(step.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** 侧栏勾选框：常驻显示按吸附档位排列的节拍平面线框（与时间平面模式无关）。 */
 function BeatGuideToggle() {
   const { t } = useI18n();
   const bg = useBeatGuide();
   return (
     <div>
-      <label className="flex items-center gap-1.5 text-[11px] text-white/70 cursor-pointer pt-1">
+      <label
+        className="flex items-center gap-1.5 text-[11px] text-white/70 cursor-pointer pt-1"
+        title={t('editor.beatGuideHint')}
+      >
         <input
           type="checkbox"
           checked={bg.enabled}
@@ -335,18 +727,20 @@ function BeatGuideToggle() {
         />
         {t('editor.beatGuide')}
       </label>
-      <p className="text-[10px] text-white/40 pl-5 mt-0.5">{t('editor.beatGuideHint')}</p>
     </div>
   );
 }
 
-/** 侧栏勾选框：启用后，放置工具需先在 3D 视口里选一个未来时间平面。 */
+/** 侧栏勾选框：启用后，可先在透视视口里选一个未来时间平面再放置。 */
 function TimePlaneToggle() {
   const { t } = useI18n();
   const tp = useTimePlane();
   return (
     <div>
-      <label className="flex items-center gap-1.5 text-[11px] text-white/70 cursor-pointer pt-1">
+      <label
+        className="flex items-center gap-1.5 text-[11px] text-white/70 cursor-pointer pt-1"
+        title={t('editor.timePlaneHint')}
+      >
         <input
           type="checkbox"
           checked={tp.enabled}
@@ -355,7 +749,6 @@ function TimePlaneToggle() {
         />
         {t('editor.timePlaneMode')}
       </label>
-      <p className="text-[10px] text-white/40 pl-5 mt-0.5">{t('editor.timePlaneHint')}</p>
     </div>
   );
 }
@@ -685,6 +1078,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
   editorLayerId,
   onEditorLayerChange,
   onSeekBeat,
+  onStepBeat,
   onTogglePlay,
   onSetActiveTool,
   onSelectNote,
@@ -699,6 +1093,8 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
   onSetVlineCount,
   pxPerBeat,
   onSetPxPerBeat,
+  noteSpeed,
+  onSetNoteSpeed,
   onUploadAudioFile,
   onExitEditor,
   onSaveToLocal,
@@ -756,6 +1152,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     batch: false,
     importExport: false,
     extraContent: false,
+    history: false,
   });
 
   // ----- 音符触发器（§3.4）编辑：MVP 每条一个内联动作 -----
@@ -806,17 +1203,17 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     const t = beatToSecondsMultiBpm(beat, chart.metadata.bpm, chart.metadata.offset, chart.metadata.bpmlist);
     return layerOffsetAt(layerTreeNow, noteLayerIdx(layerTreeNow, { layerId }), t);
   };
-  const round10 = (v: number) => Math.round(v * 10) / 10;
+
   /** base → 面板显示值（屏幕参考系下加该单位自己时刻的合成偏移）。 */
   const toFrameX = (b: number, layerId: string | undefined, beat: number) =>
     coordFrame === 'base' ? b : b + chainOffsetAt(layerId, beat).x;
   const toFrameY = (b: number, layerId: string | undefined, beat: number) =>
     coordFrame === 'base' ? b : b + chainOffsetAt(layerId, beat).y;
-  /** 面板输入 → base（屏幕参考系下减去偏移；按 0.1 取整与放置一致）。 */
+  /** 面板输入 → base（屏幕参考系下减去偏移；与放置同口径：全精度，仅抹浮点噪声）。 */
   const toBaseX = (v: number, layerId: string | undefined, beat: number) =>
-    round10(v - (coordFrame === 'screen' ? chainOffsetAt(layerId, beat).x : 0));
+    roundCoord(v - (coordFrame === 'screen' ? chainOffsetAt(layerId, beat).x : 0));
   const toBaseY = (v: number, layerId: string | undefined, beat: number) =>
-    round10(v - (coordFrame === 'screen' ? chainOffsetAt(layerId, beat).y : 0));
+    roundCoord(v - (coordFrame === 'screen' ? chainOffsetAt(layerId, beat).y : 0));
   // 最新谱面引用：偏移复检在防抖回调里执行，不能闭包捕获旧的 chart。
   const chartRef = useRef(chart);
   chartRef.current = chart;
@@ -1028,15 +1425,22 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
       const cx = clamp01(landing.x, X_MIN, X_MAX);
       const cy = clamp01(landing.y, Y_MIN, Y_MAX);
       if (cx === landing.x && cy === landing.y) return;
+      const prev = snap[key];
+      /* ⚠️ 只列「本轮偏移变更造成」的越界：变更前落点必须存在、且本来在合法范围内。
+       * 否则（音符 base 自己就超界，跟这次偏移无关）「保持原位置」只是把旧落点写回
+       * base —— 位置分毫未动、问题也不消失，看起来就是「按钮多数不起作用」。
+       * 这类"本来就超界"属于谱面检查（coordRange）的范畴，不在这里重复列。 */
+      if (!prev) return;
+      if (prev.x < X_MIN - 1e-6 || prev.x > X_MAX + 1e-6 ||
+          prev.y < Y_MIN - 1e-6 || prev.y > Y_MAX + 1e-6) return;
       const t = beatToSecondsMultiBpm(beat, c.metadata.bpm, c.metadata.offset, c.metadata.bpmlist);
       const off = layerOffsetAt(tree, noteLayerIdx(tree, { layerId }), t);
-      const prev = snap[key];
       issues.push({
         noteId,
         nodeIdx,
         beat,
         landing,
-        keepBase: prev ? { x: prev.x - off.x, y: prev.y - off.y } : null,
+        keepBase: { x: prev.x - off.x, y: prev.y - off.y },
         clampBase: { x: baseX + (cx - landing.x), y: baseY + (cy - landing.y) },
       });
     };
@@ -1052,7 +1456,12 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
 
   /** 偏移事件变更后调用：先快照（变更前的落点），再防抖复检。 */
   const scheduleOffsetRecheck = () => {
-    snapshotLandings();
+    /* ⚠️ 一轮编辑只快照一次。连续拖动 / 反复输入 offset 时，第 2 次起 chartRef
+     * 已经是应用了新偏移的谱面，再快照会把「变更前落点」污染成**已越界的位置**，
+     * 于是 keepBase 退化成"写回当前 base"——点了等于没点，问题也留在列表里。
+     * 判定「一轮」：本轮待复检（有 timer）或已有未处理问题时，保留最初快照。 */
+    const pending = offsetRecheckTimerRef.current !== null || offsetIssues.length > 0;
+    if (!pending) snapshotLandings();
     if (offsetRecheckTimerRef.current !== null) window.clearTimeout(offsetRecheckTimerRef.current);
     offsetRecheckTimerRef.current = window.setTimeout(() => {
       offsetRecheckTimerRef.current = null;
@@ -2223,7 +2632,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
         const text = evt.target?.result as string;
         const res = parseAndValidateChart(text);
         if (res.valid && res.chart) {
-          onUpdateChart(res.chart);
+          onUpdateChart(res.chart, { reset: true, labelKey: 'editor.historyImport' });
           setFileError(null);
         } else {
           setFileError(res.error || t('editor.fileParseError'));
@@ -2396,8 +2805,29 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     }
   };
 
+  /* 图层隔离水印：只有「非总览」才显示当前图层名。
+   * editorLayerId：null = 总览；'' = 默认根图层；其它 = 显式图层 id。 */
+  const isolatedLayerName =
+    editorLayerId === null
+      ? null
+      : editorLayerId === ''
+        ? t('editor.layer.defaultRoot')
+        : layerList.find((l) => l.id === editorLayerId)?.name || editorLayerId;
+
   return (
     <div className="absolute inset-0 pointer-events-none z-20 font-rajdhani select-none">
+      {/* 当前隔离图层水印：右上角高透明大字，3D / 2D 视图共用（属于编辑器 UI 层，
+          与具体画布无关）。不拦截任何指针事件。 */}
+      {/* leading 必须 ≥ 1：本元素带 overflow-hidden（ellipsis 需要），行高小于字号
+          时中文字形上下会被裁掉——之前水印顶部缺一块就是这个原因。 */}
+      {isolatedLayerName && (
+        <div
+          className="absolute top-3 right-5 z-0 pointer-events-none select-none whitespace-nowrap overflow-hidden text-ellipsis max-w-[70vw] font-black leading-[1.25] tracking-tight text-white/[0.08]"
+          style={{ fontSize: 'clamp(2.2rem, 6vw, 4.5rem)' }}
+        >
+          {isolatedLayerName}
+        </div>
+      )}
       {/* 1. Collapsible Left Sidebar */}
       <div
         className={`absolute top-0 bottom-0 left-0 transition-all duration-300 pointer-events-auto flex flex-col bg-white/[0.05] editor-sidebar-glass border-r border-white/12 text-white shadow-2xl z-30 overflow-hidden ${
@@ -2439,8 +2869,10 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
           </div>
         )}
 
-        {isSidebarExpanded && (
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs w-80 shrink-0">
+        {/* 滚动区始终挂载、收起时只做 CSS 隐藏：EditorSectionHost 里的浮窗是
+            createPortal 到 body 的，若这里条件卸载会连浮窗一起消失。 */}
+        <div className={`flex-1 overflow-y-auto p-4 space-y-4 text-xs w-80 shrink-0 ${isSidebarExpanded ? '' : 'hidden'}`}>
+            <EditorSectionHost sectionClass={sectionClass}>
             {/* Beat HUD */}
             <div className="p-3 rounded-xl glass-sub border-white/12" style={{ boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.08)' }}>
               <div className="text-[10px] uppercase font-bold text-white/50">{t('editor.curBeat')}</div>
@@ -2476,9 +2908,38 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                     </button>
                   </div>
 
-                  {/* 这两个选项都只作用于 3D 视图，彼此独立。 */}
+                  {/* 这两个选项只作用于透视视口（3D 或 2D-lite），彼此独立。 */}
                   {viewMode === '3d' && (
                     <div className="pt-1 space-y-2 border-t border-white/10">
+                      {/* 音符速度：与设置里的同名项同义（0.5x~4x），但仅作用于编辑器视口，
+                          不写回设置；退出编辑器 / 进入试玩即按设置值渲染。 */}
+                      <div
+                        className="flex items-center justify-between gap-2"
+                        title={t('editor.noteSpeedHint')}
+                      >
+                        <span className="text-[11px] text-white/70">{t('editor.noteSpeed')}</span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            onClick={() => onSetNoteSpeed(Math.max(0.5, Math.round((noteSpeed - 0.1) * 10) / 10))}
+                            className="w-6 h-6 rounded glass-btn text-sm leading-none flex items-center justify-center cursor-pointer"
+                          >−</button>
+                          <NumField
+                            value={noteSpeed}
+                            min={0.5}
+                            max={4}
+                            step={0.1}
+                            className="w-14 glass-input border border-white/12 rounded px-1 py-0.5 text-center text-xs font-mono text-cyan-200"
+                            onCommit={(v) => {
+                              if (v == null) return;
+                              onSetNoteSpeed(Math.min(4, Math.max(0.5, Math.round(v * 10) / 10)));
+                            }}
+                          />
+                          <button
+                            onClick={() => onSetNoteSpeed(Math.min(4, Math.round((noteSpeed + 0.1) * 10) / 10))}
+                            className="w-6 h-6 rounded glass-btn text-sm leading-none flex items-center justify-center cursor-pointer"
+                          >+</button>
+                        </div>
+                      </div>
                       <BeatGuideToggle />
                       <TimePlaneToggle />
                     </div>
@@ -2493,7 +2954,18 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                             onClick={() => onSetVlineCount(Math.max(3, vlineCount - 2))}
                             className="w-6 h-6 rounded glass-btn text-sm leading-none flex items-center justify-center cursor-pointer"
                           >−</button>
-                          <span className="w-8 text-center text-xs font-mono">{vlineCount}</span>
+                          {/* 直接输入：范围与 ± 按钮一致（3~49），非法输入回落到当前值。 */}
+                          <NumField
+                            value={vlineCount}
+                            min={3}
+                            max={49}
+                            step={2}
+                            className="w-12 glass-input border border-white/12 rounded px-1 py-0.5 text-center text-xs font-mono text-cyan-200"
+                            onCommit={(v) => {
+                              if (v == null) return;
+                              onSetVlineCount(Math.min(49, Math.max(3, Math.round(v))));
+                            }}
+                          />
                           <button
                             onClick={() => onSetVlineCount(Math.min(49, vlineCount + 2))}
                             className="w-6 h-6 rounded glass-btn text-sm leading-none flex items-center justify-center cursor-pointer"
@@ -2507,9 +2979,19 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                             onClick={() => onSetPxPerBeat(Math.max(20, pxPerBeat - 8))}
                             className="w-6 h-6 rounded glass-btn text-sm leading-none flex items-center justify-center cursor-pointer"
                           >−</button>
-                          <span className="w-10 text-center text-xs font-mono">{pxPerBeat}</span>
+                          <NumField
+                            value={pxPerBeat}
+                            min={20}
+                            max={300}
+                            step={1}
+                            className="w-14 glass-input border border-white/12 rounded px-1 py-0.5 text-center text-xs font-mono text-cyan-200"
+                            onCommit={(v) => {
+                              if (v == null) return;
+                              onSetPxPerBeat(Math.min(300, Math.max(20, Math.round(v))));
+                            }}
+                          />
                           <button
-                            onClick={() => onSetPxPerBeat(Math.min(220, pxPerBeat + 8))}
+                            onClick={() => onSetPxPerBeat(Math.min(300, pxPerBeat + 8))}
                             className="w-6 h-6 rounded glass-btn text-sm leading-none flex items-center justify-center cursor-pointer"
                           >+</button>
                         </div>
@@ -2859,12 +3341,25 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
               {sectionOpen.batch && <div className="p-3 space-y-2.5 border-t border-white/10"><div className="flex justify-end">{validBatchRange && <span className="text-[10px] text-cyan-400 font-mono">{t('editor.batchNotes', { n: notesInBatch.length })}</span>}</div><div className="grid grid-cols-2 gap-2"><button onClick={handleSetBatchStart} className="py-1.5 px-2 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 transition cursor-pointer text-center">{t('editor.batchStart')}: {batchSelection.startBeat !== null ? `B${batchSelection.startBeat}` : t('editor.batchUnset')}</button><button onClick={handleSetBatchEnd} className="py-1.5 px-2 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 transition cursor-pointer text-center">{t('editor.batchEnd')}: {batchSelection.endBeat !== null ? `B${batchSelection.endBeat}` : t('editor.batchUnset')}</button></div>{validBatchRange && <div className="space-y-2 pt-1 border-t border-white/10"><div className="text-[10px] text-white/70 font-mono">{t('editor.batchRange')}: [{validBatchRange.start.toFixed(2)} ~ {validBatchRange.end.toFixed(2)}]</div><div className="grid grid-cols-2 gap-2"><button onClick={handleBatchClone} className="py-1.5 rounded glass-btn border-cyan-400/40 text-cyan-300 hover:text-emerald-200 flex items-center justify-center gap-1 font-bold transition cursor-pointer"><Copy size={12} /> {t('editor.clone')}</button>{!confirmBatchDelete ? <button onClick={() => setConfirmBatchDelete(true)} className="py-1.5 rounded glass-btn border-red-400/40 text-red-300 hover:text-red-200 flex items-center justify-center gap-1 font-bold transition cursor-pointer"><Trash2 size={12} /> {t('editor.delete')}</button> : <button onClick={handleBatchDelete} className="py-1.5 rounded bg-red-600 text-white font-bold animate-pulse text-center cursor-pointer">{t('editor.confirmQ')}</button>}</div><div className="grid grid-cols-2 gap-2 pt-1"><button onClick={handleBatchFlipX} className="py-1.5 rounded glass-btn border-fuchsia-400/40 text-fuchsia-300 hover:text-fuchsia-200 flex items-center justify-center gap-1 font-bold transition cursor-pointer"><FlipHorizontal size={12} /> {t('editor.flipX')}</button><button onClick={handleBatchFlipY} className="py-1.5 rounded glass-btn border-fuchsia-400/40 text-fuchsia-300 hover:text-fuchsia-200 flex items-center justify-center gap-1 font-bold transition cursor-pointer"><FlipVertical size={12} /> {t('editor.flipY')}</button></div><div className="grid grid-cols-2 gap-2 pt-1"><button onClick={() => onSelectNotes(notesInBatch.map((n) => n.id))} disabled={notesInBatch.length === 0} className={`py-1.5 rounded glass-btn border-emerald-400/40 text-emerald-300 hover:text-emerald-200 flex items-center justify-center gap-1 font-bold transition ${notesInBatch.length === 0 ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}><BoxSelect size={12} /> {t('editor.selectAll')}</button><button onClick={handleBatchApplyRule} disabled={notesInBatch.length === 0} className={`py-1.5 rounded glass-btn border-violet-400/40 text-violet-300 hover:text-violet-200 flex items-center justify-center gap-1 font-bold transition ${notesInBatch.length === 0 ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}><Wand2 size={12} /> {t('editor.applyRule')}</button></div></div>}</div>}
             </div>
 
+            {/* === History Section（撤销/重做 + 步骤列表），紧跟区间操作 === */}
+            <div className={sectionClass}>
+              <button onClick={() => toggleSection('history')} className={sectionHeaderClass}>
+                <span className="flex items-center gap-1.5"><History size={12} /> {t('editor.history')}</span>
+                <span className="text-cyan-300/80">{sectionOpen.history ? '−' : '+'}</span>
+              </button>
+              {sectionOpen.history && (
+                <div className="p-3 border-t border-white/10">
+                  <HistoryPanel chart={chart} />
+                </div>
+              )}
+            </div>
+
             <div className={sectionClass}>
               <button onClick={() => toggleSection('importExport')} className={sectionHeaderClass}>
                 <span className="flex items-center gap-1.5"><FileDown size={12} /> {t('editor.importExport')}</span>
                 <span className="text-cyan-300/80">{sectionOpen.importExport ? '−' : '+'}</span>
               </button>
-              {sectionOpen.importExport && <div className="p-3 space-y-1.5 border-t border-white/10">{fileError && <div className="text-red-400 text-[10px]">{fileError}</div>}<label className="block w-full text-center py-1.5 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 cursor-pointer font-bold"><Upload size={12} className="inline mr-1" /> {t('editor.importAudio')}<input type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac" onChange={handleAudioUpload} className="hidden" /></label><label className="block w-full text-center py-1.5 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 cursor-pointer font-bold"><Upload size={12} className="inline mr-1" /> {t('editor.importChartJson')}<input type="file" accept=".json,application/json" onChange={handleChartUpload} className="hidden" /></label><button onClick={handleDownloadJson} className="w-full py-1.5 rounded glass-btn-primary font-bold transition cursor-pointer"><Download size={12} className="inline mr-1" /> {t('editor.exportJson')}</button>{onExportZip && <><button onClick={handleExportZip} disabled={exportingZip} className="w-full py-1.5 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 transition cursor-pointer font-bold disabled:opacity-50 disabled:cursor-wait"><Download size={12} className="inline mr-1" /> {exportingZip ? t('songcard.loading') : t('editor.exportZip')}</button><p className="text-[10px] text-white/40 leading-snug">{t('editor.exportZipHint')}</p></>}</div>}
+              {sectionOpen.importExport && <div className="p-3 space-y-1.5 border-t border-white/10">{fileError && <div className="text-red-400 text-[10px]">{fileError}</div>}<label className="block w-full text-center py-1.5 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 cursor-pointer font-bold"><Upload size={12} className="inline mr-1" /> {t('editor.importAudio')}<input type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac" onChange={handleAudioUpload} className="hidden" /></label><label className="block w-full text-center py-1.5 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 cursor-pointer font-bold"><Upload size={12} className="inline mr-1" /> {t('editor.importChartJson')}<input type="file" accept=".json,application/json" onChange={handleChartUpload} className="hidden" /></label><button onClick={handleDownloadJson} className="w-full py-1.5 rounded glass-btn-primary glass-btn-primary-soft font-bold transition cursor-pointer"><Download size={12} className="inline mr-1" /> {t('editor.exportJson')}</button>{onExportZip && <><button onClick={handleExportZip} disabled={exportingZip} className="w-full py-1.5 rounded glass-btn-primary glass-btn-primary-soft font-bold transition cursor-pointer disabled:opacity-50 disabled:cursor-wait"><Download size={12} className="inline mr-1" /> {exportingZip ? t('songcard.loading') : t('editor.exportZip')}</button><p className="text-[10px] text-white/40 leading-snug">{t('editor.exportZipHint')}</p></>}</div>}
             </div>
 
             {/* === 附加内容（图片 / 视频 / 故事板挂载，原属「导入与导出」） === */}
@@ -3004,8 +3499,8 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
             <button onClick={onExitEditor} className="glass-btn w-full py-2.5 rounded-xl text-white/80 font-bold">
               {t('editor.exitEditor')}
             </button>
-          </div>
-        )}
+            </EditorSectionHost>
+        </div>
       </div>
 
       {/* 2. 单选：默认只在音符周围显示贴身 8 控件（不弹窗，尽量少占画布）。
@@ -3488,7 +3983,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
         <div className="text-[9px] text-white/40 font-mono leading-none mt-0.5">{t('editor.tune')}</div>
         <LiveBeatGate>{(beat) => (<>
         <button
-          onClick={() => onSeekBeat(Math.floor((beat - 1e-6) / snapSubdivision) * snapSubdivision)}
+          onClick={() => onStepBeat(-1)}
           className="w-10 h-10 rounded-xl glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 flex items-center justify-center font-bold text-sm transition cursor-pointer"
           title={t('editor.snapPrev')}
         >
@@ -3500,7 +3995,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
         </div>
 
         <button
-          onClick={() => onSeekBeat(Math.ceil((beat + 1e-6) / snapSubdivision) * snapSubdivision)}
+          onClick={() => onStepBeat(1)}
           className="w-10 h-10 rounded-xl glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 flex items-center justify-center font-bold text-sm transition cursor-pointer"
           title={t('editor.snapNext')}
         >

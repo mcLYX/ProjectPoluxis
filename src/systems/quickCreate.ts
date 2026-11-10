@@ -89,12 +89,12 @@ export function createQuickCreateController(
     return Math.round(beat / s) * s;
   };
 
-  /** 钳到判定面 X 半宽并按 0.1 取整。 */
+  /** 钳到判定面 X 半宽；精度保留全值（只抹浮点噪声，不再量化到 0.1）。 */
   const roundX = (v: number): number =>
-    Math.round(Math.max(-QC_CLAMP_X, Math.min(QC_CLAMP_X, v)) * 10) / 10;
-  /** 钳到判定面 Y 半宽并按 0.1 取整（注意：Y 半宽比 X 小，不可共用）。 */
+    Math.round(Math.max(-QC_CLAMP_X, Math.min(QC_CLAMP_X, v)) * 1e6) / 1e6;
+  /** 钳到判定面 Y 半宽（注意：Y 半宽比 X 小，不可共用）。 */
   const roundY = (v: number): number =>
-    Math.round(Math.max(-QC_CLAMP_Y, Math.min(QC_CLAMP_Y, v)) * 10) / 10;
+    Math.round(Math.max(-QC_CLAMP_Y, Math.min(QC_CLAMP_Y, v)) * 1e6) / 1e6;
 
   /** 在轨迹上按 beat 线性插值取位置，使音符真正跟随手指而不是堆在光标处。 */
   const sampleAtBeat = (traj: QCSample[], beat: number): { x: number; y: number } => {

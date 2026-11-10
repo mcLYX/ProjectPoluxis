@@ -155,12 +155,12 @@ export class AudioManager {
    *  避免上一首残留的缓冲被误认为已就绪。 */
   private activeUrl: string | null = null;
 
-  /** Hit sound buffers keyed by note type — tap/touch/slide.ogg are loaded
-   *  from /sounds/ (build-packaged) in loadBuiltinSounds() during init().
-   *  If a file fails to load, preRenderHitSounds() synthesises a reasonable
+  /** Hit sound buffers keyed by note type — packaged sounds are loaded from
+   *  /sounds/ (ogg → mp3 → m4a → wav) in loadBuiltinSounds() during init().
+   *  If no variant loads, preRenderHitSounds() synthesises a reasonable
    *  procedural equivalent so we never fall silent. */
   private hitSoundBuffers: Partial<Record<NoteType, AudioBuffer>> = {};
-  /** ui.ogg for DOM button/card clicks. Same load / fallback strategy. */
+  /** ui sound for DOM button/card clicks. Same load / fallback strategy. */
   private uiSoundBuffer: AudioBuffer | null = null;
 
   public init() {
@@ -200,7 +200,7 @@ export class AudioManager {
         this.analyser = null;
       }
 
-      // Try to load the packaged hit sounds (tap/touch/slide/ui.ogg). If
+      // Try to load the packaged hit sounds (tap/touch/slide/ui, 4 formats each). If
       // fetch/decode fails (file:// mode, old browser, CORS, etc.), fall back
       // to procedural pre-rendered equivalents so that gameplay never goes
       // silent. Fetch is async; in the rare race where a note lands before
@@ -283,8 +283,10 @@ export class AudioManager {
 
   /** Try to load the 4 packaged hit/ui sounds from /sounds/. Safari/WebKit
    *  cannot decode OGG Vorbis at all, so we try multiple extensions per sound
-   *  (ogg → mp3 → m4a) and use whichever the browser can actually decode.
-   *  Any sound that still fails to load falls back to preRenderHitSounds(). */
+   *  (ogg → mp3 → m4a → wav) and use whichever the browser can actually decode.
+   *  WAV is the last resort: universally decodable but much larger than the
+   *  compressed formats. Any sound that still fails falls back to
+   *  preRenderHitSounds(). */
   private async loadBuiltinSounds(): Promise<void> {
     if (!this.ctx) return;
     const base: Array<{ key: NoteType | 'ui'; name: string }> = [
@@ -293,7 +295,7 @@ export class AudioManager {
       { key: 'slide', name: 'slide' },
       { key: 'ui',    name: 'ui'    },
     ];
-    const extensions = ['ogg', 'mp3', 'm4a'];
+    const extensions = ['ogg', 'mp3', 'm4a', 'wav'];
     await Promise.all(
       base.map(async ({ key, name }) => {
         for (const ext of extensions) {
@@ -553,7 +555,7 @@ export class AudioManager {
       // actionable error instead of a cryptic decode failure.
       const isOgg = /\.ogg$/i.test(file.name);
       const hint = isOgg
-        ? ' (Safari 不支持 OGG 格式，请改用 MP3 / M4A)'
+        ? ' (Safari 不支持 OGG 格式，请改用 MP3 / M4A / WAV)'
         : ' (格式可能不被当前浏览器支持)';
       throw new Error('无法解码音频文件「' + file.name + '」' + hint);
     }
@@ -608,7 +610,7 @@ export class AudioManager {
     } catch {
       const isOgg = /\.ogg(\?|$)/i.test(url);
       const hint = isOgg
-        ? ' (Safari 不支持 OGG 格式，请改用 MP3 / M4A)'
+        ? ' (Safari 不支持 OGG 格式，请改用 MP3 / M4A / WAV)'
         : ' (格式可能不被当前浏览器支持)';
       throw new Error(`无法解码音频: ${url}${hint}`);
     }
@@ -941,8 +943,8 @@ export class AudioManager {
   }
 
   /** Play the note-type-specific hit sound.
-   *  type: NoteType ('tap' | 'touch' | 'slide') — maps to tap.ogg / touch.ogg
-   *  / slide.ogg respectively. Notes with a Miss judgement are simply NOT
+   *  type: NoteType ('tap' | 'touch' | 'slide') — maps to the packaged
+   *  tap / touch / slide sound. Notes with a Miss judgement are simply NOT
    *  played by the caller (GameCanvas), so this function does not need a
    *  "silent" branch. The sound is keyed by the MECHANICAL identity of the
    *  note, not by the judgement accuracy — this is the requested behaviour.
@@ -991,7 +993,7 @@ export class AudioManager {
     o.stop(now + 0.16);
   }
 
-  /** Play ui.ogg for DOM button/card interactions. */
+  /** Play the packaged ui sound for DOM button/card interactions. */
   public playUiSound() {
     // Init must run inside a user gesture in order for AudioContext.resume()
     // to succeed (Chrome/FF/Safari autoplay policy). Callers always invoke

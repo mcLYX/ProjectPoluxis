@@ -5,48 +5,70 @@
      *   -webkit-text-fill-color:transparent → solid color fallback (IE11 ignores this)
      *   flex column centering → explicit heights + box-sizing
      *   vh units are OK in IE11 */
-    * { box-sizing: border-box; }
+    /* 老 WebKit 只认带前缀的 box-sizing，否则容器会比视口宽出 padding（右边被裁） */
+    * { -webkit-box-sizing: border-box; -moz-box-sizing: border-box; box-sizing: border-box; }
+   /* 长按 / 拖选：整个 UI 都不允许被选中复制。
+    * 之前只在 html/body 上写了 user-select:none —— 那依赖"none 会向子元素传播"，
+    * 但部分浏览器（Firefox、某些安卓 WebView）对**绝对定位的 HUD 子元素**不认这个
+    * 传播，长按 HUD 文字（曲名 / 分数 / 暂停旁的文字）仍会弹出选择手柄。
+    * 改成逐元素命中，保证任何一块 UI 都是不可选的。
+    * `-webkit-touch-callout` 关掉 iOS 长按气泡，`-webkit-user-drag` 关掉拖拽。 */
+   /* 只用 `*` 通配：把不支持的 `::before / ::after` 写进同一条选择器列表，
+    * 旧 WebKit / IE 会判定整条规则非法而**全部丢弃**（包括 `*` 本身）。 */
+   * {
+     -webkit-user-select: none; -moz-user-select: none; -ms-user-select: none; user-select: none;
+     -webkit-touch-callout: none;
+     -webkit-user-drag: none;
+     -webkit-tap-highlight-color: transparent;
+   }
+   /* 输入控件例外：lite 编辑/导入面板里仍需要选中与输入。 */
+   input, textarea, select, [contenteditable="true"] {
+     -webkit-user-select: text; -moz-user-select: text; -ms-user-select: text; user-select: text;
+     -webkit-touch-callout: default;
+   }
     html, body {
       margin: 0; padding: 0; height: 100%; width: 100%;
       background: #05070d; color: #e2e8f0;
       font-family: 'Consolas', 'Courier New', monospace;
-      overflow: hidden; -ms-user-select: none; -moz-user-select: none; -webkit-user-select: none; user-select: none;
+      overflow: hidden;
       -ms-touch-action: none; touch-action: none;
-      /* 长按气泡 / 双击放大气泡（iOS）。`-webkit-touch-callout` 是可继承属性，
-         写在这里即覆盖全页（含 canvas 与按钮）；游戏内 canvas 上还有一条
-         非被动 touchstart + preventDefault 兜底（见 09-engine.js bindInput）——
-         只靠 CSS 在部分 iOS 版本上仍会弹出放大镜气泡。 */
-      -webkit-touch-callout: none;
+      /* user-select / touch-callout 已由上面的 `*` 规则逐元素覆盖，这里不再重复。
+       * iOS 放大镜气泡仍保留 09-engine.js 里那条非被动 touchstart 兜底。 */
     }
     #app { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; }
-    /* touch-action MUST be set on the canvas itself (the actual touch target
-     * during gameplay — HUD/overlay are pointer-events:none and click-through).
+    /* touch-action MUST be set on the element that is the **actual touch target**.
      * touch-action does NOT inherit from html/body. With the default `auto`,
-     * IE11 runs its touch-gesture pipeline on every pointermove: 1 finger =
+     * IE10/IE11 runs its touch-gesture pipeline on every pointermove: 1 finger =
      * pan detection (cheap), but 2+ fingers = full pinch-zoom gesture pipeline
      * (transform matrices + MSGesture state machine + hit-testing per event).
      * On the Atom Z3735G this drops multi-touch framerate to single digits,
      * independent of game logic (Autoplay is affected too). `none` disables all
-     * default touch gestures so IE11 just delivers raw pointer events. */
+     * default touch gestures so IE just delivers raw pointer events.
+     *
+     * ⚠️ IE10 忽略 HTML 元素上的 `pointer-events:none`，所以真正的触摸落点是
+     * `.overlay` / `#hud`（不是 canvas）。这两个层也必须写 `none`，否则第二根
+     * 手指落下时 IE10 会进入捏合手势判定并吞掉该触点的 MSPointerDown ——
+     * 表现为「只有第一指有判定」。 carousel 自己写了 pan-x，IE10 取命中元素的
+     * 值，不会被这里的 none 影响。 */
     #game-canvas {
       position: absolute; top: 0; right: 0; bottom: 0; left: 0;
       width: 100%; height: 100%; display: block;
       -ms-touch-action: none; touch-action: none;
-      /* 同上：canvas 才是触摸真正落点，单独再写一份（不依赖继承），
-         配合 09-engine.js 里非被动 touchstart 的 preventDefault 压掉 iOS 放大镜。 */
-      -webkit-touch-select: none; -webkit-touch-callout: none;
+      /* canvas 曾重复写过 -webkit-touch-callout / -webkit-touch-select：
+       * 前者可继承且 `*` 已逐元素覆盖，后者是非标准属性，都删掉。
+       * iOS 放大镜由 09-engine.js 的非被动 touchstart 兜底。 */
     }
     /* overlay is click-through by default; only visible .screen children capture
      * pointer events. This lets the HUD pause button (z-index 5, below the
      * overlay's z-index 10) receive clicks during gameplay when all screens
      * are hidden. */
-    .overlay { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; z-index: 10; pointer-events: none; }
-    .screen { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; display: -ms-flexbox; display: flex; -ms-flex-direction: column; flex-direction: column; pointer-events: auto; }
+    .overlay { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; z-index: 10; pointer-events: none; -ms-touch-action: none; touch-action: none; }
+    .screen { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex; -webkit-box-orient: vertical; -webkit-box-direction: normal; -webkit-flex-direction: column; -ms-flex-direction: column; flex-direction: column; pointer-events: auto; }
     .screen.hidden { display: none; }
 
     /* Menu — three bands: brand (top-left), card carousel (middle), toolbar (bottom). */
     #menu-screen {
-      -ms-flex-pack: justify; justify-content: space-between; padding: 24px;
+      -webkit-box-pack: justify; -webkit-justify-content: space-between; -ms-flex-pack: justify; justify-content: space-between; padding: 24px;
       background: rgba(5, 7, 13, 0.5);
     }
     /* Top-left cluster: brand + album nav on one row. `align-self` keeps the
@@ -54,10 +76,10 @@
      * anchor to the wordmark — not the viewport edge. */
     .menu-top {
       position: relative;
-      display: -ms-flexbox; display: flex;
-      -ms-flex-align: center; align-items: center;
-      -ms-flex-wrap: wrap; flex-wrap: wrap;
-      -ms-flex-item-align: start; -ms-align-self: flex-start; align-self: flex-start;
+      display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex;
+      -webkit-box-align: center; -webkit-align-items: center; -ms-flex-align: center; align-items: center;
+      -webkit-box-lines: multiple; -webkit-flex-wrap: wrap; -ms-flex-wrap: wrap; flex-wrap: wrap;
+      -webkit-align-self: flex-start; -ms-flex-item-align: start; -ms-align-self: flex-start; align-self: flex-start;
     }
     .menu-brand {
       display: inline-block; padding: 0 78px 8px 0;
@@ -69,7 +91,7 @@
      *   in album  : the wordmark fades out AND leaves the flow (absolute, so it
      *               leaves no gap behind) while the nav fades in at the left. */
     .menu-nav {
-      display: none; -ms-flex-align: center; align-items: center;
+      display: none; -webkit-box-align: center; -webkit-align-items: center; -ms-flex-align: center; align-items: center;
       margin: 0 0 8px 0;
     }
     .menu-top--album .menu-brand {
@@ -78,7 +100,7 @@
       transition: opacity 200ms ease, visibility 0s linear 200ms;
     }
     .menu-top--album .menu-nav {
-      display: -ms-flexbox; display: flex;
+      display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex;
       /* Toggling display:none → flex starts this animation fresh every time. */
       -webkit-animation: navIn 220ms ease backwards; animation: navIn 220ms ease backwards;
     }
@@ -96,6 +118,9 @@
     .menu-nav-title { color: #fff; font-size: 20px; font-weight: 800; letter-spacing: 1px; margin-left: 4px; }
     .menu-title {
       font-size: 36px; font-weight: 900; letter-spacing: 6px; margin: 0; line-height: 1;
+      /* 兜底色：引擎忽略 text-fill-color 时标题仍是实色而非隐形 */
+      color: #67e8f9;
+      background: -webkit-linear-gradient(left, #06b6d4, #2563eb);
       background: linear-gradient(90deg, #06b6d4, #2563eb);
       -webkit-background-clip: text; background-clip: text;
       -webkit-text-fill-color: transparent;
@@ -111,9 +136,9 @@
     /* Card carousel: portrait cards laid out horizontally and scrollable.
      * `margin-right` (not `gap`) because IE11's flexbox has no `gap` support. */
     .chart-carousel {
-      -ms-flex: 1 1 auto; flex: 1 1 auto; min-height: 0; width: 100%;
-      display: -ms-flexbox; display: flex;
-      -ms-flex-align: center; align-items: center;
+      -webkit-box-flex: 1; -webkit-flex: 1 1 auto; -ms-flex: 1 1 auto; flex: 1 1 auto; min-height: 0; width: 100%;
+      display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex;
+      -webkit-box-align: center; -webkit-align-items: center; -ms-flex-align: center; align-items: center;
       overflow-x: auto; overflow-y: hidden;
       /* Scrolling stays enabled, but the native scrollbar is hidden: a bright bar
        * under the dark cards is jarring, and its height/state changes the row
@@ -165,10 +190,11 @@
      * what gives the expand its "pop". */
     .chart-card {
       position: relative; overflow: hidden; cursor: pointer; box-sizing: border-box;
-      -ms-flex: 0 0 auto; flex: 0 0 auto;
+      -webkit-box-flex: 0; -webkit-flex: 0 0 auto; -ms-flex: 0 0 auto; flex: 0 0 auto;
       width: 120px; max-width: 36vw; height: 58vh; min-height: 160px; max-height: 360px;
       margin-right: 14px; border-radius: 18px;
-      background: linear-gradient(160deg, rgba(16, 24, 44, 0.94) 0%, rgba(6, 9, 18, 0.97) 100%);
+      background: -webkit-linear-gradient(top left, rgba(16, 24, 44, 0.94) 0%, rgba(6, 9, 18, 0.97) 100%);
+  background: linear-gradient(160deg, rgba(16, 24, 44, 0.94) 0%, rgba(6, 9, 18, 0.97) 100%);
       border: 1px solid rgba(6, 182, 212, 0.2);
       transition: border-color 180ms ease, box-shadow 220ms ease,
                   width 260ms cubic-bezier(0.34, 1.56, 0.64, 1);
@@ -188,7 +214,8 @@
     /* Bottom readability veil (same role as the full version's cover overlay). */
     .card-veil {
       position: absolute; top: 0; right: 0; bottom: 0; left: 0; pointer-events: none;
-      background: linear-gradient(to top, rgba(0,0,0,0.88) 0%, rgba(0,0,0,0.34) 46%, rgba(0,0,0,0.12) 100%);
+      background: -webkit-linear-gradient(bottom, rgba(0,0,0,0.88) 0%, rgba(0,0,0,0.34) 46%, rgba(0,0,0,0.12) 100%);
+  background: linear-gradient(to top, rgba(0,0,0,0.88) 0%, rgba(0,0,0,0.34) 46%, rgba(0,0,0,0.12) 100%);
     }
     /* Collapsed-state title: the card's own spine label (see .chart-card above).
      * `left/right` give the box a definite block size, the height stays auto so
@@ -259,7 +286,7 @@
      * so re-anchor the body to `54vw - 28px` (== selected inner width) — still
      * viewport-based, so still no per-frame reflow. 675px ≈ 54vw crossing 365px. */
     @media (max-width: 675px) {
-      .card-body { width: calc(54vw - 28px); }
+      .card-body { width: -webkit-calc(54vw - 28px); width: calc(54vw - 28px); }
     }
     .card-kind {
       font-size: 9px; font-weight: 700; letter-spacing: 3px; text-transform: uppercase;
@@ -269,7 +296,7 @@
     .chart-title { font-size: 15px; font-weight: 800; color: #fff; margin: 0 0 4px 0; line-height: 1.25; word-break: break-word; }
     .chart-meta { font-size: 11px; color: #94a3b8; line-height: 1.35; }
     .chart-bpm { display: inline-block; margin-top: 8px; padding: 2px 7px; border-radius: 6px; border: 1px solid rgba(6,182,212,0.3); color: #67e8f9; font-size: 10px; }
-    .card-diffs { display: -ms-flexbox; display: flex; -ms-flex-wrap: wrap; flex-wrap: wrap; margin-top: 8px; }
+    .card-diffs { display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex; -webkit-box-lines: multiple; -webkit-flex-wrap: wrap; -ms-flex-wrap: wrap; flex-wrap: wrap; margin-top: 8px; }
     .diff-btn {
       margin: 0 4px 4px 0; padding: 3px 8px; border-radius: 7px;
       background: rgba(6, 182, 212, 0.08); border: 1px solid rgba(6, 182, 212, 0.35);
@@ -317,15 +344,15 @@
       -ms-transform: scale(1.04); -webkit-transform: translateY(0) scale(1.04); transform: translateY(0) scale(1.04);
     }
     .menu-footer {
-      display: -ms-flexbox; display: flex; -ms-flex-wrap: wrap; flex-wrap: wrap;
-      -ms-flex-align: center; align-items: center;
+      display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex; -webkit-box-lines: multiple; -webkit-flex-wrap: wrap; -ms-flex-wrap: wrap; flex-wrap: wrap;
+      -webkit-box-align: center; -webkit-align-items: center; -ms-flex-align: center; align-items: center;
       border-top: 1px solid rgba(6, 182, 212, 0.2); padding-top: 12px;
     }
     /* Non-blocking status line under the carousel (download errors / timeouts).
      * Empty → not rendered as a flex item, so the layout is untouched. */
     .menu-status { display: none; font-size: 12px; color: #fca5a5; line-height: 1.5; margin: 0 0 10px 0; }
     .menu-status--on { display: block; }
-    .toolbar { display: -ms-flexbox; display: flex; -ms-flex-align: center; align-items: center; font-size: 12px; color: #cbd5e1; }
+    .toolbar { display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex; -webkit-box-align: center; -webkit-align-items: center; -ms-flex-align: center; align-items: center; font-size: 12px; color: #cbd5e1; }
     .toolbar > * { margin-right: 16px; }
     .toolbar > *:last-child { margin-right: 0; }
     /* Buttons — frosted glass: translucent accent fill + accent hairline
@@ -369,7 +396,7 @@
      *   bottom-left: Pause button
      *   bottom: progress bar
      * Combo is drawn on canvas (transparent, center, behind notes) — not in HUD. */
-    #hud { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; display: none; }
+    #hud { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; display: none; -ms-touch-action: none; touch-action: none; }
     #hud.active { display: block; }
     .hud-score { position: absolute; top: 16px; right: 20px; font-size: 28px; font-weight: 900; color: #fff; text-shadow: 0 0 12px rgba(6,182,212,0.6); text-align: right; }
     .hud-acc { position: absolute; top: 50px; right: 20px; font-size: 14px; color: #38bdf8; font-weight: 700; text-align: right; }
@@ -382,34 +409,106 @@
     .hud-progress { position: absolute; bottom: 0; left: 0; right: 0; height: 4px; background: rgba(15, 23, 42, 0.6); }
     .hud-progress-fill { height: 100%; background: #06b6d4; width: 0%; }
 
-    /* Result */
-    #result-screen { -ms-flex-pack: center; justify-content: center; -ms-flex-align: center; align-items: center; background: rgba(5, 7, 13, 0.85); }
-    /* margin 同理：先回退到固定 16px auto，再覆盖为 safe-area 版本（老内核丢弃后者）。 */
-    .result-card { max-width: 420px; width: 90%; margin: 16px auto; margin: max(16px, env(safe-area-inset-top, 0px)) auto max(16px, env(safe-area-inset-bottom, 0px)); background: rgba(14, 27, 56, 0.95); border: 1px solid rgba(6,182,212,0.3); border-radius: 18px; padding: 28px; text-align: center; }
-    .result-title { font-size: 18px; font-weight: 800; color: #fff; margin: 0 0 4px 0; letter-spacing: 1px; word-break: break-word; }
-    .result-meta { font-size: 11px; color: #94a3b8; margin: 0 0 14px 0; }
+    /* Result — 版式对齐完整版。全部用 inline-block / float，不依赖 flexbox
+     * （Android 2.3 只有 2009 版 box 模型）；整层可纵向滚动。 */
+    #result-screen {
+      -webkit-box-pack: start; -webkit-justify-content: flex-start; -ms-flex-pack: start; justify-content: flex-start;
+      -webkit-box-align: start; -webkit-align-items: flex-start; -ms-flex-align: start; align-items: flex-start;
+      background: rgba(5, 7, 13, 0.85);
+      overflow-y: auto; padding: 16px; box-sizing: border-box;
+    }
+    .result-card {
+      max-width: 520px; width: 100%; margin: 0 auto;
+      background: rgba(14, 27, 56, 0.95); border: 1px solid rgba(6,182,212,0.3);
+      border-radius: 16px; padding: 16px 18px 14px; box-sizing: border-box; text-align: left;
+    }
+    .result-title { font-size: 21px; font-weight: 900; color: #fff; margin: 0; letter-spacing: 1px; word-break: break-word; line-height: 1.15; }
+    .result-meta { font-size: 11px; color: #94a3b8; margin: 3px 0 0 0; letter-spacing: 1px; }
+    /* 「关卡完成」前面那根竖线由 span 画（老内核不支持 ::before 的定位细节） */
+    .result-clear { margin: 14px 0 6px 0; font-size: 12px; font-weight: 700; color: #67e8f9; letter-spacing: 3px; text-transform: uppercase; }
+    .result-clear-bar { display: inline-block; width: 3px; height: 12px; margin-right: 8px; background: #22d3ee; border-radius: 2px; vertical-align: -1px; }
+    .result-line { overflow: hidden; } /* 清浮动：等级靠左、分数靠右 */
     .result-rank {
-      font-size: 56px; font-weight: 900; margin: 0 0 8px 0;
+      float: left; font-size: 44px; font-weight: 900; line-height: 1; letter-spacing: 2px;
+      background: -webkit-linear-gradient(left, #fbbf24, #f97316);
       background: linear-gradient(90deg, #fbbf24, #f97316);
       -webkit-background-clip: text; background-clip: text;
       -webkit-text-fill-color: transparent;
     }
-    /* Score 用 36px/800：刻意小于 56px 的 rank，让 rank 保持视觉锚点。 */
-    .result-score { font-size: 36px; font-weight: 800; color: #fff; margin: 0 0 16px 0; letter-spacing: 1px; }
-    .result-row { display: -ms-flexbox; display: flex; -ms-flex-pack: justify; justify-content: space-between; font-size: 13px; color: #cbd5e1; margin: 4px 0; }
-    .result-row .p { color: #ffd700; }
-    .result-row .g { color: #38bdf8; } .result-row .m { color: #ef4444; }
+    .result-score-wrap { float: right; text-align: right; }
+    .result-score-k { font-size: 10px; color: #94a3b8; letter-spacing: 4px; }
+    .result-score { font-size: 25px; font-weight: 800; color: #fff; letter-spacing: 1px; line-height: 1.1; }
+    .result-stats { margin-top: 12px; }
+    /* 32% × 3 + 2% × 2 = 100%：不靠 flex 也能三等分 */
+    .result-stat {
+      display: inline-block; width: 32%; box-sizing: border-box; vertical-align: top;
+      padding: 6px 9px; border-radius: 9px;
+      background: rgba(2, 8, 20, 0.55); border: 1px solid rgba(148, 163, 184, 0.18);
+    }
+    .result-stat + .result-stat { margin-left: 2%; }
+    .result-stat-k { font-size: 10px; font-weight: 700; letter-spacing: 2px; color: #94a3b8; }
+    .result-stat-v { font-size: 18px; font-weight: 800; color: #fff; margin-top: 2px; }
+    .result-stat--p { border-color: rgba(255, 215, 0, 0.28); }
+    .result-stat--p .result-stat-k, .result-stat--p .result-stat-v { color: #ffd700; }
+    .result-stat--g { border-color: rgba(56, 189, 248, 0.28); }
+    .result-stat--g .result-stat-k, .result-stat--g .result-stat-v { color: #38bdf8; }
+    .result-stat--m { border-color: rgba(239, 68, 68, 0.28); }
+    .result-stat--m .result-stat-k, .result-stat--m .result-stat-v { color: #ef4444; }
     /* Orange (+N) suffix beside the merged Perfect count — shows how many of
-     * the Perfects were S-Perfect. Color matches the old .sp row (#ff8c00). */
-    .result-row .s-perfect-indicator { color: #ff8c00; font-weight: 700; margin-left: 2px; }
-    .result-actions { display: -ms-flexbox; display: flex; -ms-flex-pack: center; justify-content: center; margin-top: 20px; }
-    .result-actions .btn-tool { margin: 0 5px; }
+     * the Perfects were S-Perfect. */
+    .result-stat .s-perfect-indicator { color: #ff8c00; font-size: 12px; font-weight: 700; margin-left: 3px; }
+    .result-foot { margin-top: 12px; overflow: hidden; }
+    .result-diff {
+      float: left; font-size: 11px; color: #cbd5e1; padding: 5px 12px; border-radius: 999px;
+      background: rgba(6, 182, 212, 0.08); border: 1px solid rgba(6, 182, 212, 0.28);
+    }
+    .result-nums { float: right; text-align: right; font-size: 12px; color: #fff; font-weight: 700; letter-spacing: 1px; }
+    .result-nums-k { color: #94a3b8; font-weight: 400; letter-spacing: 2px; }
+    .result-nums-sep { color: #475569; margin: 0 8px; }
+    .result-actions { margin-top: 14px; text-align: right; }
+    .result-actions .btn-tool { margin-left: 8px; }
+
+    /* 现代浏览器：卡片居中 + 高度自适应。老内核不认 @supports，整块忽略，
+     * 继续走上面那套顶部对齐 + 整层滚动。 */
+    @supports (display: flex) {
+      #result-screen {
+        -webkit-box-align: center; -webkit-align-items: center; -ms-flex-align: center; align-items: center;
+      }
+      /* margin:auto 而非 justify-content:center —— 内容超高时 auto 归零、卡片贴顶可滚，
+       * 不会被居中裁掉上下两端。 */
+      .result-card {
+        margin: auto;
+        display: -webkit-flex; display: flex;
+        -webkit-flex-direction: column; flex-direction: column;
+        max-width: 560px;
+        min-height: 62vh;
+        min-height: min(62vh, 520px);
+      }
+      /* 富余高度全落到「关卡完成」上方，头部贴顶、其余沉底 */
+      .result-clear { margin-top: auto; }
+    }
+
+    /* 矮屏（横屏手机 / 小屏机）：再压一档，保证整张卡一屏放得下 */
+    @media (max-height: 560px) {
+      .result-card { padding: 12px 14px 10px; min-height: 0; }
+      .result-title { font-size: 18px; }
+      .result-meta { margin-top: 2px; }
+      .result-clear { margin: 10px 0 4px 0; }
+      .result-rank { font-size: 38px; }
+      .result-score-k { letter-spacing: 3px; }
+      .result-score { font-size: 22px; }
+      .result-stats { margin-top: 10px; }
+      .result-stat { padding: 5px 8px; }
+      .result-stat-v { font-size: 16px; }
+      .result-foot { margin-top: 10px; }
+      .result-actions { margin-top: 10px; }
+    }
 
     /* Pause */
-    #pause-screen { -ms-flex-pack: center; justify-content: center; -ms-flex-align: center; align-items: center; background: rgba(5, 7, 13, 0.8); }
+    #pause-screen { -webkit-box-pack: center; -webkit-justify-content: center; -ms-flex-pack: center; justify-content: center; -webkit-box-align: center; -webkit-align-items: center; -ms-flex-align: center; align-items: center; background: rgba(5, 7, 13, 0.8); }
     .pause-card { text-align: center; }
     .pause-title { font-size: 32px; font-weight: 900; letter-spacing: 4px; color: #67e8f9; margin: 0 0 24px 0; }
-    .pause-actions { display: -ms-flexbox; display: flex; -ms-flex-direction: column; flex-direction: column; min-width: 200px; }
+    .pause-actions { display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex; -webkit-box-orient: vertical; -webkit-box-direction: normal; -webkit-flex-direction: column; -ms-flex-direction: column; flex-direction: column; min-width: 200px; }
     .pause-actions .btn-start { margin-top: 0; }
     .pause-actions .btn-tool { margin-top: 10px; }
     .pause-actions .btn-tool:first-child { margin-top: 0; }
@@ -456,8 +555,8 @@
     #settings-modal .modal-card { padding: 0; }
     #settings-modal .modal-head {
       position: -webkit-sticky; position: sticky; top: 0; z-index: 2;
-      display: -ms-flexbox; display: flex; -ms-flex-align: center; align-items: center;
-      -ms-flex-pack: justify; justify-content: space-between;
+      display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex; -webkit-box-align: center; -webkit-align-items: center; -ms-flex-align: center; align-items: center;
+      -webkit-box-pack: justify; -webkit-justify-content: space-between; -ms-flex-pack: justify; justify-content: space-between;
       padding: 18px 22px 12px;
       /* 必须不透明：滚过的设置行不能从顶栏后面透出来。 */
       background: #0e1b38;
@@ -472,12 +571,12 @@
     #settings-modal .modal-close { position: absolute; top: 11px; right: 22px; }
     /* Explanatory line under a settings row (e.g. the frame-rate cap tradeoff). */
     .modal-hint { font-size: 11px; color: #94a3b8; line-height: 1.5; margin: -2px 0 10px 0; }
-    .modal-row { display: -ms-flexbox; display: flex; -ms-flex-align: center; align-items: center; -ms-flex-pack: justify; justify-content: space-between; margin: 10px 0; font-size: 13px; color: #cbd5e1; }
-    .modal-row label { -ms-flex: 0 0 auto; flex: 0 0 auto; min-width: 120px; margin-right: 12px; }
-    .modal-row input[type="range"] { -ms-flex: 1 1 auto; flex: 1 1 auto; }
+    .modal-row { display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex; -webkit-box-align: center; -webkit-align-items: center; -ms-flex-align: center; align-items: center; -webkit-box-pack: justify; -webkit-justify-content: space-between; -ms-flex-pack: justify; justify-content: space-between; margin: 10px 0; font-size: 13px; color: #cbd5e1; }
+    .modal-row label { -webkit-box-flex: 0; -webkit-flex: 0 0 auto; -ms-flex: 0 0 auto; flex: 0 0 auto; min-width: 120px; margin-right: 12px; }
+    .modal-row input[type="range"] { -webkit-box-flex: 1; -webkit-flex: 1 1 auto; -ms-flex: 1 1 auto; flex: 1 1 auto; }
     .modal-row input[type="number"] { width: 70px; padding: 4px 6px; background: #05070d; border: 1px solid rgba(6,182,212,0.3); border-radius: 6px; color: #e2e8f0; font-family: inherit; font-size: 12px; margin-left: 12px; }
     .modal-row .val { color: #67e8f9; font-weight: 700; min-width: 48px; text-align: right; margin-left: 12px; }
-    .modal-actions { display: -ms-flexbox; display: flex; -ms-flex-pack: end; justify-content: flex-end; margin-top: 18px; }
+    .modal-actions { display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex; -webkit-box-pack: end; -webkit-justify-content: flex-end; -ms-flex-pack: end; justify-content: flex-end; margin-top: 18px; }
     .modal-actions .btn-tool { margin-left: 10px; }
     .editor-textarea {
       width: 100%; min-height: 280px; box-sizing: border-box;
@@ -572,7 +671,7 @@
      * is cut off by the screen's hidden overflow. */
     @media (max-width: 420px) {
       #menu-screen { padding-left: 10px; padding-right: 10px; }
-      .toolbar { -ms-flex-wrap: wrap; flex-wrap: wrap; }
+      .toolbar { -webkit-box-lines: multiple; -webkit-flex-wrap: wrap; -ms-flex-wrap: wrap; flex-wrap: wrap; }
       .toolbar > * { margin-right: 8px; }
       /* No card width override here: both card states are already viewport-
        * relative (`max-width: 36vw` collapsed / `54vw` selected). */
@@ -594,3 +693,16 @@
       background: transparent; background-image: none;
       color: #fbbf24; -webkit-text-fill-color: #fbbf24;
     }
+
+    /* 老 WebKit 画不出渐变文字（字被 text-fill-color 涂透明），回退实色 */
+    .no-gradtext .menu-title,
+    .no-gradtext .result-rank {
+      background: transparent; background-image: none;
+      -webkit-text-fill-color: currentColor;
+    }
+    .no-gradtext .menu-title { color: #06b6d4; }
+    .no-gradtext .result-rank { color: #fbbf24; }
+    /* 老 WebKit 没有 align-self，.menu-top 会被拉满整行，角标被推到最右 */
+    .no-gradtext .menu-brand { position: relative; }
+    /* 上面那条会覆盖专辑态的绝对定位（字标虽透明仍占宽，把导航挤到右边），压回去 */
+    .no-gradtext .menu-top--album .menu-brand { position: absolute; }

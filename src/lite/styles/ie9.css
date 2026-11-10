@@ -52,9 +52,10 @@
     /* IE9's collapsed card shows the title in the flow, so the badge would just
      * overlap it — the album pill is a narrow-spine-only nicety. */
     .ie9 .card-kind-v { display: none; }
-    /* "Select a card → the START button appears" DOES work in IE9: the classList
-     * polyfill (02-polyfills.js) makes toggling `.selected` possible, so the
-     * shared `.chart-card.selected .card-start` reveal applies as-is. Only the
+    /* "Select a card → the START button appears" DOES work in IE9: the `.selected`
+     * toggle goes through the className helpers (00-prelude.js), which have no
+     * classList dependency, so the shared `.chart-card.selected .card-start`
+     * reveal applies as-is. Only the
      * layout needs a fix — the button is absolutely positioned inside a card with
      * a fixed height, which IE9's auto-height block cards don't have — so pin it
      * back into the flow once revealed. */

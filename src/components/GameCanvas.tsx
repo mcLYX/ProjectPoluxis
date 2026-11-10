@@ -13,7 +13,7 @@ import { qualityStore } from '../qualityStore';
 import { EASING_FNS, easingXY } from '../utils/easing';
 import {
   clampPlaneX, clampPlaneY, beatPlaneColor, shiftMultiDragUnits, normalizePlaceBeat,
-  isFreeSnap, collectTimePlaneCandidates, pickTimePlaneTarget,
+  isFreeSnap, collectTimePlaneCandidates, pickTimePlaneTarget, roundCoord,
   type TimePlaneCandidate,
 } from '../utils/editorCoords';
 import { WORLD_UNITS_PER_SECOND } from '../systems/judge';
@@ -31,6 +31,7 @@ import { createSceneGroups, disposeSceneGroups, type SceneGroups } from '../scen
 import { usePropRefs } from '../hooks/usePropRefs';
 import { selectionStore } from '../selectionStore';
 import { noteAnchorStore } from '../noteAnchorStore';
+import { playheadStore } from '../playheadStore';
 import { timePlaneStore } from '../timePlaneStore';
 import { beatGuideStore } from '../beatGuideStore';
 import { beatToSecondsMultiBpm } from '../shared/beatTime';
@@ -3102,8 +3103,9 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
           // 音符跑到相机背后时重映射无解（NaN）：退回 z=0 交点，绝不把 NaN 写进谱面。
           const safeX = Number.isFinite(atNotePlane.x) ? atNotePlane.x : dragPointer.x;
           const safeY = Number.isFinite(atNotePlane.y) ? atNotePlane.y : dragPointer.y;
-          const clampedX = Math.round(clampPlaneX(safeX) * 10) / 10;
-          const clampedY = Math.round(clampPlaneY(safeY) * 10) / 10;
+          /* 夹取后只抹浮点噪声：不再量化到 0.1，否则按吸附列对齐的落点会被推离竖线。 */
+          const clampedX = roundCoord(clampPlaneX(safeX));
+          const clampedY = roundCoord(clampPlaneY(safeY));
           // 图层偏移：拖动写回的是**存储坐标 base**（编辑态所见 = 合成后落点，
           // 故 base = 显示位置 − 该音符图层在「被拖动单位自己的时间」的偏移；
           // slide 子节点各自有自己的 timeSec，不能沿用头节点的）。
@@ -3116,8 +3118,8 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
               dragOff = offOf(dragHead);
             }
           }
-          const dragStoredX = Math.round((clampedX - dragOff.x) * 10) / 10;
-          const dragStoredY = Math.round((clampedY - dragOff.y) * 10) / 10;
+          const dragStoredX = roundCoord(clampedX - dragOff.x);
+          const dragStoredY = roundCoord(clampedY - dragOff.y);
           // Live-follow: mutate the dragged note's resolved position directly so
           // the windowed render loop below places its mesh correctly THIS frame.
           // The authoritative React commit happens ONLY on pointer release (the
@@ -3209,15 +3211,21 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
           const gz = JUDGE_Z - (noteScrollDist - layerCurDist[n.layerIdx]) * unitPerSecond;
           /* 拍平面填充画在音符真正所在的深度平面（gz 已含图层流速），颜色按该单位的
            * 拍数。图层偏移影响 (x,y) 显示位置与 gz，拍数本身不受偏移影响。
-           * z ≠ JUDGE_Z 才显示；z=0 时判定面本身已有网格，无需额外提示。 */
-          /* 拍平面填充只在**单选**（集合恰好 1 个）时显示：多选时多个平面叠色
+           * 拍平面填充只在**单选**（集合恰好 1 个）时显示：多选时多个平面叠色
            * 反而看不清，多选本身已有逐个音符的黄色框做提示。 */
+          /* 是否「就在当前拍」按**拍数**判断，不用 z 深度判断：放置拍会规整到
+           * 0.001（normalizePlaceBeat），而渲染用的精确时间是连续值，直接比 z 会被
+           * 这点舍入误差放大成非零深度，导致刚在当前平面放下的音符也亮起平面。
+           * 当前拍取自 `playheadStore` —— 与放置时用的是同一个源、同一精度，
+           * 因此「刚放下的音符」判等恒成立。 */
           const beatPlaneFill = beatPlaneFillRef.current;
           if (beatPlaneFill) {
             beatPlaneFill.position.set(0, 0, gz);
             (beatPlaneFill.material as THREE.MeshBasicMaterial).color.set(beatPlaneColor(pb));
+            const playheadBeat = normalizePlaceBeat(playheadStore.getSnapshot().beat);
             beatPlaneFill.visible =
-              selectionStore.getSnapshot().ids.length === 1 && Math.abs(gz - JUDGE_Z) > 1e-3;
+              selectionStore.getSnapshot().ids.length === 1 &&
+              Math.abs(normalizePlaceBeat(pb) - playheadBeat) > 1e-3;
           }
           // gizmo 必须贴着「合成后」的音符位置（slide 子节点沿用头节点图层）。
           const off = offOf(n);
@@ -4225,6 +4233,12 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
           onSelectEditorNoteRef.current?.(null);
           return;
         }
+        /* 触摸显式阻止默认行为（与 Lite 的 handleTapInput 同口径）：iOS Safari 里
+         * pointerdown 的 preventDefault 能压掉「把后续手指识别成缩放手势」的分支，
+         * 否则第二指落下时浏览器可能给触点发 pointercancel —— 该触点会立刻从判定表
+         * 里消失，同样表现为双 slide 断一条。React 的 pointerdown 监听不是 passive，
+         * 这里的 preventDefault 有效（touchstart 上那层非被动监听只兜 loupe）。 */
+        if (e.pointerType !== 'mouse') e.preventDefault();
         updatePointer(e.pointerId, e.clientX, e.clientY, true, e.pointerType);
         const p = pointersRef.current.get(e.pointerId);
         if (!p) return;
@@ -4341,7 +4355,20 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
         if (host.hasPointerCapture?.(e.pointerId)) host.releasePointerCapture(e.pointerId);
       }}
       onPointerLeave={(e) => {
-        // 拖拽中的指针（slide/编辑器）不在此移除，否则指针离开元素即中断判定。
+        /* ⚠️ iOS Safari「多指断触」的根因就在这里。
+         *
+         * 触摸没有鼠标那样的「悬停离开」语义 —— 真正结束一定走 pointerup /
+         * pointercancel。而 WebKit 在多指触摸时会在触点之间派发 pointerout /
+         * pointerover，React 的 enter/leave 插件正是用 pointerout + relatedTarget
+         * 合成 onPointerLeave，于是**仍在按住的**触点被判成「离开元素」→
+         * removePointer → 它从判定表里消失：两条 slide 必断一条。
+         * tap 不受影响（它在 pointerdown 里已同步判定完），所以表现成
+         * 「两个 tap 正常、双 slide 必红一个」。
+         * Lite 画质用原生 addEventListener('pointerleave')，没有这层合成，故正常。
+         *
+         * 处理：触摸/笔一律不靠 leave 收尾；鼠标只在「未按下」时清理悬停残留。 */
+        if (e.pointerType !== 'mouse') return;
+        if (pointersRef.current.get(e.pointerId)?.down) return;
         if (dragPointerIdRef.current === e.pointerId) return;
         qcTracksRef.current.delete(e.pointerId);
         removePointer(e.pointerId);

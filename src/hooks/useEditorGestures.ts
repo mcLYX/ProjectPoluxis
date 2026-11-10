@@ -1,7 +1,7 @@
 import type { JudgementType } from '../types/game';
 import type { PreparedNote } from '../utils/chartRuntime';
 import {
-  clampPlaneX, clampPlaneY, normalizePlaceBeat,
+  clampPlaneX, clampPlaneY, normalizePlaceBeat, roundCoord,
   resolveMultiHit, collectMultiDragUnits,
 } from '../utils/editorCoords';
 import { globalAudio } from '../audio/AudioManager';
@@ -184,8 +184,9 @@ export const useEditorGestures = (ctx: JudgeSystemContext, commitJudgement: Comm
           const at = ctx.pointerAtDepth(px, py, tp.planeZ);
           if (Number.isFinite(at.x) && Number.isFinite(at.y)) { sx = at.x; sy = at.y; }
         }
-        const clampedX = Math.round(clampPlaneX(sx) * 10) / 10;
-        const clampedY = Math.round(clampPlaneY(sy) * 10) / 10;
+        /* 夹取后只抹浮点噪声（不再量化到 0.1），与 2D 的放置口径一致。 */
+        const clampedX = roundCoord(clampPlaneX(sx));
+        const clampedY = roundCoord(clampPlaneY(sy));
         ctx.onPlaceEditorNoteRef.current?.(clampedX, clampedY, inPlane ? targetBeat : undefined);
       } else {
         ctx.onSelectEditorNoteRef.current?.(null);

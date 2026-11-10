@@ -14,9 +14,23 @@
      * 使低帧率 / 音频卡顿时谱面仍平滑推进，不随音频定格。音频照常播放，但不再锁住谱面。 */
     this.compatMode = false; this.chartWallMs = 0;
     this.hasUploadedAudio = false; this.forceSynth = false; this.bgmBuffer = null;
-    this.hitSoundBuffers = {}; this.useOscFallback = false; this.disabled = false;
+    /* 只有"编辑器里手动导入"的音频才允许跨曲目复用（自定义谱面靠它出声）；
+     * 服务器音频用完即弃，否则换到无音频谱面会继续放上一首。 */
+    this.uploadedLocal = false;
+    this.hitSoundBuffers = {}; this.disabled = false;
     /* HTML5 fallback (IE11): when true, BGM plays via <audio> element. */
     this.useHtml5 = false; this.htmlAudioEl = null;
+  }
+  /* decodeAudioData 两代签名：老 WebKit 只走回调，现代引擎返回 Promise，且**两者都会触发**。
+   * 用 done 去重，否则 onLoad 会被调用两次。 */
+  function decodeOnce(ctx, data, onOk, onFail) {
+    var done = false;
+    var ok = function (buffer) { if (done) return; done = true; onOk(buffer); };
+    var bad = function (err) { if (done) return; done = true; onFail(err || new Error(L('errDecode'))); };
+    try {
+      var p = ctx.decodeAudioData(data, ok, bad);
+      if (p && typeof p.then === 'function') p.then(ok, bad);
+    } catch (e) { bad(e); }
   }
   LiteAudio.prototype.init = function () {
     if (this.useHtml5) return; /* already initialized as HTML5 fallback */
@@ -45,17 +59,20 @@
   LiteAudio.prototype.preRenderHitSounds = function () {
     var sr = this.ctx ? this.ctx.sampleRate : 44100;
     var OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-    if (!OAC) { this.useOscFallback = true; return; }
+    if (!OAC) return;
     var self = this;
     var render = function (key, durSec, build) {
       try {
         var off = new OAC(1, Math.ceil(sr * durSec), sr);
         var out = off.createGain(); out.connect(off.destination);
         build(off, out);
+        /* 现代实现返回 Promise；旧 WebKit 的 startRendering() 返回 void 且
+         * 走 oncomplete（这里没挂 oncomplete，所以旧浏览器直接用
+         * playHitSound 里的实时振荡器路径）。原先那条 `else if (result)`
+         * 永远不会拿到 AudioBuffer，删掉。 */
         var result = off.startRendering();
         var store = function (b) { if (b) self.hitSoundBuffers[key] = b; };
         if (result && typeof result.then === 'function') result.then(store, function () {});
-        else if (result) store(result);
       } catch (e) { /* fall back to oscillator path per-call */ }
     };
     /* tap: triangle 880→1760 + sine 1320→2640, 0.18s */
@@ -97,35 +114,39 @@
       o1.start(0); o2.start(0); o1.stop(0.06); o2.stop(0.06);
     });
   };
-  /* Load packaged OGG sounds (tap/touch/slide/ui) when available, upgrading the
-   * synthesized fallback. Any file that is missing (e.g. ui.ogg not shipped yet)
-   * simply keeps its synthesized version — a 404 never breaks the others.
-   * IE11 上跳过（无 fetch / decodeAudioData）：那里直接用合成音作为降级路径。 */
+  /* 打包音效：iOS / WebKit 完全无法解码 OGG Vorbis，所以每个音效按
+   * ogg → mp3 → m4a → wav 依次尝试，用第一个能成功解码的（与完整版
+   * AudioManager.loadBuiltinSounds 同口径）。wav 放最后：通用但体积大。
+   * 全部失败时保留 preRenderHitSounds / 实时振荡器的合成音。
+   * 无 Web Audio 的浏览器在 useHtml5 处已返回；有 Web Audio 但无 fetch 的
+   * 老 WebKit（Chrome 22 / Safari 6）跳过整个加载，直接用合成音。 */
+  var SOUND_EXTS = ['ogg', 'mp3', 'm4a', 'wav'];
   LiteAudio.prototype.loadBuiltinSounds = function () {
     if (this.useHtml5 || !this.ctx) return;
     this.preRenderHitSounds(); /* guarantee a fallback is ready immediately */
     if (!window.fetch || !this.ctx.decodeAudioData) return;
     var self = this;
-    var files = [
-      { type: 'tap', url: '../sounds/tap.ogg' },
-      { type: 'touch', url: '../sounds/touch.ogg' },
-      { type: 'slide', url: '../sounds/slide.ogg' },
-      { type: 'ui', url: '../sounds/ui.ogg' }
-    ];
-    files.forEach(function (item) {
+    var names = ['tap', 'touch', 'slide', 'ui'];
+    var tryExt = function (name, i) {
+      if (i >= SOUND_EXTS.length) return; /* 全格式失败 → 合成音 */
+      /* advanced 防止 404 / decode 失败 / 网络 reject 多条路径重复递归。 */
+      var advanced = false;
+      var next = function () { if (advanced) return; advanced = true; tryExt(name, i + 1); };
+      var url = '../sounds/' + name + '.' + SOUND_EXTS[i];
       try {
-        fetch(item.url).then(function (res) {
-          if (!res || !res.ok) return null;
+        fetch(url).then(function (res) {
+          if (!res || !res.ok) { next(); return null; }
           return res.arrayBuffer();
         }).then(function (ab) {
-          if (!ab) return;
-          var ok = function (buf) { if (buf) self.hitSoundBuffers[item.type] = buf; };
-          var fail = function () { /* keep synthesized fallback */ };
-          var p = self.ctx.decodeAudioData(ab, ok, fail);
-          if (p && typeof p.then === 'function') p.then(ok, fail);
-        }).catch(function () { /* keep synthesized fallback */ });
-      } catch (e) { /* keep synthesized fallback */ }
-    });
+          if (!ab) { next(); return; }
+          decodeOnce(self.ctx, ab, function (buf) {
+            if (buf) self.hitSoundBuffers[name] = buf;
+            else next();
+          }, next);
+        }).catch(next);
+      } catch (e) { next(); }
+    };
+    for (var i = 0; i < names.length; i++) tryExt(names[i], 0);
   };
   LiteAudio.prototype.playHitSound = function (type) {
     if (this.useHtml5) return; /* no hit sounds in HTML5 mode (no Web Audio API) */
@@ -135,7 +156,7 @@
     if (buf) {
       /* IMPORTANT: AudioBufferSourceNode is one-shot. Without an onended
        * disconnect the node stays referenced by sfxGain and is never GC'd on
-       * IE11/EdgeHTML → nodes accumulate with every hit (multi-touch makes it
+       * 旧 WebKit → nodes accumulate with every hit (multi-touch makes it
        * worse) and the tab eventually chokes. Release it once it finishes. */
       var src = this.ctx.createBufferSource(); src.buffer = buf;
       src.connect(this.sfxGain);
@@ -198,33 +219,29 @@
   };
   LiteAudio.prototype.setOffset = function (sec) { this.userOffset = sec; };
   LiteAudio.prototype.setCompatMode = function (enabled) { this.compatMode = !!enabled; };
-  /* Load an uploaded audio file (mp3/wav/ogg). Mirrors AudioManager.loadAudioFile.
-   * Three code paths for maximum browser compatibility:
-   *   1. HTML5 fallback (IE11, no Web Audio API): blob URL → <audio> element.
-   *      No decodeAudioData needed — the browser decodes on playback.
-   *   2. Modern browsers with FileReader.readAsArrayBuffer: File → ArrayBuffer
-   *      → decodeAudioData (Promise or callback style).
-   *   3. Old browsers with Web Audio but no readAsArrayBuffer (old Safari):
-   *      XHR + blob URL → ArrayBuffer → decodeAudioData. */
+  /* 导入本地音频：无 Web Audio（IE11 / Android 2.3）走 blob URL + <audio>，
+   * 有则 FileReader.readAsArrayBuffer → decodeAudioData。 */
   LiteAudio.prototype.loadAudioFile = function (file, onLoad, onError) {
     this.init();
     var self = this;
-    /* Path 1: HTML5 <audio> fallback (IE11) */
     if (this.useHtml5) {
       var createURL = (window.URL && window.URL.createObjectURL)
         || (window.webkitURL && window.webkitURL.createObjectURL);
       if (!createURL) { if (onError) onError(new Error(L('errImport'))); return; }
       var url = createURL(file);
       var audioEl = document.createElement('audio');
+      try { audioEl.preload = 'auto'; } catch (e0) {}
+      attachMediaEl(audioEl);
       audioEl.src = url;
       audioEl.volume = this.musicVolume;
+      try { audioEl.load(); } catch (e1) {}
       /* IE11 supports loadedmetadata; 'canplay' fires when enough data to
        * start. Use both for cross-browser reliability. */
       var done = false;
       var onReady = function () {
         if (done) return; done = true;
         self.htmlAudioEl = audioEl;
-        self.hasUploadedAudio = true; self.forceSynth = false;
+        self.hasUploadedAudio = true; self.uploadedLocal = true; self.forceSynth = false;
         if (onLoad) onLoad({ duration: audioEl.duration || 0 });
       };
       audioEl.addEventListener('loadedmetadata', onReady);
@@ -236,46 +253,41 @@
       return;
     }
     if (!this.ctx) { if (onError) onError(new Error('AudioContext unavailable')); return; }
-    /* Shared decode function — works for both FileReader and XHR paths. */
     var decodeBuffer = function (arrayBuffer) {
       if (!arrayBuffer) { if (onError) onError(new Error(L('errRead'))); return; }
       var success = function (buffer) {
-        self.bgmBuffer = buffer; self.hasUploadedAudio = true; self.forceSynth = false;
+        self.bgmBuffer = buffer; self.hasUploadedAudio = true; self.uploadedLocal = true; self.forceSynth = false;
         if (onLoad) onLoad(buffer);
       };
       var failure = function (err) { if (onError) onError(err || new Error(L('errDecode'))); };
-      try {
-        /* IE11-style callback signature: decodeAudioData(buf, successCb, failCb).
-         * Modern signature returns a Promise — handle both. */
-        var r = self.ctx.decodeAudioData(arrayBuffer, success, failure);
-        if (r && typeof r.then === 'function') r.then(success, failure);
-      } catch (e) { if (onError) onError(e); }
+      decodeOnce(self.ctx, arrayBuffer, success, failure);
     };
-    /* Path 2: FileReader.readAsArrayBuffer (modern browsers) */
+    if (!window.FileReader) { if (onError) onError(new Error(L('errImport'))); return; }
     var reader = new FileReader();
-    if (typeof reader.readAsArrayBuffer === 'function') {
-      reader.onload = function () { decodeBuffer(reader.result); };
-      reader.onerror = function () { if (onError) onError(new Error(L('errRead'))); };
-      reader.readAsArrayBuffer(file);
-    } else {
-      /* Path 3: XHR + blob URL fallback (old Safari without readAsArrayBuffer) */
-      var createURL2 = (window.URL && window.URL.createObjectURL)
-        || (window.webkitURL && window.webkitURL.createObjectURL);
-      if (!createURL2) { if (onError) onError(new Error(L('errImport'))); return; }
-      var url2 = createURL2(file);
-      var xhr = new XMLHttpRequest();
-      xhr.open('GET', url2, true);
-      xhr.responseType = 'arraybuffer';
-      xhr.onload = function () { decodeBuffer(xhr.response); };
-      xhr.onerror = function () { if (onError) onError(new Error(L('errRead'))); };
-      xhr.send();
-    }
+    reader.onload = function () { decodeBuffer(reader.result); };
+    reader.onerror = function () { if (onError) onError(new Error(L('errRead'))); };
+    reader.readAsArrayBuffer(file);
   };
 
   /* Abort a download after this long with NO bytes received. Reset on every
    * progress event, so a slow-but-moving download is never killed — only a
    * genuinely stalled one is. */
   var AUDIO_IDLE_MS = 25000;
+  /* Android 2.3 的媒体元素只有在文档里才会开始加载，否则一个事件都不来（只能等到超时）。
+   * 用 1px 隐藏容器而不是 display:none —— 后者同样可能不触发加载。 */
+  function attachMediaEl(el) {
+    if (!el || !document.body) return;
+    var host = document.getElementById('lite-media-host');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'lite-media-host';
+      host.style.cssText = 'position:absolute;left:-9999px;top:0;width:1px;height:1px;overflow:hidden;';
+      document.body.appendChild(host);
+    }
+    try { host.appendChild(el); } catch (e) {}
+  }
+  /* HTML5 路径空闲窗口更宽：老 Android 要攒够缓冲才报 canplay，比 XHR 全量下载还慢。 */
+  var HTML5_AUDIO_IDLE_MS = 45000;
 
   /* Fetch + decode an audio URL. The decoded AudioBuffer is handed to `onLoad`
    * WITHOUT touching this instance's state, so the menu can prefetch into its
@@ -323,6 +335,7 @@
     try {
       xhr.open('GET', url + (url.indexOf('?') < 0 ? '?' : '&') + 't=' + Date.now(), true);
     } catch (e) { finish(e); return; }
+    /* 这条路径只在有 Web Audio 时走到，那些浏览器都有 XHR2。 */
     xhr.responseType = 'arraybuffer';
     if (onProgress) {
       xhr.onprogress = function (e) {
@@ -338,51 +351,63 @@
       if (onDecode) onDecode();
       var success = function (buffer) { finish(null, buffer); };
       var failure = function (err) { finish(err || new Error(L('errDecode'))); };
-      try {
-        /* IE11-style callback signature; modern engines return a Promise. */
-        var r = self.ctx.decodeAudioData(xhr.response, success, failure);
-        if (r && typeof r.then === 'function') r.then(success, failure);
-      } catch (e) { finish(e); }
+      decodeOnce(self.ctx, xhr.response, success, failure);
     };
     xhr.onerror = function () { finish(new Error(L('errNet'))); };
     armTimer();
     xhr.send();
   };
 
-  /* Load audio from a URL and adopt it as this instance's BGM buffer.
-   * `onDecode` is ignored on the HTML5 path (there is no decode step). */
+  /* 无 Web Audio 时用 <audio> 播放，没有解码步骤。
+   * 超时按"空闲"算而不是"总时长"：慢速网络下正常下载不该被判成卡死。 */
   LiteAudio.prototype.loadAudioUrl = function (url, onLoad, onError, onProgress, onDecode) {
     this.init();
     var self = this;
-    /* HTML5 fallback (IE11 / no Web Audio): an <audio> element, no decode.
-     * No byte progress is available here, so the guard is a plain timeout. */
     if (this.useHtml5) {
       var audioEl = document.createElement('audio');
+      try { audioEl.preload = 'auto'; } catch (e) {}
+      attachMediaEl(audioEl);
       audioEl.src = url;
       audioEl.volume = this.musicVolume;
+      try { audioEl.load(); } catch (e2) {}
       var done = false;
-      var timer = window.setTimeout(function () {
-        if (done) return; done = true;
-        if (onError) onError(new Error(L('errTimeout')));
-      }, AUDIO_IDLE_MS);
+      var timer = 0;
+      var armTimer = function () {
+        if (done) return;
+        if (timer) window.clearTimeout(timer);
+        timer = window.setTimeout(function () {
+          if (done) return;
+          done = true;
+          if (onError) onError(new Error(L('errTimeout')));
+        }, HTML5_AUDIO_IDLE_MS);
+      };
+      var bump = function () { armTimer(); };
+      audioEl.addEventListener('progress', bump);
+      audioEl.addEventListener('loadeddata', bump);
       var onReady = function () {
-        if (done) return; done = true;
-        window.clearTimeout(timer);
+        if (done) return;
+        done = true;
+        if (timer) window.clearTimeout(timer);
         self.htmlAudioEl = audioEl;
-        self.hasUploadedAudio = true; self.forceSynth = false;
+        /* 服务器音频：用完即弃 */
+        self.hasUploadedAudio = true; self.uploadedLocal = false; self.forceSynth = false;
         if (onLoad) onLoad({ duration: audioEl.duration || 0 });
       };
       audioEl.addEventListener('loadedmetadata', onReady);
       audioEl.addEventListener('canplay', onReady);
       audioEl.addEventListener('error', function () {
-        if (done) return; done = true;
-        window.clearTimeout(timer);
-        if (onError) onError(new Error(L('errAudioLoad')));
+        if (done) return;
+        done = true;
+        if (timer) window.clearTimeout(timer);
+        /* 带上 code：1 中断 / 2 网络 / 3 解码 / 4 格式不支持，便于区分失败原因 */
+        var code = audioEl.error ? audioEl.error.code : 0;
+        if (onError) onError(new Error(L('errAudioLoad') + (code ? ' (code ' + code + ')' : '')));
       });
+      armTimer();
       return;
     }
     this.decodeAudioUrl(url, function (buffer) {
-      self.bgmBuffer = buffer; self.hasUploadedAudio = true; self.forceSynth = false;
+      self.bgmBuffer = buffer; self.hasUploadedAudio = true; self.uploadedLocal = false; self.forceSynth = false;
       if (onLoad) onLoad(buffer);
     }, onError, onProgress, onDecode);
   };
@@ -391,26 +416,16 @@
     this.musicVolume = Math.max(0, Math.min(1, v));
     if (this.useHtml5) { if (this.htmlAudioEl) this.htmlAudioEl.volume = this.musicVolume; return; }
     if (this.bgmGain && this.ctx) {
-      var gain = this.bgmGain.gain;
-      var t = this.ctx.currentTime;
-      if (gain.setTargetAtTime) {
-        gain.setTargetAtTime(this.musicVolume, t, 0.015);
-      } else {
-        gain.value = this.musicVolume;
-      }
+      /* setTargetAtTime 从最早的 Web Audio 草案就在 AudioParam 上，
+       * 原来那条 `else gain.value = ...` 永远不会命中。 */
+      this.bgmGain.gain.setTargetAtTime(this.musicVolume, this.ctx.currentTime, 0.015);
     }
   };
   LiteAudio.prototype.setEffectVolume = function (v) {
     this.effectVolume = Math.max(0, Math.min(1, v));
     if (this.useHtml5) return; /* no effect volume in HTML5 mode */
     if (this.sfxGain && this.ctx) {
-      var gain = this.sfxGain.gain;
-      var t = this.ctx.currentTime;
-      if (gain.setTargetAtTime) {
-        gain.setTargetAtTime(this.effectVolume, t, 0.015);
-      } else {
-        gain.value = this.effectVolume;
-      }
+      this.sfxGain.gain.setTargetAtTime(this.effectVolume, this.ctx.currentTime, 0.015);
     }
   };
   LiteAudio.prototype.setSynthesizedTrack = function (bpm) {
