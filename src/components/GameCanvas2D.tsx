@@ -32,7 +32,7 @@ import {
   collectTimePlaneCandidates, pickTimePlaneTarget, type TimePlaneCandidate,
 } from '../utils/editorCoords';
 import { secondsToBeatMultiBpm, beatToSecondsMultiBpm, type SpeedPoint } from '../utils/beatTime';
-import { getChartRuntime, scrollDistanceAt, scrollDistWindow, updateLayerCurDist, layerDistAt, type ChartRuntime, type PreparedNote } from '../utils/chartRuntime';
+import { getChartRuntime, updateLayerCurDist, layerDistAt, type ChartRuntime, type PreparedNote } from '../utils/chartRuntime';
 import { resolveTriggerEvents, isTriggerEventUnsupported } from '../shared/triggers';
 import { calculateNoteScore, JUDGEMENT_COLORS } from '../utils/scoring';
 import {
@@ -1406,40 +1406,21 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
     /**
      * 渲染窗。正常流速（无负速事件）沿用时间窗，`order` 为 null（按 notes 原序）。
      *
-     * 含负流速时 timeSec 空间不再连续（S(t) 非单调，后出现的音符可能更近），
-     * 时间二分失效；但可见性 `z = JUDGE_Z - (S(noteTime) - S(curTime)) * baseSpeed`
-     * 只依赖 **S 的差值**，因此落在深度带 `z ∈ [spawnLimit, view.cd)` 的音符在**滚动
-     * 距离空间**上恒为一段连续区间。故改用 `notesByDist`（按 scrollDist 排序）二分，
-     * 并用 `maxSlideScrollSpan` 外扩以覆盖「slide 头在窗外、子节点在窗内」。
-     * 返回 `order = notesByDist`，调用方按 `notes[order[k]]` 取音符。
+     * 含负流速（含图层自身负速）时时间序与空间序不一致，且各图层距离空间不同源，
+     * 统一距离窗会漏掉倒流回来的音符；这里退化为全谱遍历，由 project() 做最终裁剪。
      */
     function renderWindow(
       curTime: number,
       spawnLimit: number
     ): { first: number; last: number; order: Int32Array | null } {
       const rt = game.runtime;
-      const baseSpeed = game.speed * game.speedMul;
       if (!rt || !rt.hasNegativeSpeed) {
         const w = timeWindow(curTime, spawnLimit);
         return { first: w.first, last: w.last, order: null };
       }
-      const curDist = scrollDistanceAt(rt, curTime);
-      // z = JUDGE_Z - (nd - curDist) * baseSpeed；可见带 z ∈ [spawnLimit, view.cd)。
-      // 注意：2D 的 tap/touch 仅经 project() 裁剪（z < spawnLimit 或 depth<=0.1 才隐藏），
-      // 没有 3D 那样的 z <= 6 上界，故下界取近平面 view.cd（slide 另有 z>0 双侧裁剪，
-      // 多纳入一些音符无害）。
-      /* 图层流速 < 1 的慢速图层，可见带对应 ΔS 更大 → 距离窗按 1/min(m) 扩宽 */
-      const minMul = rt.minLayerSpeed || 1;
-      let lo = (JUDGE_Z - view.cd) / baseSpeed / minMul;
-      let hi = (JUDGE_Z - spawnLimit) / baseSpeed / minMul;
-      if (lo > hi) {
-        const t = lo;
-        lo = hi;
-        hi = t;
-      }
-      const span = rt.maxSlideScrollSpan;
-      const w = scrollDistWindow(rt, curDist, lo - span, hi + span);
-      return { first: w.first, last: w.last, order: rt.notesByDist };
+      /* 负流速（含图层自身负速）下时间窗和统一距离窗都可能漏掉倒流音符：
+       * 各图层距离空间不同源，二分键无法统一。保守全谱遍历，由 project()/Z 裁剪。 */
+      return { first: 0, last: game.notes.length, order: null };
     }
 
     /**

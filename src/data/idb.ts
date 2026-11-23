@@ -53,6 +53,7 @@ export async function putFile(id: string, blob: Blob, mime = blob.type || 'appli
     t.oncomplete = () => resolve();
     t.onerror = () => reject(t.error);
   });
+  registerBlobUrl(id, blob);
 }
 
 export async function getFile(id: string): Promise<Blob | null> {
@@ -73,6 +74,11 @@ export async function deleteFile(id: string): Promise<void> {
     t.oncomplete = () => resolve();
     t.onerror = () => reject(t.error);
   });
+  const cached = idbUrlCache.get(id);
+  if (cached) {
+    idbUrlCache.delete(id);
+    try { URL.revokeObjectURL(cached); } catch { /* 已失效 */ }
+  }
 }
 
 // ---- Object URL cache (idb://<fileId> -> blob: URL) ----
@@ -80,6 +86,16 @@ export const idbUrlCache: Map<string, string> = new Map();
 
 export function getCachedIdbUrl(fileId: string): string | null {
   return idbUrlCache.get(fileId) ?? null;
+}
+
+/** 写入后立刻登记 blob URL：同步读取方（封面 / <img>）无需等下一次清单预热。 */
+function registerBlobUrl(id: string, blob: Blob): void {
+  if (idbUrlCache.has(id)) return;
+  try {
+    idbUrlCache.set(id, URL.createObjectURL(blob));
+  } catch {
+    // 老内核不支持 createObjectURL 时保持无缓存，调用方退回异步解析
+  }
 }
 
 export async function resolveIdbUrl(ref: string): Promise<string> {

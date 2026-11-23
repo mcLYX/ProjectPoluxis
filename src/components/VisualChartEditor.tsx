@@ -5,10 +5,11 @@ import { GlassDropdown } from './GlassDropdown';
 import { ChartData, NoteData, EventData, EventType, BpmPoint, EasingType, NoteType, SlideNodeData, NOTE_X_RANGE, NOTE_Y_RANGE, LayerData, NoteTrigger, TriggerAction } from '../types/game';
 import { exportChartJson, parseAndValidateChart } from '../utils/chartParser';
 import { countPlayableNotes, getMaxBeat, beatToSecondsMultiBpm } from '../utils/beatTime';
-import { EASING_TYPES, SCALAR_EASING_TYPES, easingXY } from '../utils/easing';
+import { EASING_TYPES, SCALAR_EASING_TYPES } from '../utils/easing';
 import { buildLayerTree, layerOffsetAt, noteLayerIdx } from '../utils/layers';
 import { flipBaseAlongScreen, SNAP_FREE_VALUE, isFreeSnap, roundCoord } from '../utils/editorCoords';
 import { isTriggerEventUnsupported } from '../shared/triggers';
+import { runBatchOp, resolveSelectedUnits, type BatchOp, type SelectedUnit } from '../utils/batchOps';
 import {
   ChevronLeft,
   ChevronRight,
@@ -69,12 +70,34 @@ export interface BatchSelection {
 /** 2D 编辑器框选合并方式（仅多选模式下生效）。 */
 export type MarqueeMode = 'normal' | 'add' | 'subtract' | 'intersect';
 
-/** 批量编辑弹窗的功能项（下拉 + 按钮共用）。 */
-export type BatchOp =
-  | 'ToTap' | 'ToTouch' | 'ToSlide' | 'MkChain' | 'SplitChain'
-  | 'FillL' | 'FillSI' | 'FillSO' | 'FillSIO'
-  | 'FlipX' | 'FlipY' | 'UseRule'
-  | 'Clone' | 'Delete';
+export type { BatchOp } from '../utils/batchOps';
+
+type BatchAction = 'ChangeType' | 'MakeChain' | 'SplitChain' | 'Fill' | 'Flip' | 'UseRule' | 'MoveLayer';
+/** 填充参数直接复用缓动类型名；移动图层参数是运行期图层 id（'' = 默认根）。 */
+type BatchParam = 'Tap' | 'Touch' | 'Slide' | 'linear' | 'sine-in' | 'sine-out' | 'sine-io' | 'X' | 'Y' | 'XY' | 'None' | (string & {});
+
+const DEFAULT_BATCH_PARAM: Record<BatchAction, BatchParam> = {
+  ChangeType: 'Tap',
+  MakeChain: 'None',
+  SplitChain: 'None',
+  Fill: 'linear',
+  Flip: 'X',
+  UseRule: 'None',
+  MoveLayer: '',
+};
+
+/** 动作 + 参数 → 实际批量操作；Keep `applyBatchOp` 的实现与键名不变。 */
+function resolveBatchOp(action: BatchAction, param: BatchParam): BatchOp {
+  if (action === 'ChangeType') {
+    return param === 'Touch' ? 'ToTouch' : param === 'Slide' ? 'ToSlide' : 'ToTap';
+  }
+  if (action === 'Fill') return 'Fill';
+  if (action === 'Flip') return param === 'Y' ? 'FlipY' : param === 'XY' ? 'FlipXY' : 'FlipX';
+  if (action === 'MakeChain') return 'MkChain';
+  if (action === 'SplitChain') return 'SplitChain';
+  if (action === 'MoveLayer') return 'MoveToLayer';
+  return 'UseRule';
+}
 
 /** Payload used by the "quick-create" gesture system to batch-place notes
  *  into the chart. A single pointer up / move dispatch may produce multiple
@@ -148,6 +171,8 @@ interface VisualChartEditorProps {
   onSetNoteSpeed: (n: number) => void;
   onUploadAudioFile: (file: File) => Promise<void>;
   onExitEditor: () => void;
+  /** 导入 JSON 前的未保存检查；返回 false 时取消导入。 */
+  onBeforeImportJson?: () => Promise<boolean> | boolean;
   /** 保存到本地：将当前谱面写入本地库（覆盖原谱面或存入 Editor 专辑）。 */
   onSaveToLocal?: () => void;
   /**
@@ -161,6 +186,8 @@ interface VisualChartEditorProps {
    * 抛错时显示在 fileError。
    */
   onExportZip?: (chartJson: string) => Promise<void> | void;
+  /** 导出 JSON：由 App 负责下载并清除自动暂存；缺省时退回组件内直接下载。 */
+  onExportJson?: (chartJson: string) => Promise<void> | void;
   /** 卸载已挂载的背景/故事板（实时预览同步清除 + 写回库）。错误由实现方兜底。 */
   onDetachMedia?: (kind: 'bgImage' | 'bgVideo' | 'storyboard') => void;
   onStartPlayTest: (fromCurrentBeat: boolean) => void;
@@ -168,7 +195,7 @@ interface VisualChartEditorProps {
   viewMode: '3d' | '2d';
   onSetViewMode: (mode: '3d' | '2d') => void;
   onApplyQuickCreateDelta?: (delta: QuickCreateDelta) => void;
-  /** 编辑器“高级功能”放置规则 DSL（仅本地配置，不写入谱面）。 */
+  /** 编辑器"高级功能"放置规则 DSL（仅本地配置，不写入谱面）。 */
   editorDsl: string;
   onEditorDslChange: (dsl: string) => void;
   /** Live 3D preview behind the 2D editor (2D 背景半透明, 透出背后 3D 舞台). */
@@ -283,41 +310,6 @@ const EasingSelect: React.FC<{
   );
 };
 
-
-/** Batch-edit function selector + execute button. The selected op lives in
- *  the parent's persistent state (not local), so it survives re-mounts of the
- *  batch panel when the selection changes. */
-function BatchOpStateful<T extends string>({
-  value,
-  options,
-  onSelect,
-  onExecute,
-  executeLabel,
-}: {
-  value: T;
-  options: Array<{ value: T; label: string }>;
-  onSelect: (op: T) => void;
-  onExecute: (op: T) => void;
-  executeLabel: string;
-}) {
-  return (
-    <>
-      <GlassDropdown<T>
-        value={value}
-        options={options}
-        onChange={(v) => onSelect(v)}
-        className="flex-1"
-        accent="amber"
-      />
-      <button
-        onClick={() => onExecute(value)}
-        className="shrink-0 px-3 py-1 rounded-lg border border-amber-400/40 bg-amber-500/20 text-amber-200 font-bold text-[11px] hover:bg-amber-500/35 transition cursor-pointer"
-      >
-        {executeLabel}
-      </button>
-    </>
-  );
-}
 
 /** Compact row editing a node's rotation angle (deg) and segment easing. */
 function AngleEasingRow({
@@ -1097,9 +1089,11 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
   onSetNoteSpeed,
   onUploadAudioFile,
   onExitEditor,
+  onBeforeImportJson,
   onSaveToLocal,
   onAttachMedia,
   onExportZip,
+  onExportJson,
   onDetachMedia,
   onStartPlayTest,
   viewMode,
@@ -1139,7 +1133,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     { value: 1, label: '1x' },
     { value: 2, label: '2x' },
   ];
-  // 初次打开仅展开“视图”与“编辑模式/放置工具”，其余面板默认收起。
+  // 初次打开仅展开"视图"与"编辑模式/放置工具"，其余面板默认收起。
   const [sectionOpen, setSectionOpen] = useState({
     view: true,
     tools: true,
@@ -1501,14 +1495,14 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
   const [panelPos, setPanelPos] = useState({ x: 0, y: 0 });
   const [snappingPos, setSnappingPos] = useState({ x: 0, y: 0 });
 
-  // 批量删除二次确认：第一次点击“删除”进入武装状态，第二次才真正删除。
+  // 批量删除二次确认：第一次点击"删除"进入武装状态，第二次才真正删除。
   const [deleteArmed, setDeleteArmed] = useState(false);
   // 选中变化时自动解除删除确认状态。
   useEffect(() => { setDeleteArmed(false); }, [selectedNoteIds, isMultiSelect]);
 
-  // 批量编辑“功能”下拉当前项：持久 state，多选集合变化（面板重新挂载）
-  // 时仍保留上一次选择，不必每次重新设置。
-  const [batchOp, setBatchOp] = useState<BatchOp>('ToTap');
+  // 批量编辑的动作/参数：持久 state，多选集合变化（面板重新挂载）时仍保留选择。
+  const [batchAction, setBatchAction] = useState<BatchAction>('ChangeType');
+  const [batchParam, setBatchParam] = useState<BatchParam>('Tap');
 
   // 手动双击检测（iOS Safari 的 onDoubleClick 不可靠）：两次 click 间隔
   // <300ms 视为双击，用于切换多选模式。
@@ -1783,10 +1777,15 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
 
   const handleBatchClone = () => {
     if (!validBatchRange || notesInBatch.length === 0) return;
+    /* 总览：区间内所有音符各回各自图层；隔离某图层时只克隆该图层的音符。 */
+    const targets = editorLayerId === null
+      ? notesInBatch
+      : notesInBatch.filter((n) => (n.layerId ?? '') === editorLayerId);
+    if (targets.length === 0) return;
     const deltaBeat = playheadStore.getSnapshot().beat - validBatchRange.start;
 
-    const clonedNotes: NoteData[] = notesInBatch.map((n, idx) => ({
-      ...n,
+    const clonedNotes: NoteData[] = targets.map((n, idx) => ({
+      ...n, // 保留原 layerId：总览下各音符克隆到自己所属图层
       id: `clone-${Date.now().toString().slice(-4)}-${idx}`,
       beat: Math.round((n.beat + deltaBeat) * 1000) / 1000,
       nodes: n.nodes?.map((sn) => ({ ...sn, beat: Math.round((sn.beat + deltaBeat) * 1000) / 1000 })),
@@ -1887,583 +1886,32 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     onUpdateChart({ ...chart, notes: updatedNotes });
   };
 
-  // ---- 批量编辑弹窗功能实现 ----
-  // 多选集合可包含头节点 id（"id"）与子节点 id（"id#i"）。批量操作按“单位”执行：
-  // 每个被选中的头节点或子节点都视为一个独立 note（子节点的缺省参数继承自其头节点）。
-  type SelUnit = {
-    /** 精确 id（头节点 id 或 "id#i"）。 */
-    id: string;
-    isChild: boolean;
-    beat: number;
-    x: number;
-    y: number;
-    type: NoteType;
-    /** 子节点继承自头节点的颜色。 */
-    color?: string;
-    /** 子节点自身角度或继承头节点角度。 */
-    angle?: number;
-    /** 子节点自身缓动或继承头节点缓动。 */
-    easing?: EasingType;
-    /** 所属链头节点 id。 */
-    headId: string;
-    /** 子节点 1 基序号（仅子节点有）。 */
-    childIndex?: number;
-  };
-
-  // 将多选集合解析为排序后的“单位”列表。
-  const selectedUnits: SelUnit[] = (() => {
-    const selSet = new Set(selectedNoteIds);
-    const units: SelUnit[] = [];
-    for (const n of chart.notes) {
-      const color = n.color;
-      if (selSet.has(n.id)) {
-        units.push({ id: n.id, isChild: false, beat: n.beat, x: n.x, y: n.y, type: n.type, color, angle: n.angle, easing: n.easing, headId: n.id });
-      }
-      if (n.nodes) {
-        n.nodes.forEach((nd, i) => {
-          const cid = `${n.id}#${i + 1}`;
-          if (selSet.has(cid)) {
-            units.push({
-              id: cid, isChild: true, beat: nd.beat, x: nd.x, y: nd.y, type: n.type,
-              color, angle: nd.angle ?? n.angle, easing: nd.easing ?? n.easing,
-              headId: n.id, childIndex: i + 1,
-            });
-          }
-        });
-      }
-    }
-    return units.sort((a, b) => a.beat - b.beat);
-  })();
+  // 多选集合可含头节点 id 与子节点 id；统一解析成排序后的"单位"列表。
+  const selectedUnits: SelectedUnit[] = resolveSelectedUnits(chart, selectedNoteIds);
 
   // 批量编辑弹窗显示条件：多选模式（含 Ctrl 临时）下选中 ≥1；或不论模式选中 ≥2。
   // （修改要求：多选模式下选中单个也弹出批量编辑框。）
   const batchEditActive = (isMultiSelect && selectedUnits.length >= 1) || selectedUnits.length >= 2;
 
-  /** 对多选集合执行批量操作。全部一次性走 onUpdateChart 提交。
-   *  语义：按“单位”执行——每个被选中的头节点或子节点都是一个独立 note。 */
-  const applyBatchOp = (op: BatchOp) => {
+  /** 对多选集合执行批量操作；纯计算在 utils/batchOps，这里只提交 chart/selection。 */
+  const applyBatchOp = (op: BatchOp, targetLayerId?: string, easing?: string) => {
     if (selectedUnits.length < 1) return;
-    // 精确 id 集合（头节点 id 或 "id#i"）。
-    const selIds = new Set(selectedNoteIds);
-    // 填充步进：跟随吸附设置；“自由”（吸附值 0.01）视为 1/16。
-    // “自由”是吸附下拉中的哨兵值，其数值 0.01 是编辑用的最小步长，并非用户想要的实际填充间隔。
     const snap = isFreeSnap(snapSubdivision) ? 1 / 16 : snapSubdivision;
-
-    // ---- 克隆（Clone）：把选中的单位克隆一份到当前时间点 ----
-    // 选中单位中时间最早的作为 0 时刻：克隆体 beat = currentBeat + (原 beat - 最早 beat)。
-    // 子节点处理与类型转换类似：按“选中/未选中”拆连续段，选中段整体克隆为新链，
-    // 保持段内相邻连接；克隆出的新头节点缺省参数继承自原头节点。
-    if (op === 'Clone') {
-      const baseBeat = selectedUnits[0].beat; // 最早选中单位的 beat
-      const dBeat = playheadStore.getSnapshot().beat - baseBeat;
-      const affectedChains = new Set<string>();
-      for (const id of selIds) affectedChains.add(id.indexOf('#') >= 0 ? id.split('#')[0] : id);
-
-      const cloneChain = (head: NoteData): NoteData[] => {
-        const units: Array<{ id: string; beat: number; x: number; y: number; angle?: number; easing?: EasingType; selected: boolean }> = [
-          { id: head.id, beat: head.beat, x: head.x, y: head.y, angle: head.angle, easing: head.easing, selected: selIds.has(head.id) },
-          ...(head.nodes ?? []).map((nd, i) => ({
-            id: `${head.id}#${i + 1}`, beat: nd.beat, x: nd.x, y: nd.y, angle: nd.angle, easing: nd.easing, selected: selIds.has(`${head.id}#${i + 1}`),
-          })),
-        ];
-        const runs: Array<typeof units> = [];
-        for (const u of units) {
-          const last = runs[runs.length - 1];
-          if (last && last[0].selected === u.selected) last.push(u);
-          else runs.push([u]);
-        }
-        const out: NoteData[] = [];
-        for (const run of runs) {
-          if (run.length === 0 || !run[0].selected) continue;
-          const first = run[0];
-          const note: NoteData = {
-            id: `clone-${Math.random().toString(36).slice(2, 10)}`,
-            beat: first.beat + dBeat,
-            x: first.x,
-            y: first.y,
-            type: head.type,
-            ...(head.color != null ? { color: head.color } : {}),
-            ...((first.angle ?? head.angle) != null ? { angle: first.angle ?? head.angle } : {}),
-            ...((first.easing ?? head.easing) != null ? { easing: first.easing ?? head.easing } : {}),
-          };
-          const children = run.slice(1).map((u) => ({
-            beat: u.beat + dBeat,
-            x: u.x,
-            y: u.y,
-            ...(u.angle != null ? { angle: u.angle } : {}),
-            ...(u.easing != null ? { easing: u.easing } : {}),
-          }));
-          if (children.length > 0) note.nodes = children;
-          out.push(note);
-        }
-        return out;
-      };
-
-      const cloned: NoteData[] = [];
-      for (const n of chart.notes) {
-        if (affectedChains.has(n.id)) cloned.push(...cloneChain(n));
-      }
-      if (cloned.length === 0) return;
-      const updatedNotes = [...chart.notes, ...cloned].sort((a, b) => a.beat - b.beat);
-      onUpdateChart({ ...chart, notes: updatedNotes });
-      // 克隆后保持克隆源选中（克隆体不选入，便于连续克隆调整）。
-      onSelectNotes(selectedNoteIds);
-      return;
-    }
-
-    // ---- 删除（Delete）：删除选中的单位 ----
-    // 子节点处理与类型转换类似：按“选中/未选中”拆连续段，选中段整体删除；
-    // 剩下的有相邻则连，被断开产生的新链头（原为子节点）缺省参数继承自原头节点。
-    // 二次确认由 UI（deleteArmed）负责，这里直接执行。
-    if (op === 'Delete') {
-      const affectedChains = new Set<string>();
-      for (const id of selIds) affectedChains.add(id.indexOf('#') >= 0 ? id.split('#')[0] : id);
-
-      const deleteFromChain = (head: NoteData): NoteData[] => {
-        const units: Array<{ id: string; beat: number; x: number; y: number; angle?: number; easing?: EasingType; selected: boolean }> = [
-          { id: head.id, beat: head.beat, x: head.x, y: head.y, angle: head.angle, easing: head.easing, selected: selIds.has(head.id) },
-          ...(head.nodes ?? []).map((nd, i) => ({
-            id: `${head.id}#${i + 1}`, beat: nd.beat, x: nd.x, y: nd.y, angle: nd.angle, easing: nd.easing, selected: selIds.has(`${head.id}#${i + 1}`),
-          })),
-        ];
-        const runs: Array<typeof units> = [];
-        for (const u of units) {
-          const last = runs[runs.length - 1];
-          if (last && last[0].selected === u.selected) last.push(u);
-          else runs.push([u]);
-        }
-        const out: NoteData[] = [];
-        for (const run of runs) {
-          if (run.length === 0 || run[0].selected) continue; // 选中段删除
-          const first = run[0];
-          const isOriginalHead = first.id === head.id;
-          const note: NoteData = {
-            id: isOriginalHead ? head.id : `${head.id}-${Math.random().toString(36).slice(2, 8)}`,
-            beat: first.beat,
-            x: first.x,
-            y: first.y,
-            type: head.type,
-            ...(head.color != null ? { color: head.color } : {}),
-            ...((first.angle ?? head.angle) != null ? { angle: first.angle ?? head.angle } : {}),
-            ...((first.easing ?? head.easing) != null ? { easing: first.easing ?? head.easing } : {}),
-          };
-          const children = run.slice(1).map((u) => ({
-            beat: u.beat,
-            x: u.x,
-            y: u.y,
-            ...(u.angle != null ? { angle: u.angle } : {}),
-            ...(u.easing != null ? { easing: u.easing } : {}),
-          }));
-          if (children.length > 0) note.nodes = children;
-          out.push(note);
-        }
-        return out;
-      };
-
-      const updatedNotes: NoteData[] = [];
-      for (const n of chart.notes) {
-        if (affectedChains.has(n.id)) updatedNotes.push(...deleteFromChain(n));
-        else updatedNotes.push(n);
-      }
-      updatedNotes.sort((a, b) => a.beat - b.beat);
-      onUpdateChart({ ...chart, notes: updatedNotes });
-      onSelectNotes(null);
-      return;
-    }
-
-    // ---- 类型转换（ToTap / ToTouch / ToSlide）：仅改动选中的节点 ----
-    // 把一条链按“选中/未选中”拆成连续段：选中段转换为新类型并保持相邻连接；
-    // 断开处前后拆开，剩下的有相邻则连；被断开产生的新链头（原为子节点）
-    // 缺省参数（color/angle/easing）继承自原头节点。
-    if (op === 'ToTap' || op === 'ToTouch' || op === 'ToSlide') {
-      const nt: NoteType = op === 'ToTap' ? 'tap' : op === 'ToTouch' ? 'touch' : 'slide';
-      const affectedChains = new Set<string>();
-      for (const id of selIds) affectedChains.add(id.indexOf('#') >= 0 ? id.split('#')[0] : id);
-
-      const convertChain = (head: NoteData): NoteData[] => {
-        // 目标类型与链当前类型相同 → 无需转换，整条链原样保留，不做拆分。
-        if (nt === head.type) return [head];
-        const units: Array<{ id: string; beat: number; x: number; y: number; angle?: number; easing?: EasingType; selected: boolean }> = [
-          { id: head.id, beat: head.beat, x: head.x, y: head.y, angle: head.angle, easing: head.easing, selected: selIds.has(head.id) },
-          ...(head.nodes ?? []).map((nd, i) => ({
-            id: `${head.id}#${i + 1}`, beat: nd.beat, x: nd.x, y: nd.y, angle: nd.angle, easing: nd.easing, selected: selIds.has(`${head.id}#${i + 1}`),
-          })),
-        ];
-        const runs: Array<typeof units> = [];
-        for (const u of units) {
-          const last = runs[runs.length - 1];
-          if (last && last[0].selected === u.selected) last.push(u);
-          else runs.push([u]);
-        }
-        const out: NoteData[] = [];
-        for (const run of runs) {
-          if (run.length === 0) continue;
-          const first = run[0];
-          const isOriginalHead = first.id === head.id;
-          const type = run[0].selected ? nt : head.type;
-          // 拆分出的新链头使用随机唯一 id，避免与历史拆分结果重复。
-          const nid = isOriginalHead ? head.id : `${head.id}-${Math.random().toString(36).slice(2, 8)}`;
-          const note: NoteData = {
-            id: nid,
-            beat: first.beat,
-            x: first.x,
-            y: first.y,
-            type,
-            ...(head.color != null ? { color: head.color } : {}),
-            ...((first.angle ?? head.angle) != null ? { angle: first.angle ?? head.angle } : {}),
-            ...((first.easing ?? head.easing) != null ? { easing: first.easing ?? head.easing } : {}),
-          };
-          const children = run.slice(1).map((u) => ({
-            beat: u.beat,
-            x: u.x,
-            y: u.y,
-            ...(u.angle != null ? { angle: u.angle } : {}),
-            ...(u.easing != null ? { easing: u.easing } : {}),
-          }));
-          if (children.length > 0) note.nodes = children;
-          out.push(note);
-        }
-        return out;
-      };
-
-      const updatedNotes: NoteData[] = [];
-      for (const n of chart.notes) {
-        if (affectedChains.has(n.id)) updatedNotes.push(...convertChain(n));
-        else updatedNotes.push(n);
-      }
-      updatedNotes.sort((a, b) => a.beat - b.beat);
-      onUpdateChart({ ...chart, notes: updatedNotes });
-      // 结构已变，清空多选避免残留失效 id。
-      onSelectNotes(null);
-      return;
-    }
-
-    // ---- MkChain：把选中的单位按 beat 桥接成一条链（全部同一 type 才生效）----
-    // 本质是“桥接/拼接”：将选中的节点按时间排序串成一条链。
-    //  - 选中节点排序 s0..sn。
-    //  - s0 的原前驱链段（s0 之前未选中的连续节点）保留为新链头部。
-    //  - sn 的原后继链段（sn 之后未选中的连续节点）保留为新链尾部。
-    //  - s0..sn 之间逐一建立连接。
-    //  - 被绕过的节点（s0 之后、sn 之前，以及各选中节点的旧相邻节点）断开，
-    //    按原链连续段自成链。
-    // 例：ACE(A→C→E) + BDF(B→D→F)，选 C、D → A-C-D-F，B、E 独立。
-    if (op === 'MkChain') {
-      const types = new Set(selectedUnits.map((u) => u.type));
-      if (types.size !== 1 || selectedUnits.length < 2) return;
-      const sorted = [...selectedUnits].sort((a, b) => a.beat - b.beat);
-      const s0 = sorted[0];
-      const sn = sorted[sorted.length - 1];
-
-      // 链节点序列（id/beat/x/y/angle/easing）。
-      type ChainU = { id: string; beat: number; x: number; y: number; angle?: number; easing?: EasingType };
-      const chainUnits = (head: NoteData): ChainU[] => [
-        { id: head.id, beat: head.beat, x: head.x, y: head.y, angle: head.angle, easing: head.easing },
-        ...(head.nodes ?? []).map((nd, i) => ({
-          id: `${head.id}#${i + 1}`, beat: nd.beat, x: nd.x, y: nd.y, angle: nd.angle, easing: nd.easing,
-        })),
-      ];
-      const toNode = (u: ChainU): SlideNodeData => ({
-        beat: u.beat,
-        x: u.x,
-        y: u.y,
-        ...(u.angle != null ? { angle: u.angle } : {}),
-        ...(u.easing != null ? { easing: u.easing } : {}),
-      });
-
-      // s0 的前缀链段：s0 所在链中位于 s0 之前的连续未选中节点。
-      const s0Head = chart.notes.find((n) => n.id === s0.headId)!;
-      const s0Chain = chainUnits(s0Head);
-      const s0Idx = s0Chain.findIndex((u) => u.id === s0.id);
-      const prefix = s0Idx > 0 ? s0Chain.slice(0, s0Idx) : [];
-      // sn 的后缀链段：sn 所在链中位于 sn 之后的连续未选中节点。
-      const snHead = chart.notes.find((n) => n.id === sn.headId)!;
-      const snChain = chainUnits(snHead);
-      const snIdx = snChain.findIndex((u) => u.id === sn.id);
-      const suffix = snIdx >= 0 && snIdx < snChain.length - 1 ? snChain.slice(snIdx + 1) : [];
-
-      // 主链头：有前缀段则沿用其首节点（保持原 id）；否则为 s0。
-      const headFromPrefix = prefix.length > 0;
-      const headId = headFromPrefix
-        ? prefix[0].id
-        : (s0.isChild ? `${s0.headId}-${Math.random().toString(36).slice(2, 8)}` : s0.id);
-      const headUnit = headFromPrefix ? prefix[0] : s0;
-      const children: SlideNodeData[] = [
-        ...(headFromPrefix ? prefix.slice(1) : []),
-        ...(headFromPrefix ? sorted : sorted.slice(1)).map((u) => ({
-          beat: u.beat,
-          x: u.x,
-          y: u.y,
-          ...(u.angle != null ? { angle: u.angle } : {}),
-          ...(u.easing != null ? { easing: u.easing } : {}),
-        })),
-        ...suffix,
-      ];
-      const newHead: NoteData = {
-        id: headId,
-        beat: headUnit.beat,
-        x: headUnit.x,
-        y: headUnit.y,
-        type: s0.type,
-        // 颜色/角度/缓动缺省参数继承自 s0 所在链头。
-        ...(s0Head.color != null ? { color: s0Head.color } : {}),
-        ...((headUnit.angle ?? s0Head.angle) != null ? { angle: headUnit.angle ?? s0Head.angle } : {}),
-        ...((headUnit.easing ?? s0Head.easing) != null ? { easing: headUnit.easing ?? s0Head.easing } : {}),
-        ...(children.length > 0 ? { nodes: children } : {}),
-      };
-
-      // 受影响链重建：移除所有选中节点 + 已进主链的前缀/后缀节点，
-      // 其余未选中节点按原链连续段成链（被绕过的 B、E 各自独立）。
-      const affectedHeads = new Set(selectedUnits.map((u) => u.headId));
-      const takenIds = new Set<string>([
-        ...sorted.map((u) => u.id),
-        ...prefix.map((u) => u.id),
-        ...suffix.map((u) => u.id),
-      ]);
-      const updatedNotes: NoteData[] = [];
-      for (const n of chart.notes) {
-        if (!affectedHeads.has(n.id)) { updatedNotes.push(n); continue; }
-        const units = chainUnits(n).map((u) => ({ ...u, taken: takenIds.has(u.id) }));
-        // 整条链都被取走 → 无残留。
-        if (units.every((u) => u.taken)) continue;
-        // 连续未取走段成链。
-        const runs: Array<Array<ChainU & { taken: boolean }>> = [];
-        let cur: Array<ChainU & { taken: boolean }> = [];
-        for (const u of units) {
-          if (u.taken) { if (cur.length) { runs.push(cur); cur = []; } }
-          else cur.push(u);
-        }
-        if (cur.length) runs.push(cur);
-        for (const run of runs) {
-          const first = run[0];
-          const isOrigHead = first.id === n.id;
-          const note: NoteData = {
-            id: isOrigHead ? n.id : `${n.id}-${Math.random().toString(36).slice(2, 8)}`,
-            beat: first.beat,
-            x: first.x,
-            y: first.y,
-            type: n.type,
-            ...(n.color != null ? { color: n.color } : {}),
-            ...((first.angle ?? n.angle) != null ? { angle: first.angle ?? n.angle } : {}),
-            ...((first.easing ?? n.easing) != null ? { easing: first.easing ?? n.easing } : {}),
-          };
-          const children = run.slice(1).map((u) => toNode(u));
-          if (children.length > 0) note.nodes = children;
-          updatedNotes.push(note);
-        }
-      }
-      updatedNotes.push(newHead);
-      updatedNotes.sort((a, b) => a.beat - b.beat);
-      onUpdateChart({ ...chart, notes: updatedNotes });
-      onSelectNotes([newHead.id]);
-      return;
-    }
-
-    // ---- 拆散链（SplitChain）：断开选中节点对之间的连接 ----
-    // 语义：只断开“选中的相邻节点对”之间的连接，其余连接保留。
-    // 必须选中链中至少两个连接的相邻节点才有效；整链断开需选全链
-    // （每个相邻对都选中 → 全部连接断开 → 所有节点独立）。
-    // 例：链 H-C1-C2-C3，选 C1、C2 → 只断 C1-C2 → [H-C1] 与 [C2-C3] 两条链。
-    if (op === 'SplitChain') {
-      const affectedChains = new Set<string>();
-      for (const id of selIds) affectedChains.add(id.indexOf('#') >= 0 ? id.split('#')[0] : id);
-      // 只处理含 ≥1 个“相邻选中对”的链（即至少一处连接被断开）。
-      const validChains = new Set<string>();
-      for (const chainId of affectedChains) {
-        const head = chart.notes.find((n) => n.id === chainId);
-        if (!head) continue;
-        const selectedMask = [
-          selIds.has(head.id),
-          ...(head.nodes ?? []).map((_, i) => selIds.has(`${head.id}#${i + 1}`)),
-        ];
-        let hasCut = false;
-        for (let i = 1; i < selectedMask.length; i++) {
-          if (selectedMask[i - 1] && selectedMask[i]) { hasCut = true; break; }
-        }
-        if (hasCut) validChains.add(chainId);
-      }
-      if (validChains.size === 0) return;
-
-      const splitChain = (head: NoteData): NoteData[] => {
-        const units: Array<{ id: string; beat: number; x: number; y: number; angle?: number; easing?: EasingType; selected: boolean }> = [
-          { id: head.id, beat: head.beat, x: head.x, y: head.y, angle: head.angle, easing: head.easing, selected: selIds.has(head.id) },
-          ...(head.nodes ?? []).map((nd, i) => ({
-            id: `${head.id}#${i + 1}`, beat: nd.beat, x: nd.x, y: nd.y, angle: nd.angle, easing: nd.easing, selected: selIds.has(`${head.id}#${i + 1}`),
-          })),
-        ];
-        // 断点集合：在单位 i 与 i+1 之间断开，当且仅当两者都选中。
-        const cutAfter = new Set<number>();
-        for (let i = 0; i < units.length - 1; i++) {
-          if (units[i].selected && units[i + 1].selected) cutAfter.add(i);
-        }
-        // 按断点把链切成连续段，每段保留为一条链（单节点段为独立 note）。
-        const runs: Array<typeof units> = [];
-        let cur: typeof units = [];
-        for (let i = 0; i < units.length; i++) {
-          cur.push(units[i]);
-          if (cutAfter.has(i)) { runs.push(cur); cur = []; }
-        }
-        if (cur.length > 0) runs.push(cur);
-
-        const out: NoteData[] = [];
-        for (const run of runs) {
-          if (run.length === 0) continue;
-          const first = run[0];
-          const isOriginalHead = first.id === head.id;
-          const note: NoteData = {
-            id: isOriginalHead ? head.id : `${head.id}-${Math.random().toString(36).slice(2, 8)}`,
-            beat: first.beat,
-            x: first.x,
-            y: first.y,
-            type: head.type,
-            ...(head.color != null ? { color: head.color } : {}),
-            ...((first.angle ?? head.angle) != null ? { angle: first.angle ?? head.angle } : {}),
-            ...((first.easing ?? head.easing) != null ? { easing: first.easing ?? head.easing } : {}),
-          };
-          const children = run.slice(1).map((u) => ({
-            beat: u.beat,
-            x: u.x,
-            y: u.y,
-            ...(u.angle != null ? { angle: u.angle } : {}),
-            ...(u.easing != null ? { easing: u.easing } : {}),
-          }));
-          if (children.length > 0) note.nodes = children;
-          out.push(note);
-        }
-        return out;
-      };
-
-      const updatedNotes: NoteData[] = [];
-      for (const n of chart.notes) {
-        if (validChains.has(n.id)) updatedNotes.push(...splitChain(n));
-        else updatedNotes.push(n);
-      }
-      updatedNotes.sort((a, b) => a.beat - b.beat);
-      onUpdateChart({ ...chart, notes: updatedNotes });
-      onSelectNotes(null);
-      return;
-    }
-
-    // ---- FlipX / FlipY：只翻转被选中的单位（头或子）----
-    // 与批量 FlipX/FlipY（handleBatchFlipX/Y）同口径：按**屏幕坐标**取反
-    // （考虑图层偏移，base' = −base − 2·offset），不夹范围。
-    if (op === 'FlipX' || op === 'FlipY') {
-      const flipX = op === 'FlipX';
-      const updatedNotes = chart.notes.map((n) => {
-        let next = n;
-        let changed = false;
-        if (selIds.has(n.id)) {
-          const off = chainOffsetAt(n.layerId, n.beat);
-          next = flipX
-            ? { ...n, x: flipBaseAlongScreen(n.x, off.x) }
-            : { ...n, y: flipBaseAlongScreen(n.y, off.y) };
-          changed = true;
-        }
-        if (n.nodes) {
-          const nodes = n.nodes.map((sn, i) => {
-            if (!selIds.has(`${n.id}#${i + 1}`)) return sn;
-            changed = true;
-            const off = chainOffsetAt(n.layerId, sn.beat);
-            return flipX
-              ? { ...sn, x: flipBaseAlongScreen(sn.x, off.x) }
-              : { ...sn, y: flipBaseAlongScreen(sn.y, off.y) };
-          });
-          if (changed) next = { ...next, nodes };
-        }
-        return changed ? next : n;
-      });
-      onUpdateChart({ ...chart, notes: updatedNotes });
-      return;
-    }
-
-    // ---- UseRule：对每个选中单位应用放置规则 DSL ----
-    // 头节点：完整应用；子节点：应用位置类字段（beat/x/y/angle/easing）。
-    // 子节点无 color 字段，DSL 对颜色的改动自动忽略（无害）。
-    if (op === 'UseRule') {
-      const dsl = editorDsl;
-      // 同区间规则：裁剪按显示坐标做，故逐个单位取偏移传入（见 §4.4）。
-      const dslTree2 = buildLayerTree(chart);
-      const dslMeta2 = chart.metadata;
-      const offAt2 = (n: NoteData, beat: number) =>
-        layerOffsetAt(
-          dslTree2,
-          noteLayerIdx(dslTree2, n),
-          beatToSecondsMultiBpm(beat, dslMeta2.bpm, dslMeta2.offset, dslMeta2.bpmlist)
-        );
-      const updatedNotes = chart.notes.map((n) => {
-        let next = n;
-        let changed = false;
-        if (selIds.has(n.id)) {
-          next = applyDslToNote(n, dsl, offAt2(n, n.beat));
-          changed = true;
-        }
-        if (n.nodes) {
-          const nodes = n.nodes.map((sn, i) => {
-            const cid = `${n.id}#${i + 1}`;
-            if (!selIds.has(cid)) return sn;
-            changed = true;
-            // 以子节点自身位置 + 头节点缺省参数构造临时 note 应用 DSL。
-            const tmp = applyDslToNote(
-              { ...n, beat: sn.beat, x: sn.x, y: sn.y, angle: sn.angle ?? n.angle, easing: sn.easing ?? n.easing, nodes: undefined },
-              dsl,
-              offAt2(n, sn.beat),
-            );
-            const out: SlideNodeData = {
-              beat: tmp.beat,
-              x: tmp.x,
-              y: tmp.y,
-            };
-            if (tmp.angle != null) out.angle = tmp.angle;
-            if (tmp.easing != null) out.easing = tmp.easing;
-            return out;
-          });
-          if (changed) next = { ...next, nodes };
-        }
-        return changed ? next : n;
-      });
-      onUpdateChart({ ...chart, notes: updatedNotes });
-      return;
-    }
-
-    // ---- Fill 系列：在相邻选中单位之间按 snap 步进插入新音符 ----
-    // 新音符为独立头节点，继承前一个单位的 type/color/angle/easing，坐标按缓动插值。
-    // 填的是 (x,y) 坐标，语义上是二维轨迹插值，故走 easingXY 的曲线对；旧 4 种
-    // 两轴同曲线，逐点等价于原来的单标量插值。
-    const fillPair = easingXY(
-      op === 'FillSI' ? 'sine-in'
-      : op === 'FillSO' ? 'sine-out'
-      : op === 'FillSIO' ? 'sine-io'
-      : 'linear',
-    );
-    const newNotes: NoteData[] = [];
-    for (let i = 0; i < selectedUnits.length - 1; i++) {
-      const a = selectedUnits[i];
-      const b = selectedUnits[i + 1];
-      const beatStep = snap;
-      let beat = Math.round((a.beat + beatStep) / beatStep) * beatStep;
-      while (beat < b.beat - 1e-6) {
-        const t = Math.max(0, Math.min(1, (beat - a.beat) / (b.beat - a.beat || 1)));
-        const nx = a.x + (b.x - a.x) * fillPair.x(t);
-        const ny = a.y + (b.y - a.y) * fillPair.y(t);
-        const note: NoteData = {
-          id: `fill-${Date.now().toString().slice(-5)}-${newNotes.length}-${i}`,
-          beat: Math.round(beat * 1000) / 1000,
-          x: Math.round(nx * 1000) / 1000,
-          y: Math.round(ny * 1000) / 1000,
-          type: a.type,
-          ...(a.color != null ? { color: a.color } : {}),
-          ...(a.angle != null ? { angle: a.angle } : {}),
-          ...(a.easing != null ? { easing: a.easing } : {}),
-        };
-        newNotes.push(note);
-        beat += beatStep;
-      }
-    }
-    if (newNotes.length > 0) {
-      const updatedNotes = [...chart.notes, ...newNotes].sort((a, b) => a.beat - b.beat);
-      onUpdateChart({ ...chart, notes: updatedNotes });
-    }
+    const result = runBatchOp({
+      chart,
+      selectedNoteIds,
+      selectedUnits,
+      snap,
+      currentBeat: playheadStore.getSnapshot().beat,
+      offsetAt: chainOffsetAt,
+      dsl: editorDsl,
+      targetLayerId,
+      easing,
+    }, op);
+    if (!result) return;
+    onUpdateChart({ ...chart, notes: result.notes });
+    if (result.selection !== undefined) onSelectNotes(result.selection);
   };
-
   /** 批量编辑弹窗的删除按钮：需二次确认。第一次点击武装，第二次执行。 */
   const handlePanelBatchDelete = () => {
     if (selectedUnits.length < 1) return;
@@ -2583,6 +2031,8 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     const scr = coordFrame === 'screen';
     return (
       <NoteFloatingToolbar
+        /* 切换选中单位时重挂载：丢弃输入框里属于上一个音符的草稿值 */
+        key={selectedNoteId ?? ''}
         viewMode={viewMode}
         selectedId={selectedNoteId ?? ''}
         beat={shownBeat}
@@ -2624,21 +2074,22 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     }
   };
 
-  const handleChartUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      const reader = new FileReader();
-      reader.onload = (evt) => {
-        const text = evt.target?.result as string;
-        const res = parseAndValidateChart(text);
-        if (res.valid && res.chart) {
-          onUpdateChart(res.chart, { reset: true, labelKey: 'editor.historyImport' });
-          setFileError(null);
-        } else {
-          setFileError(res.error || t('editor.fileParseError'));
-        }
-      };
-      reader.readAsText(file);
+  const handleChartUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    // 允许再次选同一个文件；未保存提示取消时也不会卡住 input 状态。
+    e.target.value = '';
+    if (!file) return;
+    try {
+      if (onBeforeImportJson && !(await onBeforeImportJson())) return;
+      const res = parseAndValidateChart(await file.text());
+      if (res.valid && res.chart) {
+        onUpdateChart(res.chart, { reset: true, labelKey: 'editor.historyImport' });
+        setFileError(null);
+      } else {
+        setFileError(res.error || t('editor.fileParseError'));
+      }
+    } catch (err) {
+      setFileError(err instanceof Error ? err.message : t('editor.fileParseError'));
     }
   };
 
@@ -2658,8 +2109,18 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     }
   };
 
-  const handleDownloadJson = () => {
-    const blob = new Blob([exportChartJson(chart)], { type: 'application/json' });
+  const handleDownloadJson = async () => {
+    const json = exportChartJson(chart);
+    if (onExportJson) {
+      try {
+        await onExportJson(json);
+        setFileError(null);
+      } catch (err) {
+        setFileError(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -3274,7 +2735,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
               {sectionOpen.timing && (
                 <div className="p-3 border-t border-white/10 space-y-3">
                   <div className="grid grid-cols-2 gap-2">
-                    <div><label className="text-[10px] text-white/50">{t('editor.bpmBase')}</label><NumField value={chart.metadata.bpm} placeholder="120" min={30} max={400} step={1} onCommit={(v) => handleUpdateMeta('bpm', v ?? 0)} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 font-mono" /></div>
+                    <div><label className="text-[10px] text-white/50">{t('editor.bpmBase')}</label><NumField value={chart.metadata.bpm} placeholder="120" min={30} max={999} step={1} onCommit={(v) => handleUpdateMeta('bpm', v ?? 0)} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 font-mono" /></div>
                     <div><label className="text-[10px] text-white/50">{t('editor.offsetSec')}</label><NumField value={chart.metadata.offset} placeholder="0" step="0.01" onCommit={(v) => handleUpdateMeta('offset', v ?? 0)} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 font-mono" /></div>
                   </div>
                   <div className="border-t border-white/10 pt-2">
@@ -3307,7 +2768,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                             <NumField
                               value={p.bpm}
                               placeholder="120"
-                              min={30} max={400} step={1}
+                              min={30} max={999} step={1}
                               onCommit={(v) => handleUpdateBpmPoint(idx, { bpm: v ?? 0 })}
                               className="w-16 glass-input border border-white/12 rounded px-1.5 py-0.5 text-cyan-200 font-mono"
                             />
@@ -3701,6 +3162,8 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
               Clicks on inputs/buttons are ignored so editing never jumps.
               The angle/easing row is boxed INSIDE, exactly like child nodes. */}
           <div
+            /* 切换音符时重挂载该行输入框，丢弃属于上一个音符的草稿值 */
+            key={`head-${selectedNote.id}`}
             onClick={(e) => { const el = e.target as HTMLElement; if (el.tagName === 'INPUT' || el.tagName === 'BUTTON') return; handleNodeClick(selectedNote.id, selectedNote.beat); }}
             className={`grid grid-cols-12 gap-1.5 items-center p-2 rounded-lg mb-1.5 text-xs font-mono ${
               selectedNoteId === selectedNote.id ? 'bg-cyan-500/15 border border-cyan-400/50' : 'glass-sub border-white/10'
@@ -3758,7 +3221,8 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
             const cl = liveDrag && liveDrag.id === `${selectedNote.id}#${i + 1}` ? liveDrag : null;
             return (
             <div
-              key={i}
+              /* 复合 key：换音符后即使子节点下标相同也重挂载，避免草稿串到新音符 */
+              key={`child-${selectedNote.id}-${i}`}
               onClick={(e) => { const el = e.target as HTMLElement; if (el.tagName === 'INPUT' || el.tagName === 'BUTTON') return; handleNodeClick(`${selectedNote.id}#${i + 1}`, sn.beat); }}
               className={`grid grid-cols-12 gap-1.5 items-center p-2 rounded-lg mb-1.5 text-xs font-mono ${
                 selectedNoteId === `${selectedNote.id}#${i + 1}` ? 'bg-cyan-500/15 border border-cyan-400/50' : 'glass-sub border-white/10'
@@ -3830,20 +3294,38 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
       {/* 2b. Batch Edit Panel — shown when the batch-edit condition is active.
           Reuses the same draggable container as the note chain editor. */}
       {batchEditActive && (() => {
-        const batchOpOptions: Array<{ value: BatchOp; label: string }> = [
-          { value: 'ToTap', label: t('editor.opToTap') },
-          { value: 'ToTouch', label: t('editor.opToTouch') },
-          { value: 'ToSlide', label: t('editor.opToSlide') },
-          { value: 'MkChain', label: t('editor.opMkChain') },
+        const batchActionOptions: Array<{ value: BatchAction; label: string }> = [
+          { value: 'ChangeType', label: t('editor.batchActChangeType') },
+          { value: 'MakeChain', label: t('editor.opMkChain') },
           { value: 'SplitChain', label: t('editor.opSplitChain') },
-          { value: 'FillL', label: t('editor.opFillL') },
-          { value: 'FillSI', label: t('editor.opFillSI') },
-          { value: 'FillSO', label: t('editor.opFillSO') },
-          { value: 'FillSIO', label: t('editor.opFillSIO') },
-          { value: 'FlipX', label: t('editor.flipX') },
-          { value: 'FlipY', label: t('editor.flipY') },
+          { value: 'Fill', label: t('editor.batchActFill') },
+          { value: 'Flip', label: t('editor.batchActFlip') },
+          { value: 'MoveLayer', label: t('editor.batchActMoveLayer') },
           { value: 'UseRule', label: t('editor.opUseRule') },
         ];
+        const layerParamOptions: Array<{ value: BatchParam; label: string }> = [
+          { value: '', label: t('editor.layer.defaultRoot') },
+          ...(chart.layers ?? []).map((l) => ({ value: l.id as BatchParam, label: l.name || l.id })),
+        ];
+        const batchParamOptions: Record<BatchAction, Array<{ value: BatchParam; label: string }>> = {
+          ChangeType: [
+            { value: 'Tap', label: 'Tap' },
+            { value: 'Touch', label: 'Touch' },
+            { value: 'Slide', label: 'Slide' },
+          ],
+          MakeChain: [],
+          SplitChain: [],
+          Fill: EASING_TYPES.map((e) => ({ value: e as BatchParam, label: e })),
+          Flip: [
+            { value: 'X', label: 'X' },
+            { value: 'Y', label: 'Y' },
+            { value: 'XY', label: t('editor.batchParamXY') },
+          ],
+          MoveLayer: layerParamOptions,
+          UseRule: [],
+        };
+        const params = batchParamOptions[batchAction];
+        const effectiveParam = params.some((p) => p.value === batchParam) ? batchParam : (params[0]?.value ?? 'None');
         const marqueeOptions: Array<{ value: MarqueeMode; label: string }> = [
           { value: 'normal', label: t('editor.mmNormal') },
           { value: 'add', label: t('editor.mmAdd') },
@@ -3880,16 +3362,39 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
               </button>
             </div>
 
-            {/* 功能下拉 + 执行按钮 */}
-            <div className="flex items-center gap-2 mb-2">
+            {/* 动作 + 参数 + 执行按钮 */}
+            <div className="grid grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-center gap-1.5 mb-2">
               <span className="text-[10px] text-white/60 font-mono shrink-0">{t('editor.batchOp')}</span>
-              <BatchOpStateful
-                value={batchOp}
-                options={batchOpOptions}
-                onSelect={(op) => setBatchOp(op)}
-                onExecute={(op) => applyBatchOp(op)}
-                executeLabel={t('editor.execute')}
+              <GlassDropdown<BatchAction>
+                value={batchAction}
+                options={batchActionOptions}
+                onChange={(v) => { setBatchAction(v); setBatchParam(DEFAULT_BATCH_PARAM[v]); }}
+                className="min-w-0"
+                accent="amber"
               />
+              <span className="text-[10px] text-white/60 font-mono shrink-0">{t('editor.batchParam')}</span>
+              {params.length > 0 ? (
+                <GlassDropdown<BatchParam>
+                  value={effectiveParam}
+                  options={params}
+                  onChange={setBatchParam}
+                  className="min-w-0"
+                  accent="amber"
+                />
+              ) : (
+                <span className="min-w-0 text-center text-[11px] text-white/30">—</span>
+              )}
+              <button
+                onClick={() => applyBatchOp(
+                  resolveBatchOp(batchAction, effectiveParam),
+                  batchAction === 'MoveLayer' ? String(effectiveParam) : undefined,
+                  batchAction === 'Fill' ? String(effectiveParam) : undefined,
+                )}
+                disabled={selectedUnits.length < 1}
+                className="shrink-0 px-3 py-1 rounded-lg border border-amber-400/40 bg-amber-500/20 text-amber-200 font-bold text-[11px] hover:bg-amber-500/35 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {t('editor.execute')}
+              </button>
             </div>
 
             {/* 克隆 / 删除动作按钮 */}
@@ -4106,8 +3611,7 @@ const EventRow: React.FC<EventRowProps> = ({ event, onSeek, onUpdate, onDelete }
                 value={event.speed}
                 placeholder="1"
                 step="any"
-                min={0.1}
-                max={5}
+                // 0 = 时停（滚动距离冻结但时间继续），负流速 = 倒流，均合法。
                 onCommit={(v) => onUpdate({ speed: v ?? undefined })}
                 className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 text-xs font-mono"
               />

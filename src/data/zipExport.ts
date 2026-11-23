@@ -20,7 +20,7 @@
  * 再 deflate 纯属浪费 CPU。
  */
 import { zipSync } from 'fflate';
-import { getFile } from './idb';
+import { readRefBlob } from './resourceRefs';
 import type { SongItem, DifficultyEntry } from '../types/beatmap';
 
 /** 单个待写文件。`blob` 为空时该条目被跳过。 */
@@ -154,7 +154,16 @@ async function toBytes(blob: Blob | null | undefined): Promise<Uint8Array | null
  */
 export function buildInfoJson(
   spec: SongZipSpec,
-  present: { audio: boolean; cover: boolean; storyboard: boolean; bgImage: boolean; bgVideo: boolean; assets: string[] },
+  present: {
+    audio: boolean;
+    cover: boolean;
+    storyboard: boolean;
+    bgImage: boolean;
+    bgVideo: boolean;
+    assets: string[];
+    /** 只列真正写进包里的难度，避免 info.json 指向不存在的谱面文件。 */
+    difficulties: Array<{ name: string; level?: number; path: string }>;
+  },
 ): string {
   const info: Record<string, unknown> = {
     title: spec.title,
@@ -169,8 +178,8 @@ export function buildInfoJson(
   if (present.bgVideo && spec.bgVideoPath) info.bgVideo = spec.bgVideoPath;
   if (present.storyboard) info.storyboard = spec.storyboardPath;
   if (present.assets.length) info.assets = present.assets;
-  info.difficulties = spec.difficulties.map((d) => {
-    const o: Record<string, unknown> = { name: d.name, chartFile: d.file.path };
+  info.difficulties = present.difficulties.map((d) => {
+    const o: Record<string, unknown> = { name: d.name, chartFile: d.path };
     if (typeof d.level === 'number') o.level = d.level;
     return o;
   });
@@ -212,17 +221,21 @@ export async function buildSongZip(spec: SongZipSpec): Promise<BuiltZip> {
     put(spec.coverPath, spec.cover, false, true),
     put(spec.storyboardPath, spec.storyboard, true, true),
   ]);
-  if (spec.bgImagePath) await put(spec.bgImagePath, spec.bgImage, false, true);
-  if (spec.bgVideoPath) await put(spec.bgVideoPath, spec.bgVideo, false, true);
-  for (const d of spec.difficulties) await put(d.file.path, d.file.blob, true, false);
+  // 以实际写入结果为准：optional 条目缺失不进 skipped，不能再用 skipped 反推。
+  const bgImageOk = spec.bgImagePath ? await put(spec.bgImagePath, spec.bgImage, false, true) : false;
+  const bgVideoOk = spec.bgVideoPath ? await put(spec.bgVideoPath, spec.bgVideo, false, true) : false;
+  const writtenDiffs: Array<{ name: string; level?: number; path: string }> = [];
+  for (const d of spec.difficulties) {
+    if (await put(d.file.path, d.file.blob, true, false)) {
+      writtenDiffs.push({ name: d.name, level: d.level, path: d.file.path });
+    }
+  }
 
   // assets 最后写：需要在知道哪些真的落地之后才生成 info.json
   const presentAssets: string[] = [];
   for (const a of spec.assets) {
     if (await put(a.path, a.blob, true, false)) presentAssets.push(a.path);
   }
-  const bgImageOk = spec.bgImagePath ? !skipped.includes(spec.bgImagePath) : false;
-  const bgVideoOk = spec.bgVideoPath ? !skipped.includes(spec.bgVideoPath) : false;
 
   const infoJson = buildInfoJson(spec, {
     audio: audioOk,
@@ -231,6 +244,7 @@ export async function buildSongZip(spec: SongZipSpec): Promise<BuiltZip> {
     bgImage: bgImageOk,
     bgVideo: bgVideoOk,
     assets: presentAssets,
+    difficulties: writtenDiffs,
   });
   files[`${dir}/info.json`] = [enc.encode(infoJson), { level: 6 }];
 
@@ -240,18 +254,9 @@ export async function buildSongZip(spec: SongZipSpec): Promise<BuiltZip> {
 }
 
 /** 歌曲字段 → 导出描述；`chartOverride` 用于编辑器里导出"当前未保存的谱面"。 */
-/** 读取引用（idb://… 或 http(s) URL）对应的 Blob；非本地引用或失败返回 null。 */
+/** 读取引用（idb://… / http(s) / blob: / 相对路径）对应的 Blob；失败返回 null。 */
 async function blobOfRef(ref: string | undefined): Promise<Blob | null> {
-  if (!ref) return null;
-  if (ref.startsWith('idb://')) {
-    try {
-      return await getFile(ref.slice('idb://'.length));
-    } catch {
-      return null;
-    }
-  }
-  // 在线引用：跨域且可能很大，导出时跳过（info.json 里也不会写它）。
-  return null;
+  return readRefBlob(ref);
 }
 
 /** 打包并触发浏览器下载。 */

@@ -142,7 +142,8 @@ export default function FloatingActionBar(props: FloatingActionBarProps) {
     if (expandedItem && expandedItem.type === 'song') {
       items = [
         { key: 'importChart', label: t('fab.importChart'), icon: <FileJson size={18} />, onClick: () => pick('chart') },
-        // 本地库歌曲才给"导出 zip"：在线曲的资源在远端服务器，打出来的包是空的。
+        // 卡片级导出只给本地库歌曲：在线曲要先把远端媒体逐个抓成 Blob，
+        // 代价高且易受跨域限制；编辑器内的「导出 zip」已能带上已加载的媒体。
         ...(onExportZip
           ? [{ key: 'exportZip', label: exportingZip ? t('fab.exportingZip') : t('songcard.exportZip'), icon: <FileArchive size={18} />, onClick: onExportZip }]
           : []),

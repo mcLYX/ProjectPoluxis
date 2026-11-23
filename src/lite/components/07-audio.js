@@ -365,45 +365,80 @@
     var self = this;
     if (this.useHtml5) {
       var audioEl = document.createElement('audio');
+      /* WebKit 531 (Safari 4) 只认 autobuffer，没有 preload —— 两个都设。
+       * 缺了 autobuffer 时老 WebKit 可能不做主动缓冲，progress/loadeddata 一个都不来。 */
       try { audioEl.preload = 'auto'; } catch (e) {}
-      attachMediaEl(audioEl);
-      audioEl.src = url;
+      try { audioEl.setAttribute('autobuffer', 'autobuffer'); } catch (e0) {}
       audioEl.volume = this.musicVolume;
-      try { audioEl.load(); } catch (e2) {}
+
+      /* Safari 4 (WebKit 531) 实测 createElement('audio') 得到的元素没有媒体接口：
+       * readyState/networkState/buffered 全 undefined，媒体事件零触发。此时再多的监听
+       * 和轮询也等不到结果，只会 45s 后误报"网络较慢"。直接降级，别空等。 */
+      if (typeof audioEl.readyState !== 'number' || typeof audioEl.canPlayType !== 'function') {
+        if (onError) onError(new Error(L('errAudioLoad') + ' (no media interface)'));
+        return;
+      }
+
       var done = false;
       var timer = 0;
-      var armTimer = function () {
+      var poll = 0;
+      function cleanup() {
+        if (timer) { window.clearTimeout(timer); timer = 0; }
+        if (poll) { window.clearInterval(poll); poll = 0; }
+      }
+      function succeed() {
+        if (done) return;
+        done = true; cleanup();
+        self.htmlAudioEl = audioEl;
+        self.hasUploadedAudio = true; self.uploadedLocal = false; self.forceSynth = false;
+        if (onLoad) onLoad({ duration: audioEl.duration || 0 });
+      }
+      function fail(err) {
+        if (done) return;
+        done = true; cleanup();
+        if (onError) onError(err);
+      }
+      function armTimer() {
         if (done) return;
         if (timer) window.clearTimeout(timer);
         timer = window.setTimeout(function () {
-          if (done) return;
-          done = true;
-          if (onError) onError(new Error(L('errTimeout')));
+          fail(new Error(L('errTimeout')));
         }, HTML5_AUDIO_IDLE_MS);
-      };
-      var bump = function () { armTimer(); };
-      audioEl.addEventListener('progress', bump);
-      audioEl.addEventListener('loadeddata', bump);
-      var onReady = function () {
-        if (done) return;
-        done = true;
-        if (timer) window.clearTimeout(timer);
-        self.htmlAudioEl = audioEl;
-        /* 服务器音频：用完即弃 */
-        self.hasUploadedAudio = true; self.uploadedLocal = false; self.forceSynth = false;
-        if (onLoad) onLoad({ duration: audioEl.duration || 0 });
-      };
-      audioEl.addEventListener('loadedmetadata', onReady);
-      audioEl.addEventListener('canplay', onReady);
+      }
+      function onProgressEvent() { armTimer(); }
+
+      /* 监听器先挂、src / load 后设：避免资源就绪过快时事件在监听前派发被漏掉。 */
+      audioEl.addEventListener('progress', onProgressEvent);
+      audioEl.addEventListener('loadeddata', onProgressEvent);
+      audioEl.addEventListener('loadedmetadata', succeed);
+      audioEl.addEventListener('canplay', succeed);
       audioEl.addEventListener('error', function () {
-        if (done) return;
-        done = true;
-        if (timer) window.clearTimeout(timer);
         /* 带上 code：1 中断 / 2 网络 / 3 解码 / 4 格式不支持，便于区分失败原因 */
         var code = audioEl.error ? audioEl.error.code : 0;
-        if (onError) onError(new Error(L('errAudioLoad') + (code ? ' (code ' + code + ')' : '')));
+        fail(new Error(L('errAudioLoad') + (code ? ' (code ' + code + ')' : '')));
       });
+
+      attachMediaEl(audioEl);
       armTimer();
+
+      /* 事件模型兜底：部分老 WebKit 对动态创建的 <audio> 不派发上述事件（或在监听器
+       * 挂上前就派发完了）。轮询 readyState —— HAVE_CURRENT_DATA(2) 足以读 duration
+       * 并开播。轮询本身不重置超时计时器，避免资源卡死时永远不报错。 */
+      poll = window.setInterval(function () {
+        if (done) { cleanup(); return; }
+        try {
+          if (audioEl.readyState >= 2) { succeed(); return; }
+          if (audioEl.error) {
+            var code = audioEl.error.code || 0;
+            fail(new Error(L('errAudioLoad') + (code ? ' (code ' + code + ')' : '')));
+            return;
+          }
+        } catch (e1) {}
+      }, 200);
+
+      /* src / load 放到最后，确保上面的事件与轮询两条路都已就位。 */
+      audioEl.src = url;
+      try { audioEl.load(); } catch (e2) {}
       return;
     }
     this.decodeAudioUrl(url, function (buffer) {

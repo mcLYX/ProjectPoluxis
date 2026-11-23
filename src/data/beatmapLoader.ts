@@ -126,10 +126,13 @@ export function parseDifficultyMeta(raw: string): { name: string; level: number 
 export function resolveBeatmapUrl(url?: string): string {
   if (!url) return '';
   if (url.startsWith('idb://')) {
+    // 缓存未命中返回空串：把裸 idb:// 交给 fetch/<img> 只会得到 404。
+    // 需要异步读库的调用方请用 resolveRefForUse。
     const id = url.slice('idb://'.length);
-    return getCachedIdbUrl(id) || url;
+    return getCachedIdbUrl(id) || '';
   }
   if (/^https?:\/\//.test(url) || url.startsWith('blob:')) return url;
+  if (url.startsWith('embedded://')) return '';
   return `${BASE_URL}${url.replace(/^\//, '')}`;
 }
 
@@ -371,11 +374,36 @@ export async function loadOnlineManifest(baseUrl: string, timeoutMs = 8000): Pro
 
 // ---------- 装配主页面 manifest（内置 · 在线 · 本地） ----------
 
+/**
+ * 运行期视图：把曲目里的 `idb://` 换成已缓存的 blob URL，供「当前谱面来源快照」使用。
+ * 与 `resolveNode` 的区别是**解析不到时保留原引用**而不是置空 —— 快照不能因为
+ * 一次缓存未命中就丢掉音频/封面，否则再次进入编辑器会退化成无音频。
+ */
+export function resolveSongRefsForRuntime(song: SongItem): SongItem {
+  const pick = (ref?: string): string | undefined => {
+    if (!ref || !ref.startsWith('idb://')) return ref;
+    return getCachedIdbUrl(ref.slice('idb://'.length)) || ref;
+  };
+  const assets = song.assets
+    ? Object.fromEntries(Object.entries(song.assets).map(([k, v]) => [k, pick(v) ?? v]))
+    : undefined;
+  return {
+    ...song,
+    audio: pick(song.audio) ?? '',
+    cover: pick(song.cover) ?? '',
+    bgImage: pick(song.bgImage),
+    bgVideo: pick(song.bgVideo),
+    storyboard: pick(song.storyboard),
+    assets,
+    difficulties: song.difficulties.map((d) => ({ ...d, chartFile: pick(d.chartFile) ?? d.chartFile })),
+  };
+}
+
 function resolveRef(url?: string): string {
   if (!url) return '';
   if (url.startsWith('idb://')) {
     const id = url.slice('idb://'.length);
-    return getCachedIdbUrl(id) || url;
+    return getCachedIdbUrl(id) || '';
   }
   return url;
 }
@@ -391,6 +419,9 @@ function resolveNode(n: BeatmapItem): BeatmapItem {
     bgImage: n.bgImage ? resolveRef(n.bgImage) : undefined,
     bgVideo: n.bgVideo ? resolveRef(n.bgVideo) : undefined,
     storyboard: n.storyboard ? resolveRef(n.storyboard) : undefined,
+    assets: n.assets
+      ? Object.fromEntries(Object.entries(n.assets).map(([k, v]) => [k, resolveRef(v)]))
+      : undefined,
     difficulties: n.difficulties.map((d) => ({ ...d, chartFile: resolveRef(d.chartFile) })),
   };
 }
@@ -418,6 +449,9 @@ function collectLocalRefs(albums: AlbumItem[]): string[] {
       if (n.bgImage?.startsWith('idb://')) refs.push(n.bgImage);
       if (n.bgVideo?.startsWith('idb://')) refs.push(n.bgVideo);
       if (n.storyboard?.startsWith('idb://')) refs.push(n.storyboard);
+      Object.values(n.assets ?? {}).forEach((ref) => {
+        if (ref?.startsWith('idb://')) refs.push(ref);
+      });
       n.difficulties.forEach((d) => {
         if (d.chartFile?.startsWith('idb://')) refs.push(d.chartFile);
       });

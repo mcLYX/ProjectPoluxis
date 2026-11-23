@@ -30,6 +30,37 @@ export interface EditorLaunchInfo {
   /** 当前选中的难度索引，-1 表示无难度。 */
   selectedDiffIndex: number;
   difficultiesCount: number;
+  /** 完整曲目快照：保存到本地时据此把音频/封面/背景/故事板等资源成套实体化。 */
+  song?: SongItem;
+}
+
+/**
+ * 会话级谱面来源快照：从游玩或编辑器入口建立，直到游玩/编辑另一首才重置。
+ * 保存到本地与导出 zip 都读取它，避免再靠 `editorTarget` 的零散字段猜测来源。
+ */
+export interface ChartOrigin {
+  source: BeatmapSource;
+  albumId?: string | null;
+  songId?: string;
+  /** 完整曲目快照（含 audio/cover/bgImage/bgVideo/storyboard/assets/onlineUrls）。 */
+  song?: SongItem;
+  chartFile?: string;
+  diffName?: string;
+  selectedDiffIndex: number;
+  /** 首次「保存到本地」后锁定；此后保存固定覆盖该曲目该难度，不再新建。 */
+  saveTarget?: { albumId: string; songId: string; diffName: string };
+}
+
+/** 编辑器内存里可覆盖到保存/导出的媒体（不依赖库中已存在的 song）。 */
+export interface SongMediaOverrides {
+  audio?: Blob | null;
+  cover?: Blob | null;
+  bgImage?: Blob | null;
+  bgVideo?: Blob | null;
+  storyboard?: Blob | null;
+  assets?: Record<string, Blob | null>;
+  /** 按难度下标提供实时谱面 JSON（编辑器当前内容）；缺省时沿用原引用。 */
+  chartJson?: Record<number, string>;
 }
 
 export interface SongItem {

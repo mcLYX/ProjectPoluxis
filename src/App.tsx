@@ -19,19 +19,22 @@ import { createPointerBridge } from './utils/storyboardPointerBridge';
 import { dirOfUrl, isFetchableAssetBase, resolveAssetPath } from './utils/storyboardAssets';
 import { SongSelect, SongSelectNavState, ResultInfo } from './components/SongSelect';
 import { OrientationHint } from './components/OrientationHint';
+import { ConfirmDialog, type ConfirmAction } from './components/ConfirmDialog';
 import { TimingBar, type TimingBarHandle, type TimingMarker } from './components/TimingBar';
 import { DEMO_CHARTS } from './data/demoCharts';
 import { storeFile, storeFileDedup, getFile, generateId } from './data/idb';
-import { getAlbumById, createAlbum, addSong, findSongById, findAlbumTitleForSong, addDifficultyToSong, updateDifficultyOfSong, updateSongById } from './data/libraryStore';
-import { resolveBeatmapUrl, parseDifficultyMeta, resolveStoryboardUrl, resolveCoverUrl } from './data/beatmapLoader';
+import { ensureAlbumById, upsertSongInAlbum, findSongById, findAlbumTitleForSong, addDifficultyToSong, updateDifficultyOfSong, updateSongById } from './data/libraryStore';
+import { resolveBeatmapUrl, parseDifficultyMeta, resolveStoryboardUrl, resolveCoverUrl, resolveSongBgMedia, resolveSongRefsForRuntime, loadChartForDifficulty } from './data/beatmapLoader';
 import { specFromChart, downloadSongZip, audioExtOf } from './data/zipExport';
+import { materializeSong, readRefBlob, resolveRefForUse } from './data/resourceRefs';
+import { clearEditorDraft, loadEditorDraft, saveEditorDraft } from './data/editorDraft';
 import type { SkinTextureSet, SkinImageSet } from './types/game';
 import { qualityStore, useQuality } from './qualityStore';
 import { playheadStore } from './playheadStore';
 import { selectionStore, useSelection } from './selectionStore';
 import { ChartData, GameStats, JudgementFeedback, NoteData } from './types/game';
 import { getSkin, loadSkinImages, loadSkinTextures } from './data/skinStore';
-import type { EditorLaunchInfo, SongItem } from './types/beatmap';
+import type { ChartOrigin, EditorLaunchInfo, SongItem } from './types/beatmap';
 import { calculateNoteScore, calculateRank } from './utils/scoring';
 import { clampInt } from './utils/math';
 import {
@@ -63,6 +66,41 @@ import {
  * 只影响 UI 刷新时机，不影响判定与计分（缓冲按原顺序批量应用）。
  */
 const JUDGEMENT_FLUSH_MS = 33;
+
+interface EditorDialogState {
+  title: string;
+  message: string;
+  actions: ConfirmAction[];
+}
+
+interface EditorResumeSnapshot {
+  origin: ChartOrigin;
+  chart: ChartData;
+  baselineJson: string;
+  lastDraftJson: string;
+  dirty: boolean;
+  audioRef: string | null;
+  customAudioFile: File | null;
+  hasCustomAudio: boolean;
+  bg?: { image?: string; video?: string };
+  story?: string;
+  media: Partial<SongItem>;
+  target: EditorLaunchInfo | null;
+}
+
+/** 同一谱面来源才允许复用内存快照，避免把 A 谱面的修改带到 B 谱面。 */
+function editorOriginKey(origin: ChartOrigin): string {
+  return [
+    origin.source,
+    origin.albumId ?? '',
+    origin.songId ?? '',
+    origin.chartFile ?? '',
+    origin.diffName ?? '',
+    origin.selectedDiffIndex,
+  ].join('|');
+}
+
+const AUTOSAVE_INTERVAL_MS = 5 * 60 * 1000;
 
 // =============== HUD color helpers (driven by per-chart bgScheme) ===============
 function hexToRgb(hex: string): { r: number; g: number; b: number } {
@@ -241,6 +279,27 @@ export function App() {
   const editorMediaRef = useRef<Partial<SongItem>>({});
   /** 由卡片发起谱面编辑/新建时的上下文；为 null 表示自由编辑器（保存至 Editor 专辑）。 */
   const [editorTarget, setEditorTarget] = useState<EditorLaunchInfo | null>(null);
+  /**
+   * 会话级来源快照：游玩或编辑器入口写入，保存/导出读取。
+   * 用 ref 而非 state：它只在动作发生时要读，不参与渲染。
+   */
+  const chartOriginRef = useRef<ChartOrigin | null>(null);
+
+  /** 退出编辑器时保留的内存快照，供同来源再次进入时恢复旧行为。 */
+  const editorResumeRef = useRef<EditorResumeSnapshot | null>(null);
+  const bgMediaRef = useRef(bgMedia); bgMediaRef.current = bgMedia;
+  const storyUrlRef = useRef(storyUrl); storyUrlRef.current = storyUrl;
+  const editorTargetRef = useRef(editorTarget); editorTargetRef.current = editorTarget;
+
+  /** 编辑器自动暂存：基线是最近一次手动保存/导出的谱面，自动暂存不清除脏标记。 */
+  const editorActiveRef = useRef(false);
+  const editorDirtyRef = useRef(false);
+  const editorBaselineJsonRef = useRef<string | null>(null);
+  const editorLastDraftJsonRef = useRef<string | null>(null);
+  const autosavingRef = useRef(false);
+  const [editorDialog, setEditorDialog] = useState<EditorDialogState | null>(null);
+  const dialogResolveRef = useRef<((value: string) => void) | null>(null);
+
   const [appToast, setAppToast] = useState<string | null>(null);
   const appToastTimer = useRef<number | null>(null);
   const showAppToast = useCallback((msg: string) => {
@@ -250,6 +309,22 @@ export function App() {
     if (appToastTimer.current) window.clearTimeout(appToastTimer.current);
     appToastTimer.current = window.setTimeout(() => setAppToast(null), 2600);
   }, []);
+
+  const askEditorDialog = useCallback((state: EditorDialogState): Promise<string> => {
+    dialogResolveRef.current?.('cancel');
+    return new Promise((resolve) => {
+      dialogResolveRef.current = resolve;
+      setEditorDialog(state);
+    });
+  }, []);
+  const chooseEditorDialog = useCallback((value: string) => {
+    const resolve = dialogResolveRef.current;
+    dialogResolveRef.current = null;
+    setEditorDialog(null);
+    resolve?.(value);
+  }, []);
+  useEffect(() => () => dialogResolveRef.current?.('cancel'), []);
+
   const [gameState, setGameState] = useState<'menu' | 'playing' | 'paused' | 'editor'>('menu');
   const gameStateRef = useRef(gameState);
   useEffect(() => { gameStateRef.current = gameState; }, [gameState]);
@@ -289,6 +364,7 @@ export function App() {
   // 模糊背景仍能透视后面的场景；首屏菜单仍不加载 three（未预热 → 不挂载）。
   const [rendererWarmed, setRendererWarmed] = useState<{ d3: boolean; d2: boolean }>({ d3: false, d2: false });
   const [hasCustomAudio, setHasCustomAudio] = useState(false);
+  const hasCustomAudioRef = useRef(hasCustomAudio); hasCustomAudioRef.current = hasCustomAudio;
   const [songSelectState, setSongSelectState] = useState<SongSelectNavState | null>(null);
   // Stable identity so SongSelect's state-sync useEffect doesn't loop on every
   // render (an inline arrow here would change every render → infinite updates).
@@ -417,6 +493,19 @@ export function App() {
   const currentChartRef = useRef(currentChart);
   currentChartRef.current = currentChart;
 
+  const markEditorDirty = useCallback(() => {
+    if (!editorActiveRef.current || !editorBaselineJsonRef.current) return;
+    editorDirtyRef.current = exportChartJson(currentChartRef.current) !== editorBaselineJsonRef.current;
+  }, []);
+  /** 手动保存/导出成功后调用：重置脏标记与自动暂存基线，并删除暂存文件。 */
+  const markChartPersisted = useCallback((json?: string) => {
+    const next = json ?? exportChartJson(currentChartRef.current);
+    editorBaselineJsonRef.current = next;
+    editorLastDraftJsonRef.current = next;
+    editorDirtyRef.current = false;
+    return clearEditorDraft().catch((err) => console.warn('清除自动暂存失败', err));
+  }, []);
+
   /* ---------------- 谱面修改的撤销 / 重做 ----------------
    * 把 `setCurrentChart` 包装成**唯一的谱面提交入口**：它在写 React state 的同时
    * 把修改后的完整谱面记进历史。于是已有的 9 处写入点几乎无需改动也不会漏。
@@ -443,6 +532,7 @@ export function App() {
     if (next === prev) return;
     currentChartRef.current = next;
     setChartState(next);
+    markEditorDirty();
     if (opts.reset) {
       chartHistoryStore.reset(next, opts.labelKey);
       return;
@@ -455,13 +545,14 @@ export function App() {
       detail: opts.detail ?? info?.detail,
       breakCoalesce: opts.breakCoalesce,
     });
-  }, []);
+  }, [markEditorDirty]);
 
   /** 撤销/重做/跳转时把目标谱面写回 React，并清掉已失效的选中项。 */
   useEffect(() => {
     chartHistoryStore.setApplyHandler((chart) => {
       currentChartRef.current = chart;
       setChartState(chart);
+      markEditorDirty();
       const ids = filterValidSelectionIds(chart, selectionStore.getSnapshot().ids);
       selectionStore.setIds(ids);
       selectionStore.setFocus(ids.length === 1 ? ids[0] : null);
@@ -470,7 +561,7 @@ export function App() {
     if (gameState === 'editor' && chartHistoryStore.getSnapshot().steps.length === 0) {
       chartHistoryStore.reset(currentChartRef.current);
     }
-  }, [gameState]);
+  }, [gameState, markEditorDirty]);
   useEffect(() => () => chartHistoryStore.setApplyHandler(null), []);
 
   // —— 图层（Layer）编辑态 ——
@@ -809,7 +900,10 @@ export function App() {
     return resolveAssetPath(relPath, base);
   }, [songAssetBase, storyUrl]);
 
-  const handleStartGame = useCallback((chartData: ChartData = currentChart, useCustomAudio = hasCustomAudio, songId?: string, scoreKey?: string, diffName?: string, bgMedia?: { image?: string; video?: string }, storyboardUrl?: string, assetBase?: string, assets?: Record<string, string>) => {
+  const handleStartGame = useCallback((chartData: ChartData = currentChart, useCustomAudio = hasCustomAudio, songId?: string, scoreKey?: string, diffName?: string, bgMedia?: { image?: string; video?: string }, storyboardUrl?: string, assetBase?: string, assets?: Record<string, string>, origin?: ChartOrigin) => {
+    // 记下来源快照：游玩退出后经头像/FAB 进入编辑器时，据此加载同一首谱面与音频。
+    // 重开/试玩等「同一首继续」的调用不带 origin，此时保留既有快照。
+    if (origin) chartOriginRef.current = origin;
     // Reset the end-of-song lock BEFORE the fade-out timer starts, so the
     // player can pause during the lead-in of the *next* song if they want.
     songEndedRef.current = false;
@@ -1003,6 +1097,25 @@ export function App() {
   }, []);
 
   const handleReturnToMenu = useCallback(() => {
+    // 离开编辑器时留一份内存快照：同来源再次进入可直接恢复旧行为。
+    if (editorActiveRef.current && currentChartRef.current) {
+      const chartJson = exportChartJson(currentChartRef.current);
+      editorResumeRef.current = {
+        origin: chartOriginRef.current ?? { source: 'local', selectedDiffIndex: -1 },
+        chart: currentChartRef.current,
+        baselineJson: editorBaselineJsonRef.current ?? chartJson,
+        lastDraftJson: editorLastDraftJsonRef.current ?? chartJson,
+        dirty: editorDirtyRef.current,
+        audioRef: currentAudioRefRef.current,
+        customAudioFile: customAudioFileRef.current,
+        hasCustomAudio: hasCustomAudioRef.current,
+        bg: bgMediaRef.current,
+        story: storyUrlRef.current,
+        media: { ...editorMediaRef.current },
+        target: editorTargetRef.current,
+      };
+    }
+    editorActiveRef.current = false;
     if (transitionTimerRef.current) {
       window.clearTimeout(transitionTimerRef.current);
       transitionTimerRef.current = null;
@@ -1029,29 +1142,6 @@ export function App() {
     }, 200);
   }, []);
 
-  // Open Visual Chart Editor directly in Gameplay
-  const handleOpenVisualEditor = useCallback(() => {
-    globalAudio.stop();
-    if (countdownTimerRef.current) {
-      window.clearInterval(countdownTimerRef.current);
-      countdownTimerRef.current = null;
-    }
-    setCountdownVal(null);
-    setGameTime(0);
-    setPlaySession((s) => s + 1);
-    selectionStore.setFocus(null);
-    setEditorPreviewPlaying(false);
-    setEditorTarget(null);
-    // 图层隔离必须跟着谱面走：上一个谱面选中的图层 id 在新谱面里通常不存在，
-    // editorChart 会把所有音符滤掉 → "打开新谱面却什么都不显示"。回到总览。
-    setEditorLayerId(null);
-    customAudioFileRef.current = null;
-    currentAudioRefRef.current = null;
-    // 自由编辑器 = 打开最近游玩的谱面：故事板/背景媒体**保留**（不清 storyUrl）。
-    editorMediaRef.current = {};
-    setGameState('editor');
-  }, []);
-
   // 依据谱面引用（idb:// 或 URL 路径）加载 ChartData；失败返回 null。
   const loadChartFromRef = async (chartFile: string, signal?: AbortSignal): Promise<ChartData | null> => {
     let text: string | null = null;
@@ -1070,29 +1160,25 @@ export function App() {
     return r.valid && r.chart ? r.chart : null;
   };
 
-  // 加载编辑器对应的音乐：本地（idb://）读取 blob 生成临时 URL，其余按 URL 加载。
+  // 加载编辑器对应的音乐。
   // 返回**是否成功加载了真实音频**（决定编辑器预览/试玩走音频还是合成器）。
   // 失败时给出用户可见提示 + 带引用形状的诊断日志。
   const loadEditorAudio = async (audio?: string): Promise<boolean> => {
     if (!audio) return false;
     try {
-      if (audio.startsWith('idb://')) {
-        const blob = await getFile(audio.slice('idb://'.length));
-        if (!blob) {
-          console.warn('[editor] 音频 idb 引用无效（库中无此文件）：', audio);
-          setAppToast('编辑器音频加载失败：本地音频引用不存在');
-          return false;
-        }
-        const url = URL.createObjectURL(blob);
-        await globalAudio.loadAudioURL(url);
-        return true;
+      /* 必须解析成**稳定**的 URL：`idb://` 若每次新建 createObjectURL，得到的串
+       * 都不一样，AudioManager 按 URL 的 bufferCache 必然不命中 → 重新解码整首。
+       * resolveRefForUse 走 idbUrlCache，同一文件拿回同一个 blob URL。 */
+      const url = await resolveRefForUse(audio);
+      if (!url) {
+        console.warn('[editor] 音频引用无法解析：', audio);
+        setAppToast('编辑器音频加载失败：音频引用不存在');
+        return false;
       }
-      const url = resolveBeatmapUrl(audio);
-      if (url) {
-        await globalAudio.loadAudioURL(url);
-        return true;
-      }
-      return false;
+      // 当前激活的就是这份音频（如游玩结束直接进编辑器）：无需再走一遍加载。
+      if (globalAudio.getActiveURL?.() === url) return true;
+      await globalAudio.loadAudioURL(url);
+      return true;
     } catch (e) {
       console.error('加载编辑器音频失败', { audio }, e);
       setAppToast('编辑器音频加载失败，详见控制台');
@@ -1100,8 +1186,31 @@ export function App() {
     }
   };
 
-  // 由卡片发起谱面编辑/新建：加载或生成谱面并进入编辑器。
-  const handleLaunchChartEditor = useCallback(async (info: EditorLaunchInfo) => {
+  /** 来源快照 → 渲染用入口信息（两者由同一次入口写入，避免字段各说各话）。 */
+  const originToInfo = (origin: ChartOrigin): EditorLaunchInfo => ({
+    mode: origin.diffName ? 'edit' : 'new',
+    albumId: origin.albumId ?? null,
+    songId: origin.songId,
+    songTitle: origin.song?.title ?? '',
+    songArtist: origin.song?.artist ?? '',
+    bpm: origin.song?.bpm ?? 120,
+    accentColor: origin.song?.accentColor,
+    source: origin.source,
+    chartFile: origin.chartFile,
+    diffName: origin.diffName,
+    audio: origin.song?.audio,
+    storyboard: origin.song?.storyboard,
+    selectedDiffIndex: origin.selectedDiffIndex,
+    difficultiesCount: origin.song?.difficulties.length ?? 0,
+    song: origin.song,
+  });
+
+  /**
+   * 统一编辑器入口：谱面与音频**成对**加载完再一次性提交状态。
+   * 三条入口（选歌卡片 / 右下角 FAB / 游玩退出后的头像菜单）都走这里，
+   * 杜绝「谱为 a、音频为 b」这类中间态。
+   */
+  const openEditorWithContext = useCallback(async (origin: ChartOrigin) => {
     globalAudio.stop();
     if (countdownTimerRef.current) {
       window.clearInterval(countdownTimerRef.current);
@@ -1113,49 +1222,185 @@ export function App() {
     selectionStore.setFocus(null);
     setEditorPreviewPlaying(false);
 
-    // 取消上一次可能仍在飞行的谱面加载，避免快速重入时旧请求后到覆盖新谱面（P2-9）。
+    // 取消上一次可能仍在飞行的谱面加载，避免快速重入时旧请求后到覆盖新谱面。
     loadChartAbortRef.current?.abort();
     const chartLoadCtrl = new AbortController();
     loadChartAbortRef.current = chartLoadCtrl;
 
-    let chart: ChartData | null = null;
-    if (info.mode === 'edit' && info.chartFile) {
-      try {
-        chart = await loadChartFromRef(info.chartFile, chartLoadCtrl.signal);
-      } catch (e) {
-        // 被更新的加载或卸载取消：放弃本次后续状态写入，保留既有状态。
-        if (chartLoadCtrl.signal.aborted) return;
-        chart = null;
+    /* 同来源的「退出 → 再进入」直接恢复内存快照（旧行为）：
+     * 不从 IDB 重读谱面、不覆盖音频，也不弹自动暂存提示。 */
+    const resume = editorResumeRef.current;
+    if (resume && editorOriginKey(resume.origin) === editorOriginKey(origin)) {
+      editorBaselineJsonRef.current = resume.baselineJson;
+      editorLastDraftJsonRef.current = resume.lastDraftJson;
+      editorDirtyRef.current = resume.dirty;
+      editorActiveRef.current = true;
+      if (resume.chart !== currentChartRef.current) {
+        setCurrentChart(resume.chart, { reset: true, labelKey: 'editor.historyLoadChart' });
       }
-      if (!chart) chart = buildLaunchChart(info, false);
-    } else {
-      // 新建谱面：空白谱面（不再使用模板）。
-      chart = buildLaunchChart(info, false);
+      setBgMedia(resume.bg);
+      setStoryUrl(resume.story);
+      editorMediaRef.current = resume.media;
+      currentAudioRefRef.current = resume.audioRef;
+      customAudioFileRef.current = resume.customAudioFile;
+      setHasCustomAudio(resume.hasCustomAudio);
+      setEditorTarget(resume.target ?? originToInfo(origin));
+      setEditorLayerId(null);
+      chartOriginRef.current = origin;
+      setGameState('editor');
+      return;
     }
+    // 换了谱面：旧的内存快照不再适用。
+    editorResumeRef.current = null;
 
-    // 加载对应音乐，使编辑器可预览/播放（内置/在线走 URL，本地走 idb://）。
-    // 返回值决定预览/试玩走真实音频还是合成器（见下方 setHasCustomAudio）。
-    const editorHasAudio = await loadEditorAudio(info.audio);
+    /* 进入前先问是否恢复自动暂存。它可能与本次要打开的谱面不同，所以必须在
+     * 谱面加载/基线建立之前决定，加载后把原谱面留在「未保存」状态。 */
+    let draftChart: ChartData | null = null;
+    let draftJson: string | null = null;
+    const draft = await loadEditorDraft().catch((err) => {
+      console.warn('读取自动暂存失败', err);
+      return null;
+    });
+    if (chartLoadCtrl.signal.aborted) return;
+    if (draft) {
+      const choice = await askEditorDialog({
+        title: t('editor.draftFoundTitle'),
+        message: t('editor.draftFoundMsg', {
+          time: draft.savedAt ? new Date(draft.savedAt).toLocaleString() : '--',
+          title: draft.title || 'Untitled',
+        }),
+        actions: [
+          { value: 'load', label: t('editor.draftLoad'), tone: 'primary' },
+          { value: 'discard', label: t('editor.draftDiscard'), tone: 'danger' },
+          { value: 'cancel', label: t('common.cancel') },
+        ],
+      });
+      if (chartLoadCtrl.signal.aborted || choice === 'cancel') return;
+      if (choice === 'load') {
+        try {
+          const res = parseAndValidateChart(draft.chartJson);
+          if (!res.valid || !res.chart) throw new Error(res.error || 'invalid draft');
+          draftChart = res.chart;
+          draftJson = draft.chartJson;
+          showAppToast(t('editor.draftLoaded'));
+        } catch (err) {
+          console.warn('自动暂存谱面无法解析，已丢弃', err);
+          await clearEditorDraft().catch(() => undefined);
+        }
+      } else {
+        await clearEditorDraft().catch((err) => console.warn('清除自动暂存失败', err));
+        showAppToast(t('editor.draftDiscarded'));
+      }
+    }
+    if (chartLoadCtrl.signal.aborted) return;
 
-    // 故事板（§3.7）：编辑器也挂载该曲的 MV（预览/试玩时随 globalAudio 时钟走）。
-    setStoryUrl(info.storyboard ? await resolveStoryboardUrl({ storyboard: info.storyboard }) : undefined);
-    editorMediaRef.current = {};
+    /* 谱面 / 音频 / 背景 / 故事板互不依赖，并发加载；串行 await 只是白等。
+     * 单项失败都收敛成默认值（由合成器兜底 / toast 提示），不阻断进入编辑器。 */
+    const audioRef = origin.song?.audio;
+    const chartPromise = origin.chartFile
+      ? loadChartFromRef(origin.chartFile, chartLoadCtrl.signal).catch(() => null)
+      : Promise.resolve<ChartData | null>(null);
+    const audioPromise = loadEditorAudio(audioRef).catch(() => false);
+    const bgPromise = origin.song
+      ? resolveSongBgMedia(origin.song).catch(() => undefined)
+      : Promise.resolve(undefined);
+    const storyPromise = resolveStoryboardUrl(origin.song ?? {}).catch(() => undefined);
 
-    // 记录当前音频引用（URL 或 idb://），保存至 Editor 专辑时若用户未重新上传则沿用。
-    currentAudioRefRef.current = info.audio ?? null;
+    const [loadedChart, hasAudio, bg, story] = await Promise.all([
+      chartPromise, audioPromise, bgPromise, storyPromise,
+    ]);
+    // 期间被取消（快速重入 / 退出）：放弃本次提交，避免旧请求覆盖新谱面。
+    if (chartLoadCtrl.signal.aborted) return;
+
+    const baseChart = loadedChart ?? buildLaunchChart(originToInfo(origin), false);
+    const baseJson = exportChartJson(baseChart);
+    const chart = draftChart ?? baseChart;
+
+    // 基线是「本次打开的原谱面」；加载暂存后当前谱面与基线不同 → 立即视为未保存。
+    editorBaselineJsonRef.current = baseJson;
+    editorLastDraftJsonRef.current = draftJson ?? baseJson;
+    editorDirtyRef.current = !!draftChart;
+    editorActiveRef.current = true;
+
+    // 编辑器内也挂载背景/MV 预览；同时把引用留在 editorMediaRef，保存时可直接复用。
+    setBgMedia(bg);
+    setStoryUrl(story);
+    editorMediaRef.current = {
+      bgImage: origin.song?.bgImage,
+      bgVideo: origin.song?.bgVideo,
+      storyboard: origin.song?.storyboard,
+    };
+
+    currentAudioRefRef.current = audioRef ?? null;
     customAudioFileRef.current = null;
-    // ⚠️ 老 bug 修复：此前无条件 setHasCustomAudio(false) —— 本地曲目（idb:// 音频）明明
-    // 已加载进 globalAudio，编辑器预览/试玩（`if (!hasCustomAudio) setSynthesizedTrack`）
-    // 却永远回退合成器。现在「加载成功才走音频」；失败保持合成器 + toast 提示，
-    // 同时也保住了原本要防的「上一首音频标记泄漏到合成器谱面」。
-    setHasCustomAudio(editorHasAudio);
+    setHasCustomAudio(hasAudio);
 
-    setEditorTarget(info);
-    // 同上：换谱面时把图层隔离复位到总览，避免沿用上一张谱面的图层 id。
+    setEditorTarget(originToInfo(origin));
+    // 换谱面时把图层隔离复位到总览，避免沿用上一张谱面的图层 id。
     setEditorLayerId(null);
     setCurrentChart(chart, { reset: true, labelKey: 'editor.historyLoadChart' });
+    chartOriginRef.current = origin;
     setGameState('editor');
+  }, [askEditorDialog, clearEditorDraft, loadEditorDraft, setCurrentChart, showAppToast, t]);
+
+  // 每 5 分钟检查一次：只有相对上次暂存发生变化才写入，且自动暂存不清除脏标记。
+  useEffect(() => {
+    if (gameState !== 'editor') return;
+    const timer = window.setInterval(() => {
+      if (!editorActiveRef.current || !editorDirtyRef.current || autosavingRef.current) return;
+      const json = exportChartJson(currentChartRef.current);
+      if (json === editorLastDraftJsonRef.current) return;
+      autosavingRef.current = true;
+      saveEditorDraft({
+        version: 1,
+        chartJson: json,
+        savedAt: Date.now(),
+        title: currentChartRef.current.metadata.title || 'Untitled',
+      })
+        .then(() => {
+          editorLastDraftJsonRef.current = json;
+          showAppToast(t('editor.autosaveDone'));
+        })
+        .catch((err) => {
+          console.error('自动暂存失败', err);
+          showAppToast(t('editor.autosaveFailed'));
+        })
+        .finally(() => { autosavingRef.current = false; });
+    }, AUTOSAVE_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [gameState, showAppToast, t]);
+
+  // 关闭/刷新只能走浏览器原生确认（文案由浏览器决定），这里只负责在脏状态下触发它。
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!editorActiveRef.current || !editorDirtyRef.current) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, []);
+
+  // 由卡片发起谱面编辑/新建：加载或生成谱面并进入编辑器。
+  const handleLaunchChartEditor = useCallback(async (info: EditorLaunchInfo) => {
+    await openEditorWithContext({
+      source: info.source,
+      albumId: info.albumId ?? null,
+      songId: info.songId,
+      song: info.song,
+      chartFile: info.chartFile,
+      diffName: info.diffName,
+      selectedDiffIndex: info.selectedDiffIndex,
+    });
+  }, [openEditorWithContext]);
+
+  // 头像菜单 / 右下角「编辑谱面」：等价于「加载最近游玩的谱面并进入编辑器」。
+  const handleOpenVisualEditor = useCallback(() => {
+    const origin = chartOriginRef.current;
+    void openEditorWithContext(
+      origin ?? { source: 'local', selectedDiffIndex: -1 },
+    );
+  }, [openEditorWithContext]);
 
   // 依据上下文构建谱面（无可用谱面文件时作为兜底，生成空白谱面）。
   const buildLaunchChart = (info: EditorLaunchInfo, copyTemplate: boolean): ChartData => {
@@ -1221,24 +1466,52 @@ export function App() {
     async (chartJson: string) => {
       const target = editorTarget;
       const chart = currentChart;
+      const origin = chartOriginRef.current;
       // 难度名/等级：优先用编辑目标携带的（与库一致），否则从谱面 metadata 解析。
       const dmeta = parseDifficultyMeta(chart?.metadata?.difficulty || target?.diffName || 'Custom');
-      const song = target?.songId ? await findSongById(target.songId) : null;
-      // 音频：编辑器「导入音频」只落在内存（customAudioFileRef）+ idb
-      // （currentAudioRefRef），**不会**写回 song.audio —— 不显式覆盖就会把旧音频打进包。
-      const liveAudio =
-        customAudioFileRef.current ??
-        (currentAudioRefRef.current ? await getFile(currentAudioRefRef.current.replace(/^idb:\/\//, '')) : null);
+      // 库内歌曲优先（引用已是 idb://）；内置/在线/自由编辑器退回入口快照，
+      // 这样导出包也能带上真实媒体，而不是只剩 info.json。
+      const librarySong =
+        (origin?.songId ? await findSongById(origin.songId) : null) ??
+        (target?.songId ? await findSongById(target.songId) : null);
+      const baseSong = librarySong ?? origin?.song ?? target?.song ?? null;
+      let exportSong: SongItem | null = baseSong
+        ? {
+            ...baseSong,
+            // 编辑器本次挂载/导入的媒体优先，否则沿用曲目原引用
+            cover: chart?.metadata?.jacket || baseSong.cover,
+            bgImage: editorMediaRef.current.bgImage ?? baseSong.bgImage,
+            bgVideo: editorMediaRef.current.bgVideo ?? baseSong.bgVideo,
+            storyboard: editorMediaRef.current.storyboard ?? baseSong.storyboard,
+          }
+        : null;
+      // 自由编辑器也可能挂了背景/故事板，没有曲目骨架时补一个最小快照。
+      if (!exportSong && (editorMediaRef.current.bgImage || editorMediaRef.current.bgVideo || editorMediaRef.current.storyboard)) {
+        exportSong = {
+          type: 'song',
+          id: origin?.songId ?? target?.songId ?? 'editor',
+          title: chart?.metadata?.title || 'Untitled',
+          artist: chart?.metadata?.artist || '',
+          bpm: chart?.metadata?.bpm || 120,
+          cover: chart?.metadata?.jacket || '',
+          audio: currentAudioRefRef.current || '',
+          basePath: '',
+          difficulties: [],
+          ...editorMediaRef.current,
+        };
+      }
+      // 音频：编辑器刚导入的只在内存（customAudioFileRef），不显式覆盖就会把旧音频打进包。
+      const liveAudio = customAudioFileRef.current ?? (await readRefBlob(currentAudioRefRef.current ?? undefined));
       const spec = await specFromChart({
         chartJson,
         title: target?.songTitle || chart?.metadata?.title || 'Untitled',
         artist: target?.songArtist || chart?.metadata?.artist || '',
         bpm: chart?.metadata?.bpm || target?.bpm || 120,
         accentColor: target?.accentColor,
-        diffName: target?.diffName || dmeta.name,
+        diffName: origin?.diffName || target?.diffName || dmeta.name,
         diffLevel: dmeta.level,
-        song,
-        diffIndex: target?.selectedDiffIndex ?? -1,
+        song: exportSong,
+        diffIndex: origin?.selectedDiffIndex ?? target?.selectedDiffIndex ?? -1,
         audioOverride: liveAudio,
         audioExtHint: liveAudio ? audioExtOf(liveAudio) : undefined,
       });
@@ -1249,9 +1522,23 @@ export function App() {
           ? t('editor.exportZipPartial', { name: spec.dir })
           : t('editor.exportZipDone', { name: spec.dir, n: built.fileCount }),
       );
+      await markChartPersisted(chartJson);
+      return true;
     },
-    [editorTarget, currentChart, t, showAppToast],
+    [editorTarget, currentChart, t, showAppToast, markChartPersisted],
   );
+
+  /** 编辑器导出 JSON：下载当前内容，并视作已持久化（清暂存、重置未保存基线）。 */
+  const handleExportEditorJson = useCallback(async (json: string) => {
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${currentChartRef.current.metadata.title.toLowerCase().replace(/\s+/g, '_')}_chart.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    await markChartPersisted(json);
+  }, [markChartPersisted]);
 
   // 卸载已挂载的歌曲媒体（编辑器「导入与导出」✕ 按钮）：实时预览同步清除 + 写回库。
   const handleDetachEditorMedia = useCallback((kind: 'bgImage' | 'bgVideo' | 'storyboard') => {
@@ -1269,120 +1556,236 @@ export function App() {
     }
   }, [editorTarget]);
 
-  // 编辑器“保存到本地”：本地谱面回写原位；否则存入 Editor 专辑。
-  const handleSaveChartToLocal = useCallback(async () => {
-    if (!currentChart) return;
+  /**
+   * 编辑器「保存到本地」。
+   *
+   * - 首次从在线/内置曲目保存 → 把该曲全部资源实体化后写入 Editor 专辑；
+   *   之后锁定同一曲目同一难度，后续保存只覆盖，不再新建。
+   * - 本地曲目（含游玩退出后进入编辑器）→ 回写原曲目原难度。
+   */
+  const handleSaveChartToLocal = useCallback(async (): Promise<boolean> => {
+    if (!currentChart) return false;
     const json = exportChartJson(currentChart);
-    const file = new File([json], `${currentChart.metadata.difficulty || 'chart'}.json`, { type: 'application/json' });
-    const ref = await storeFile(file);
     const noteCount = countPlayableNotes(currentChart);
     // 难度名若为 “xxx Lv.xx” 形式，自动拆出名称与等级。
     const dmeta = parseDifficultyMeta(currentChart.metadata.difficulty || 'Custom');
     const name = dmeta.name || 'Custom';
     const level = dmeta.level;
+    const origin = chartOriginRef.current;
     const target = editorTarget;
-    // 仅当目标是“本地曲目（含库根独立曲目，其 albumId 可能为 null）”时回写原位，
-    // 否则（内置/在线/自由编辑器）存入本地 Editor 专辑。
-    const isLocalSong = !!(target && target.source === 'local' && target.songId);
-    const savedAudioRef = isLocalSong ? (currentAudioRefRef.current || '') : '';
+    const source = origin?.source ?? target?.source ?? 'local';
+    const originSong = origin?.song ?? target?.song;
+    const lock = origin?.saveTarget;
+    const inPlaceSongId =
+      lock?.songId ?? (source === 'local' ? (origin?.songId ?? target?.songId) : undefined);
+    const inPlaceDiffName = lock?.diffName ?? origin?.diffName ?? target?.diffName;
 
     try {
-      if (isLocalSong && target) {
-        const sid = target.songId!; // 已确认存在（isLocalSong 已校验）
-        if (target.mode === 'edit' && target.diffName) {
-          // 覆盖原难度：在整树（含库根）按 id 找到歌曲后按难度名定位；
-          // 找不到该难度名则退化为新增（兼容难度名被改动的情况）。
-          const song = await findSongById(sid);
-          const di = song ? song.difficulties.findIndex((d) => d.name === target.diffName) : -1;
-          if (song && di >= 0) {
-            await updateDifficultyOfSong(sid, target.diffName, { chartFile: ref, name, level, noteCount });
-          } else {
-            await addDifficultyToSong(sid, { name, level, chartFile: ref, noteCount });
-          }
-        } else {
-          // 向本地歌曲新增一个难度（新建谱面 / 无难度时现场新建）。
-          await addDifficultyToSong(sid, { name, level, chartFile: ref, noteCount });
+      /* 曲目骨架：优先用入口携带的完整快照（含封面/背景/故事板/onlineUrls）。 */
+      const baseSong: SongItem = originSong ?? {
+        type: 'song',
+        id: origin?.songId ?? target?.songId ?? generateId('song'),
+        title: currentChart.metadata.title || 'Untitled',
+        artist: currentChart.metadata.artist || 'Unknown',
+        bpm: currentChart.metadata.bpm || 120,
+        cover: currentChart.metadata.jacket || '',
+        accentColor: target?.accentColor || currentChart.metadata.noteColor || '#a855f7',
+        audio: currentAudioRefRef.current || '',
+        basePath: '',
+        difficulties: [],
+        source,
+      };
+      /* 媒体来源：编辑器内存里刚导入/挂载的优先，否则沿用曲目原引用。 */
+      const mediaSong: SongItem = {
+        ...baseSong,
+        audio: currentAudioRefRef.current || baseSong.audio,
+        cover: currentChart.metadata.jacket || baseSong.cover,
+        bgImage: editorMediaRef.current.bgImage ?? baseSong.bgImage,
+        bgVideo: editorMediaRef.current.bgVideo ?? baseSong.bgVideo,
+        storyboard: editorMediaRef.current.storyboard ?? baseSong.storyboard,
+      };
+
+      /* 定位要写入的难度：命中同名则覆盖，否则追加。 */
+      let curIdx = origin?.selectedDiffIndex ?? target?.selectedDiffIndex ?? -1;
+      if (inPlaceSongId && inPlaceDiffName) {
+        const found = mediaSong.difficulties.findIndex((d) => d.name === inPlaceDiffName);
+        if (found >= 0) curIdx = found;
+      }
+      const isAppend = curIdx < 0 || curIdx >= mediaSong.difficulties.length;
+      const liveIdx = isAppend ? mediaSong.difficulties.length : curIdx;
+
+      const saveSong: SongItem = {
+        ...mediaSong,
+        difficulties: isAppend
+          ? [...mediaSong.difficulties, { name, level, chartFile: '' }]
+          : mediaSong.difficulties.map((d, i) => (i === curIdx ? { ...d, name, level } : d)),
+      };
+      const chartJson: Record<number, string> = { [liveIdx]: json };
+      // 其余难度：已是 idb 引用时直接复用（materializeRef 只做存在性校验）；
+      // 内置 embedded:// 与远程地址才需要真正读出内容再入库。
+      for (let i = 0; i < mediaSong.difficulties.length; i++) {
+        if (i === curIdx) continue;
+        if (mediaSong.difficulties[i].chartFile.startsWith('idb://')) continue;
+        try {
+          chartJson[i] = JSON.stringify(await loadChartForDifficulty(mediaSong, i));
+        } catch {
+          // 个别难度读不到就跳过，不阻断整次保存
         }
-        // 回写封面与音频引用（库根/专辑内本地曲目通用）：
-        // currentAudioRefRef 在打开编辑器时已初始化为原音频引用，用户上传后会更新；
-        // 若未改动则等于原值，写回是幂等的。封面取自谱面 jacket（若有）。
-        const songPatch: Partial<SongItem> = { audio: currentAudioRefRef.current || '' };
-        if (currentChart.metadata.jacket) songPatch.cover = currentChart.metadata.jacket;
-        // 编辑器内挂载的背景/故事板随保存落地（幂等：已写回过的引用再写一次无妨）。
-        if (editorMediaRef.current.bgImage) songPatch.bgImage = editorMediaRef.current.bgImage;
-        if (editorMediaRef.current.bgVideo) songPatch.bgVideo = editorMediaRef.current.bgVideo;
-        if (editorMediaRef.current.storyboard) songPatch.storyboard = editorMediaRef.current.storyboard;
-        await updateSongById(sid, songPatch);
-        // 难度名可能已在编辑中被改动；保存后以最新 name 刷新上下文，使下次保存
-        // 仍能定位到同一难度条目（而不是退化为新增难度）。mode 置为 'edit' 让
-        // 新建场景（mode:'new'）首次保存后也走覆盖分支。
-        setEditorTarget({ ...target, mode: 'edit', diffName: name });
-      } else {
-        // 非本地（内置/在线/自由编辑器）→ 创建并保存至本地 Editor 专辑。
-        const EDITOR_ALBUM_ID = 'editor';
-        const existing = await getAlbumById(EDITOR_ALBUM_ID);
-        if (!existing) {
-          await createAlbum({
-            id: EDITOR_ALBUM_ID,
-            title: 'Editor',
-            accentColor: '#a855f7',
-            songs: [],
+      }
+
+      const materialized = await materializeSong(saveSong, {
+        audio: customAudioFileRef.current ?? undefined,
+        chartJson,
+      });
+      const liveEntry =
+        materialized.difficulties.find((d) => d.name === name) ??
+        materialized.difficulties[liveIdx] ??
+        materialized.difficulties[materialized.difficulties.length - 1];
+      if (!liveEntry?.chartFile) throw new Error('当前难度谱面未能写入本地库');
+
+      const mediaPatch: Partial<SongItem> = {};
+      if (materialized.audio) mediaPatch.audio = materialized.audio;
+      if (materialized.cover) mediaPatch.cover = materialized.cover;
+      if (materialized.bgImage) mediaPatch.bgImage = materialized.bgImage;
+      if (materialized.bgVideo) mediaPatch.bgVideo = materialized.bgVideo;
+      if (materialized.storyboard) mediaPatch.storyboard = materialized.storyboard;
+      if (materialized.assets) mediaPatch.assets = materialized.assets;
+
+      const existingLocal = inPlaceSongId ? await findSongById(inPlaceSongId) : null;
+      let savedSongId: string;
+      let savedPath: string | null = null;
+
+      if (inPlaceSongId && existingLocal) {
+        // 覆盖原难度；难度名被改动时退回按最新名称定位，仍找不到则新增。
+        const matchedName =
+          existingLocal.difficulties.find((d) => d.name === (inPlaceDiffName ?? name))?.name;
+        if (matchedName) {
+          await updateDifficultyOfSong(inPlaceSongId, matchedName, {
+            chartFile: liveEntry.chartFile,
+            name,
+            level,
+            noteCount,
+          });
+        } else {
+          await addDifficultyToSong(inPlaceSongId, {
+            name,
+            level,
+            chartFile: liveEntry.chartFile,
+            noteCount,
           });
         }
-        const song: SongItem = {
-          type: 'song',
-          id: generateId('song'),
-          title: currentChart.metadata.title || 'Untitled',
-          artist: currentChart.metadata.artist || 'Unknown',
-          audio: savedAudioRef,
-          cover: '',
-          bpm: currentChart.metadata.bpm || 120,
-          accentColor: target?.accentColor || currentChart.metadata.noteColor || '#a855f7',
-          basePath: '',
-          difficulties: [{ name, level, chartFile: ref, noteCount }],
-          source: 'local',
-        };
-        // 编辑器内挂载的背景/故事板随首次保存落到新歌曲上。
-        if (editorMediaRef.current.bgImage) song.bgImage = editorMediaRef.current.bgImage;
-        if (editorMediaRef.current.bgVideo) song.bgVideo = editorMediaRef.current.bgVideo;
-        if (editorMediaRef.current.storyboard) song.storyboard = editorMediaRef.current.storyboard;
-        await addSong(EDITOR_ALBUM_ID, song);
-        // 记住刚创建的本地歌曲：此后再次“保存到本地”将回写该歌曲的难度原位，
-        // 而不是每次都新建一首 Editor 曲目。diffName 记录首次创建的难度名，
-        // 便于下次保存按名定位并覆盖同一难度。
-        setEditorTarget({
-          mode: 'edit',
-          songId: song.id,
-          songTitle: song.title,
-          songArtist: song.artist,
-          bpm: song.bpm,
-          accentColor: song.accentColor,
-          source: 'local',
-          selectedDiffIndex: 0,
-          difficultiesCount: 1,
-          diffName: name,
-        });
-      }
-      // 谱面已修改并保存：清掉该谱面（本地命名空间）的历史成绩，避免旧成绩误导。
-      // 下载自在线的谱面 source 为 'local'，只会清掉本地副本成绩，不影响在线原曲。
-      if (target && target.source === 'local' && target.songId) {
-        clearHighScore(getScoreKey(target.songId, 'local'), target.diffName);
-      }
-      // 提示保存位置：本地曲目 → 其所在专辑；否则（自由编辑器/内置/在线）→ Editor 专辑。
-      // 库根独立曲目不属于任何专辑 → 回退到通用“已保存”。
-      let savedPath: string | null = null;
-      if (isLocalSong && target) {
-        const albumTitle = await findAlbumTitleForSong(target.songId!);
+        await updateSongById(inPlaceSongId, mediaPatch);
+        savedSongId = inPlaceSongId;
+        const albumTitle = await findAlbumTitleForSong(inPlaceSongId);
         if (albumTitle) savedPath = `/${albumTitle}`;
       } else {
+        /* 非本地（内置/在线/自由编辑器）：等价于「下载到 Editor 目录」。
+         * 幂等 id 保证同一来源再次保存时覆盖同一曲目，而不是每次新建。 */
+        const EDITOR_ALBUM_ID = 'editor';
+        await ensureAlbumById(EDITOR_ALBUM_ID, 'Editor', '#a855f7');
+        const originKey = origin?.songId ?? target?.songId;
+        savedSongId = originKey ? `editor-${source}-${originKey}` : generateId('song');
+        await upsertSongInAlbum(EDITOR_ALBUM_ID, {
+          ...materialized,
+          ...mediaPatch,
+          id: savedSongId,
+          onlineId: baseSong.onlineId ?? originKey,
+          source: 'local',
+        });
         savedPath = '/Editor';
       }
+
+      /* 保存目标固定：之后无论从哪个入口进入，只要还在编辑这首，就覆盖同一文件。 */
+      const savedSong = await findSongById(savedSongId);
+      /* 快照存「运行期视图」：引用已尽量解析成 blob URL，后续再进编辑器可直接命中
+       * AudioManager 的 URL 缓存；解析不到的项保留 idb 引用，不会退化成空值。 */
+      const runtimeSong = savedSong ? resolveSongRefsForRuntime(savedSong) : undefined;
+      const nextOrigin: ChartOrigin = {
+        source: 'local',
+        albumId: origin?.albumId ?? null,
+        songId: savedSongId,
+        song: runtimeSong,
+        chartFile: liveEntry.chartFile,
+        diffName: name,
+        selectedDiffIndex: liveIdx,
+        saveTarget: { albumId: origin?.albumId ?? '', songId: savedSongId, diffName: name },
+      };
+      chartOriginRef.current = nextOrigin;
+      setEditorTarget({
+        mode: 'edit',
+        albumId: nextOrigin.albumId,
+        songId: savedSongId,
+        songTitle: savedSong?.title ?? baseSong.title,
+        songArtist: savedSong?.artist ?? baseSong.artist,
+        bpm: savedSong?.bpm ?? baseSong.bpm,
+        accentColor: savedSong?.accentColor,
+        source: 'local',
+        chartFile: liveEntry.chartFile,
+        diffName: name,
+        audio: runtimeSong?.audio ?? savedSong?.audio,
+        storyboard: runtimeSong?.storyboard ?? savedSong?.storyboard,
+        selectedDiffIndex: liveIdx,
+        difficultiesCount: savedSong?.difficulties.length ?? 1,
+        song: runtimeSong,
+      });
+
+      // 谱面已修改：清掉该谱面（本地命名空间）的历史成绩，避免旧成绩误导。
+      clearHighScore(getScoreKey(savedSongId, 'local'), inPlaceDiffName ?? name);
       showAppToast(savedPath ? t('fab.savedTo', { path: savedPath }) : t('fab.saved'));
+      await markChartPersisted(json);
+      return true;
     } catch (err) {
       console.error(err);
       showAppToast(t('editor.saveFailed'));
+      return false;
     }
-  }, [currentChart, editorTarget, t, showAppToast]);
+  }, [currentChart, editorTarget, t, showAppToast, markChartPersisted]);
+
+  /** 导入 / 退出前的未保存检查：保存、导出或放弃后才允许继续。 */
+  const confirmUnsavedBeforeAction = useCallback(async (kind: 'import' | 'exit'): Promise<boolean> => {
+    if (!editorActiveRef.current || !editorDirtyRef.current) return true;
+    const leaveAction: ConfirmAction = kind === 'exit'
+      ? { value: 'resume', label: t('editor.unsavedKeepInMemory'), tone: 'danger' }
+      : { value: 'discard', label: t('editor.unsavedDiscard'), tone: 'danger' };
+    const choice = await askEditorDialog({
+      title: t('editor.unsavedTitle'),
+      message: t('editor.unsavedMsg'),
+      actions: [
+        { value: 'save', label: t('editor.unsavedSave'), tone: 'primary' },
+        { value: 'exportJson', label: t('editor.unsavedExportJson') },
+        { value: 'exportZip', label: t('editor.unsavedExportZip') },
+        leaveAction,
+        { value: 'cancel', label: t('common.cancel') },
+      ],
+    });
+    if (choice === 'cancel') return false;
+    if (choice === 'save') return handleSaveChartToLocal();
+    // 退出时选择「仅退出」：保留内存修改与自动暂存，下次同来源进入可恢复。
+    if (choice === 'resume') return true;
+    const json = exportChartJson(currentChartRef.current);
+    if (choice === 'exportJson' || choice === 'exportZip') {
+      try {
+        if (choice === 'exportJson') await handleExportEditorJson(json);
+        else await handleExportEditorZip(json);
+        return true;
+      } catch (err) {
+        console.error('导出未保存谱面失败', err);
+        showAppToast(t('editor.saveFailed'));
+        return false;
+      }
+    }
+    await clearEditorDraft().catch((err) => console.warn('清除自动暂存失败', err));
+    editorDirtyRef.current = false;
+    return true;
+  }, [
+    askEditorDialog, t, handleSaveChartToLocal, handleExportEditorJson,
+    handleExportEditorZip, showAppToast,
+  ]);
+
+  const requestExitEditor = useCallback(async () => {
+    if (!(await confirmUnsavedBeforeAction('exit'))) return;
+    handleReturnToMenu();
+  }, [confirmUnsavedBeforeAction, handleReturnToMenu]);
 
   /** 把单条判定应用到 stats / markers（原 handleJudgementStable 的函数体）。
    *  纯状态更新，不含节流逻辑，便于节流层按顺序批量调用。 */
@@ -2700,10 +3103,12 @@ export function App() {
               console.error('保存音频失败', err);
             }
           }}
-          onExitEditor={handleReturnToMenu}
+          onExitEditor={requestExitEditor}
+          onBeforeImportJson={() => confirmUnsavedBeforeAction('import')}
           onSaveToLocal={handleSaveChartToLocal}
           onAttachMedia={handleAttachEditorMedia}
-          onExportZip={handleExportEditorZip}
+          onExportZip={async (json) => { await handleExportEditorZip(json); }}
+          onExportJson={handleExportEditorJson}
           onDetachMedia={handleDetachEditorMedia}
           onStartPlayTest={handleStartPlayTest}
           onApplyQuickCreateDelta={handleApplyQuickCreateDelta}
@@ -2994,7 +3399,7 @@ export function App() {
             onOpenEditor={handleOpenVisualEditor}
             onLaunchChartEditor={handleLaunchChartEditor}
             onSwitchLite={() => { window.location.href = 'lite/index.html'; }}
-            onStartGame={(chart, hasAudio, songId, scoreKey, diffName, bgMedia, storyboardUrl, assetBase, songAssets) => handleStartGame(chart, hasAudio, songId, scoreKey, diffName, bgMedia, storyboardUrl, assetBase, songAssets)}
+            onStartGame={(chart, hasAudio, songId, scoreKey, diffName, bgMedia, storyboardUrl, assetBase, songAssets, origin) => handleStartGame(chart, hasAudio, songId, scoreKey, diffName, bgMedia, storyboardUrl, assetBase, songAssets, origin)}
             onStateChange={handleSongSelectStateChange}
           />
         </div>
@@ -3060,6 +3465,15 @@ export function App() {
 
       {/* 横竖屏提示：竖屏游玩时建议横屏，切横屏自动消失，可手动关闭 */}
       <OrientationHint />
+
+      {editorDialog && (
+        <ConfirmDialog
+          title={editorDialog.title}
+          message={editorDialog.message}
+          actions={editorDialog.actions}
+          onChoose={chooseEditorDialog}
+        />
+      )}
 
       {/* 轻量 Toast（谱面保存反馈等） */}
       {appToast && (

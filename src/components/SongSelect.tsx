@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { BeatmapsManifest, BeatmapItem, AlbumItem, SongItem, DifficultyEntry, EditorLaunchInfo } from '../types/beatmap';
+import { BeatmapsManifest, BeatmapItem, AlbumItem, SongItem, DifficultyEntry, EditorLaunchInfo, ChartOrigin } from '../types/beatmap';
 import { SongCard } from './SongCard';
 import FloatingActionBar, { ClipboardItem } from './FloatingActionBar';
 import { AccountMenu } from './AccountMenu';
@@ -21,6 +21,7 @@ import {
   findAlbumById
 } from '../data/beatmapLoader';
 import { getCurrentServer } from '../data/onlineServers';
+import { resolveRefForUse } from '../data/resourceRefs';
 import {
   onLibraryChanged,
   createAlbum,
@@ -150,7 +151,7 @@ interface SongSelectProps {
      比直接用 song.basePath 可靠 —— 后者没有被规范化重写。 */
   /* songAssets：歌曲的外部资源映射（相对路径 → idb:// 或 URL）。zip 导入 /
      下载到本地时指向 idb，离线也能读；在线时可能为空（回退到 assetBase拼接）。 */
-  onStartGame: (chart: ChartData, hasAudio: boolean, songId: string, scoreKey: string, diffName: string, bgMedia?: { image?: string; video?: string }, storyboardUrl?: string, assetBase?: string, songAssets?: Record<string, string>) => void;
+  onStartGame: (chart: ChartData, hasAudio: boolean, songId: string, scoreKey: string, diffName: string, bgMedia?: { image?: string; video?: string }, storyboardUrl?: string, assetBase?: string, songAssets?: Record<string, string>, origin?: ChartOrigin) => void;
   onStateChange?: (state: SongSelectNavState) => void;
 }
 
@@ -526,7 +527,10 @@ export const SongSelect: React.FC<SongSelectProps> = ({
         // Load audio (only once per song — same audio across all difficulties)
         if (song.audio) {
           try {
-            await globalAudio.loadAudioURL(resolveBeatmapUrl(song.audio), true, (p) => {
+            // 必须异步解析：idb:// 首次加载时缓存尚未预热（清单预热只覆盖已存在引用）。
+            const audioSrc = await resolveRefForUse(song.audio);
+            if (!audioSrc) throw new Error(`音频引用无法解析: ${song.audio.slice(0, 24)}`);
+            await globalAudio.loadAudioURL(audioSrc, true, (p) => {
               if (p.phase === 'decode') reportPhase(song.id, 'audio', 'decode');
               else reportPhase(song.id, 'audio', 'download', p.loaded, p.total);
             }, abort.signal);
@@ -618,6 +622,16 @@ export const SongSelect: React.FC<SongSelectProps> = ({
   const handleStartGame = useCallback(async (song: SongItem, diffIdx: number) => {
     const diff = song.difficulties[diffIdx];
     if (!diff) return;
+    /* 来源快照：游玩退出后进入编辑器时据此恢复「同一首谱面 + 同一份音频」。 */
+    const origin: ChartOrigin = {
+      source: song.source ?? 'local',
+      albumId: currentAlbumId,
+      songId: song.id,
+      song,
+      chartFile: diff.chartFile,
+      diffName: diff.name,
+      selectedDiffIndex: diffIdx,
+    };
 
     const session = ++startSessionRef.current;
     const stale = (): boolean => session !== startSessionRef.current;
@@ -628,8 +642,8 @@ export const SongSelect: React.FC<SongSelectProps> = ({
      *   缓存命中时 loadAudioURL 不发进度事件，所以不能靠事件流推断就绪。
      * - 谱面：预览预载完成且难度一致才复用；否则开始流程现场加载（带进度）。
      * - 预览预载在途则等待，避免与音频缓冲切换竞争。 */
-    const audioUrl = song.audio ? resolveBeatmapUrl(song.audio) : '';
-    const audioReady = !song.audio || globalAudio.getActiveURL?.() === audioUrl;
+    const audioUrl = song.audio ? await resolveRefForUse(song.audio) : '';
+    const audioReady = !song.audio || (!!audioUrl && globalAudio.getActiveURL?.() === audioUrl);
     const previewChart = previewChartRef.current;
     const chartReady =
       !!previewChart && previewChart.songId === song.id && previewChart.diffIdx === diffIdx;
@@ -660,7 +674,7 @@ export const SongSelect: React.FC<SongSelectProps> = ({
     if (audioReady && chartReady && !previewPending) {
       globalAudio.stop();
       startingSongIdRef.current = null;
-      onStartGame(previewChart!.chart, !!song.audio, song.id, getScoreKey(song.id, song.source), diff.name, bgMedia, storyboardUrl, assetBase, song.assets);
+      onStartGame(previewChart!.chart, !!audioUrl, song.id, getScoreKey(song.id, song.source), diff.name, bgMedia, storyboardUrl, assetBase, song.assets, origin);
       return;
     }
 
@@ -694,7 +708,8 @@ export const SongSelect: React.FC<SongSelectProps> = ({
       globalAudio.stop();
 
       // 音频：确认活动缓冲确为本曲；不是（预览失败 / 从未预载）则现场加载。
-      const hasAudio = !!song.audio;
+      // 引用解析失败（空串）等同于没有音频，交给合成器兜底而不是 fetch 空地址。
+      const hasAudio = !!song.audio && !!audioUrl;
       if (hasAudio && globalAudio.getActiveURL?.() !== audioUrl) {
         await globalAudio.loadAudioURL(audioUrl, true, (p) => {
           if (p.phase === 'decode') reportPhase(song.id, 'audio', 'decode');
@@ -708,7 +723,7 @@ export const SongSelect: React.FC<SongSelectProps> = ({
       setStartPhase(null);
       // 关卡已交出去：关闭阶段闸门，避免之后的预览预载继续写状态。
       startingSongIdRef.current = null;
-      onStartGame(chart, hasAudio, song.id, getScoreKey(song.id, song.source), diff.name, bgMedia, storyboardUrl, assetBase, song.assets);
+      onStartGame(chart, hasAudio, song.id, getScoreKey(song.id, song.source), diff.name, bgMedia, storyboardUrl, assetBase, song.assets, origin);
     } catch (e) {
       if (stale()) return; // 过期会话不得复位新会话的闸门/状态
       console.error('Failed to start game:', e);
@@ -881,13 +896,14 @@ export const SongSelect: React.FC<SongSelectProps> = ({
       songArtist: it.artist ?? '',
       bpm: it.bpm,
       accentColor: it.accentColor,
-      source: it.source ?? 'local',
+      source: it.source ?? 'builtin',
       audio: it.audio,
       storyboard: it.storyboard,
       chartFile: idx >= 0 ? it.difficulties[idx].chartFile : undefined,
       diffName: idx >= 0 ? it.difficulties[idx].name : undefined,
       selectedDiffIndex: idx,
       difficultiesCount: it.difficulties.length,
+      song: it,
     });
   };
 
@@ -903,11 +919,12 @@ export const SongSelect: React.FC<SongSelectProps> = ({
       songArtist: it.artist ?? '',
       bpm: it.bpm,
       accentColor: it.accentColor,
-      source: it.source ?? 'local',
+      source: it.source ?? 'builtin',
       audio: it.audio,
       storyboard: it.storyboard,
       selectedDiffIndex: -1,
       difficultiesCount: it.difficulties.length,
+      song: it,
     });
   };
 

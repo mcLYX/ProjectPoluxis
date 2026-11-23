@@ -113,7 +113,7 @@ export interface ChartRuntime {
   /** 每帧各图层「当前时刻」的滚动距离（原地更新，热路径零分配）。
    *  由 `updateLayerCurDist` 填充，长度 = layerDist.length。 */
   layerCurDist: Float64Array;
-  /** 谱面是否含负速度事件（原窗口逻辑据此退化为全谱遍历）。 */
+  /** 谱面是否含**非正**速度（负/零；原窗口逻辑据此退化为全谱遍历）。 */
   hasNegativeSpeed: boolean;
   /** min(1, 所有变速点速度)。 */
   minSpeed: number;
@@ -236,8 +236,19 @@ export function buildChartRuntime(chart: ChartData): ChartRuntime {
   let minSpeed = 1;
   for (let i = 0; i < speedPoints.length; i++) {
     const s = speedPoints[i].speed;
-    if (s < 0) hasNegativeSpeed = true;
+    // 零流速同样危险：时间继续走但滚动距离冻结，过去窗会把停在可见区的音符裁掉。
+    if (s <= 0) hasNegativeSpeed = true;
     if (s < minSpeed) minSpeed = s;
+  }
+  /* 图层自身的非正流速同样会让时间窗失效（倒流或冻结），必须降级为全谱遍历。 */
+  for (let li = 0; li < layerDist.length; li++) {
+    const ld = layerDist[li];
+    if (ld.mul <= 0) hasNegativeSpeed = true;
+    if (ld.points) {
+      for (let pi = 0; pi < ld.points.length; pi++) {
+        if (ld.points[pi].speed <= 0) { hasNegativeSpeed = true; break; }
+      }
+    }
   }
 
   // 预计算滚动距离：音符与 slide 子节点的 timeSec 在一局内恒定，结果直接写回对象，

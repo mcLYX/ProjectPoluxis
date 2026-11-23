@@ -5,7 +5,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ChartData, ResolvedEvent, JudgementFeedback, JudgementType, NoteType, EasingType, SkinTextureSet } from '../types/game';
 import type { JudgeProjector, StoryboardPointerBridge, StoryboardRawPointer } from '../types/storyboard';
 import { getScrollDistance, secondsToBeatMultiBpm } from '../utils/beatTime';
-import { getChartRuntime, scrollDistanceAt, speedAt, scrollDistWindow, updateLayerCurDist, layerDistAt, type PreparedNote } from '../utils/chartRuntime';
+import { getChartRuntime, speedAt, updateLayerCurDist, layerDistAt, type PreparedNote } from '../utils/chartRuntime';
 import { buildLayerTree, layerOffsetAt, layerOffsetAtInto, layerColorAt, noteLayerIdx, type LayerTree } from '../utils/layers';
 import { resolveTriggerEvents, isTriggerEventUnsupported } from '../shared/triggers';
 import { createFrameGate } from '../utils/frameLimiter';
@@ -1029,12 +1029,6 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
    *  frame's window. The notes array identity is stored so a chart change
    *  (which clears meshes via resetPlayState) invalidates the stale window. */
   const lastWindowRef = useRef<{ firstIdx: number; lastIdx: number; notes: PreparedNote[] | null }>({ firstIdx: 0, lastIdx: 0, notes: null });
-  /** 负流速：并集遍历的复用缓冲（每帧 reset，避免分配）。 */
-  const unionScratchRef = useRef<number[]>([]);
-  /** 负流速：并集去重的帧戳数组 + 当前帧号。 */
-  const unionStampRef = useRef<{ arr: Int32Array | null; frame: number }>({ arr: null, frame: 0 });
-  /** 负流速：上一帧访问过的音符下标（用于幽灵网格的帧戳差分清理）。 */
-  const lastVisitedRef = useRef<{ notes: PreparedNote[] | null; list: number[] }>({ notes: null, list: [] });
   const touchTrackRef = useRef<Map<string, TouchJudgeState>>(new Map());
   const slideStateRef = useRef<Map<string, SlideRt>>(new Map());
 
@@ -2982,11 +2976,6 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       nextEventIdxRef.current++;
     }
 
-    // Current scroll distance at playhead (integral of speed events over time).
-    // Notes sit at fixed scroll distances — as the playhead advances, notes
-    // appear to flow toward the judge line. This keeps note spacing correct
-    // even before a speed change is reached (no teleportation).
-    const curScrollDist = scrollDistanceAt(runtimeRef.current, curTime);
     // 各图层「当前时刻」的滚动距离（图层数很少，每帧 O(图层数·log n)，原地更新）。
     // 音符的 z 一律用 `scrollDist − layerCurDist[layerIdx]`，于是图层流速（含各层
     // 自身的 speed_change）自然生效，且判定时刻恒为 0（不受流速影响）。
@@ -3324,21 +3313,13 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     // Determine the note index range to process this frame.
     // - Normal case (all speeds >= 0): use a time-based sliding window for O(log N)
     //   lookup + O(visible) processing — the standard optimisation for rhythm games.
-    // - With negative speed events: time order no longer matches spatial order
-    //   (a note with smaller timeSec can be farther away due to reverse scroll),
-    //   so the time-window optimisation is invalid — fall back to all notes.
-    const sp = speedPointsRef.current;
-    // 预处理层已算好（原实现每帧全扫两遍 speedPoints）。
+    // - 含非正流速（负/零，含图层自身）：时间序不再等于空间序，时间窗/距离窗都可能
+    //   漏掉倒流或冻结在可见区的音符，直接退化为全谱遍历。
     const hasNegativeSpeed = runtimeRef.current.hasNegativeSpeed;
 
-    // 迭代源：
-    //  - 非负流速：时间窗连续区间 [firstIdx, lastIdx)（原路径逐位不变）。
-    //  - 含负流速：时间窗 ∪ 距离窗 的并集（unionList）。判定是时间语义、渲染是
-    //    滚动距离语义，负流速下 S(t) 非单调使二者不再重合，任一方单独用都会漏
-    //    音符（判定漏 → 静默丢 Miss；渲染漏 → 音符不显示）。
+    // 正流速走时间窗连续区间 [firstIdx, lastIdx)；非正流速走全谱 [0, notes.length)。
     let firstIdx = 0;
     let lastIdx = notes.length;
-    let unionList: number[] | null = null;
 
     if (!hasNegativeSpeed) {
       // Sliding window: only iterate notes whose time falls within
@@ -3380,84 +3361,11 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       }
       lastIdx = lo;
     } else {
-      const rt = runtimeRef.current;
-
-      // ---- 时间窗（判定语义）----
-      // 判定只需覆盖命中窗 + slide 跨度。负速时 minSpeed 可能为负/极小，直接代入
-      // 会得到无效/超长窗口；这里用 |minSpeed| 且下限取 1，得到有限的保守窗口。
-      const pastBuffer = 0.3 + maxSlideSpanRef.current;
-      const speedMag = Math.max(1, Math.abs(rt.minSpeed));
-      const futureBuffer = -spawnLimit / (36 * globalSpeed * speedMag) + 0.3;
-      const pastThreshold = curTime - pastBuffer;
-      const futureThreshold = curTime + futureBuffer;
-      let lo = 0;
-      let hi = notes.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1;
-        if (notes[mid].timeSec < pastThreshold) lo = mid + 1;
-        else hi = mid;
-      }
-      const tFirst = lo;
-      lo = tFirst;
-      hi = notes.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1;
-        if (notes[mid].timeSec <= futureThreshold) lo = mid + 1;
-        else hi = mid;
-      }
-      const tLast = lo;
-
-      // ---- 距离窗（渲染语义）----
-      // z = JUDGE_Z - (nd - curScrollDist) * unitPerSecond；可见带 z ∈ [spawnLimit, 6]。
-      const span = rt.maxSlideScrollSpan;
-      /* 图层流速 < 1 的慢速图层，同样可见带对应的 ΔS 更大 → 距离窗按 1/min(m) 扩宽 */
-      const minMul = rt.minLayerSpeed || 1;
-      let dLo = (JUDGE_Z - 6) / unitPerSecond / minMul;
-      let dHi = (JUDGE_Z - spawnLimit) / unitPerSecond / minMul;
-      if (dLo > dHi) {
-        const t = dLo;
-        dLo = dHi;
-        dHi = t;
-      }
-      const order = rt.notesByDist;
-      const dw = scrollDistWindow(rt, curScrollDist, dLo - span, dHi + span);
-
-      // ---- 并集 + 帧戳去重（零分配）----
-      const stampState = unionStampRef.current;
-      if (!stampState.arr || stampState.arr.length !== notes.length) {
-        stampState.arr = new Int32Array(notes.length);
-        stampState.frame = 0;
-      }
-      stampState.frame++;
-      const frameStamp = stampState.frame;
-      const stamp = stampState.arr;
-      const prevVisited = lastVisitedRef.current;
-      if (prevVisited.notes !== notes) {
-        // 谱面变化：上一帧的访问记录已失效（网格由 resetPlayState 重建）。
-        prevVisited.notes = notes;
-        prevVisited.list.length = 0;
-      }
-      const list = unionScratchRef.current;
-      list.length = 0;
-      for (let i = tFirst; i < tLast; i++) {
-        if (stamp[i] !== frameStamp) { stamp[i] = frameStamp; list.push(i); }
-      }
-      for (let k = dw.first; k < dw.last; k++) {
-        const i = order[k];
-        if (stamp[i] !== frameStamp) { stamp[i] = frameStamp; list.push(i); }
-      }
-      // 幽灵网格清理：上一帧访问过、本帧未访问的音符隐藏（帧戳差分，替代连续窗口差）。
-      const prevList = prevVisited.list;
-      for (let q = 0; q < prevList.length; q++) {
-        const idx = prevList[q];
-        if (stamp[idx] !== frameStamp) hideNoteMeshes(notes[idx]);
-      }
-      // 交换缓冲：本帧列表成为下一帧的「上一帧列表」，旧缓冲清空后复用（零分配）。
-      const recycled = prevVisited.list;
-      prevVisited.list = list;
-      unionScratchRef.current = recycled;
-      recycled.length = 0;
-      unionList = list;
+      /* 非正流速（含图层自身）下，时间序与空间序不再一致，且各图层有各自的
+       * 距离曲线：统一的时间窗/距离窗都可能漏掉倒流或冻结在可见区的音符。
+       * 这里保守地全谱遍历，逐帧 vis 只按 Z 带（游玩再加 !judged）决定显示。 */
+      firstIdx = 0;
+      lastIdx = notes.length;
     }
 
     // ---- Window cleanup: hide notes that were visible last frame but have
@@ -3496,10 +3404,9 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     _visNoteMeshes.length = 0;
     _visSlideNodes.length = 0;
     _visSlidePipes.length = 0;
-    const iterTotal = unionList === null ? lastIdx - firstIdx : unionList.length;
+    const iterTotal = lastIdx - firstIdx;
     for (let q = 0; q < iterTotal; q++) {
-      const noteIdx = unionList === null ? firstIdx + q : unionList[q];
-      const note = notes[noteIdx];
+      const note = notes[firstIdx + q];
       /* 有效音符色：note.color → 图层色（就近继承 / 图层内 note_color_change）→ 全局 */
       const noteEffectiveColor = note.color || (layerTree ? layerColorAt(layerTree, layerIdxOf(note), curTime, colorHex) : colorHex);
 
@@ -3534,13 +3441,10 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
           const judged = judgedNotesRef.current.has(key);
           const nodeRt = rt?.nodes[i];
           const isRed = !!nodeRt && nodeRt.missLocked && !judged;
-          // Respsect "音符渲染距离" in both gameplay and editor mode.
-          // In editor mode, also hide notes whose time has already passed —
-          // with negative scroll speed a note can come back into the visible
-          // Z range visually, but it was already "judged" in the timeline and
-          // should stay gone (matching gameplay behaviour).
+          // 可见性只由 Z 带决定（游玩另加 !judged）。编辑器必须允许非正流速把
+          // 时间上已过去的音符重新带回可见区，否则倒流效果会被时间过滤掉。
           const vis = (isEditorModeRef.current
-            ? (z >= spawnLimit && z <= 6 && allNodes[i].timeSec >= curTime - 0.05)
+            ? (z >= spawnLimit && z <= 6)
             : (z >= spawnLimit && z <= 6 && !judged))
             // 退出到菜单时（非 播放/暂停/编辑器）强制隐藏，避免 projection/边框残留。
             && (playing || isPausedRef.current || isEditorModeRef.current);
@@ -3622,14 +3526,8 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
           // In editor mode, nodes already respect render distance but pipes previously did not.
           // Clip the segment at the far render plane (Z = spawnLimit), so a pipe connected
           // to an infinitely distant child cannot remain visible beyond the configured range.
-          // Also hide pipes where both endpoints are already past their judgement time —
-          // with negative scroll speed they can come back into the visible Z range, but
-          // timeline-wise they're done and should stay gone.
+          // 编辑器的管道裁剪只看 Z：负流速会让时间上已过去的两端重新回到可见区。
           if (isEditorModeRef.current) {
-            if (allNodes[i].timeSec < curTime - 0.05 && allNodes[i + 1].timeSec < curTime - 0.05) {
-              pipe.mesh.visible = false;
-              continue;
-            }
             if (naturalA.z < spawnLimit && naturalB.z < spawnLimit) {
               pipe.mesh.visible = false;
               continue;
@@ -3729,6 +3627,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
           // 用该音符**所属图层**的时间轴采样（含图层自身的 speed_change）。
           const nli2 = note.layerIdx;
           const lrt = runtimeRef.current;
+          const sp = speedPointsRef.current;
           const lpts = (lrt.layerDist[nli2] && lrt.layerDist[nli2].points) || sp;
           let midSpeed = false;
           for (const p of lpts) {
@@ -3853,13 +3752,10 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       const noteScrollDist = note.scrollDist;
       const nz = JUDGE_Z - (noteScrollDist - layerCurDist[nli]) * unitPerSecond;
       const judged = judgedNotesRef.current.has(note.id);
-      // Respsect "音符渲染距离" in both gameplay and editor mode.
-      // In editor mode, also hide notes whose time has already passed —
-      // with negative scroll speed a note can come back into the visible
-      // Z range visually, but it was already "judged" in the timeline and
-      // should stay gone (matching gameplay behaviour).
+      // 可见性只由 Z 带决定（游玩另加 !judged）。编辑器必须允许非正流速把
+      // 时间上已过去的音符重新带回可见区，否则倒流效果会被时间过滤掉。
       const vis = (isEditorModeRef.current
-        ? (nz >= spawnLimit && nz <= 6 && note.timeSec >= curTime - 0.05)
+        ? (nz >= spawnLimit && nz <= 6)
         : (nz >= spawnLimit && nz <= 6 && !judged))
         // 退出到菜单时（非 播放/暂停/编辑器）强制隐藏，避免 projection/边框残留。
         && (playing || isPausedRef.current || isEditorModeRef.current);

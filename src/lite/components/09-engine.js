@@ -81,7 +81,8 @@
     var _hasNeg = false;
     var _minSpeed = 1;
     for (var _si = 0; _si < _sp.length; _si++) {
-      if (_sp[_si].speed < 0) _hasNeg = true;
+      /* 零流速时过去窗仍按 curTime 前进，会把冻结在可见区的音符裁掉。 */
+      if (_sp[_si].speed <= 0) _hasNeg = true;
       if (_sp[_si].speed < _minSpeed) _minSpeed = _sp[_si].speed;
     }
     game.hasNegativeSpeed = _hasNeg;
@@ -105,9 +106,17 @@
         /* 图层自身时间轴的前缀表（无自身变速事件时 points/prefix 均为 null）。 */
         prefix: _lpts ? buildSpeedPrefix(_lpts) : null
       });
+      /* 图层自身的非正流速（负/零）同样让时间窗失效，必须降级。 */
+      if (_lmul <= 0) _hasNeg = true;
+      if (_lpts) {
+        for (var _lpi = 0; _lpi < _lpts.length; _lpi++) {
+          if (_lpts[_lpi].speed <= 0) { _hasNeg = true; break; }
+        }
+      }
       var _lrel = layerMinRelSpeed(game.layerTree, _lt);
       if (_lrel > 0 && _lrel < _minLayerSpeed) _minLayerSpeed = _lrel;
     }
+    game.hasNegativeSpeed = _hasNeg;
     game.minLayerSpeed = _minLayerSpeed;
     var _maxSlideScrollSpan = 0;
     for (var _ni = 0; _ni < game.notes.length; _ni++) {
@@ -628,20 +637,9 @@
       var w0 = findWindow(curTime, spawnLimit);
       return { first: w0.first, last: w0.last, order: null };
     }
-    var baseSpeed = game.speed * game.speedMul;
-    var curDist = game.curScrollDist;
-    /* z = JUDGE_Z - (nd - curDist) * baseSpeed; visible band z ∈ [spawnLimit, view.cd). */
-    var loD = (JUDGE_Z - view.cd) / baseSpeed;
-    var hiD = (JUDGE_Z - spawnLimit) / baseSpeed;
-    if (loD > hiD) { var tmp = loD; loD = hiD; hiD = tmp; }
-    var span = game.maxSlideScrollSpan || 0;
-    var dLo = curDist + loD - span, dHi = curDist + hiD + span;
-    var order = game.notesByDist, notes = game.notes;
-    var a = 0, b = order.length, mid2;
-    while (a < b) { mid2 = (a + b) >> 1; if (notes[order[mid2]].scrollDist < dLo) a = mid2 + 1; else b = mid2; }
-    var first2 = a; b = order.length;
-    while (a < b) { mid2 = (a + b) >> 1; if (notes[order[mid2]].scrollDist <= dHi) a = mid2 + 1; else b = mid2; }
-    return { first: first2, last: a, order: order };
+    /* 负流速（含图层自身负速）下时间窗/统一距离窗都可能漏掉倒流音符，
+     * 退化为全谱遍历，由 project() 做最终 Z 裁剪。 */
+    return { first: 0, last: game.notes.length, order: null };
   }
 
   /* Compute z position using scroll distance integral (mirrors GameCanvas).

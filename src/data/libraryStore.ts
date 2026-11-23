@@ -46,6 +46,39 @@ export async function ensureDownloadsAlbum(): Promise<AlbumItem> {
   return downloads;
 }
 
+/** 确保指定 id 的专辑存在（编辑器保存到 Editor 专辑时复用）。 */
+export async function ensureAlbumById(id: string, title: string, accentColor: string): Promise<AlbumItem> {
+  const albums = await getLibrary();
+  const existing = albums.find((a) => a.id === id);
+  if (existing) return existing;
+  const album: AlbumItem = {
+    type: 'album',
+    id,
+    title,
+    artist: '',
+    cover: '',
+    accentColor,
+    basePath: '',
+    songs: [],
+  };
+  await mutateLibrary((al) => [...al, album]);
+  return album;
+}
+
+/** 按歌曲 id 幂等写入专辑：已存在则整体替换，否则追加。 */
+export async function upsertSongInAlbum(albumId: string, song: SongItem): Promise<void> {
+  await mutateLibrary((al) =>
+    al.map((a) => {
+      if (a.id !== albumId) return a;
+      const idx = a.songs.findIndex((s) => s.type === 'song' && s.id === song.id);
+      if (idx < 0) return { ...a, songs: [...a.songs, song] };
+      const next = [...a.songs];
+      next[idx] = song;
+      return { ...a, songs: next };
+    }),
+  );
+}
+
 export async function createAlbum(partial?: Partial<AlbumItem>): Promise<AlbumItem> {
   const album: AlbumItem = {
     type: 'album',
