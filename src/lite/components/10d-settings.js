@@ -1,0 +1,176 @@
+  /* --- Settings modal --- */
+  function activateSettingsTab(name) {
+    var btns = settingsModal.querySelectorAll ? settingsModal.querySelectorAll('.settings-tab') : [];
+    var panes = settingsModal.querySelectorAll ? settingsModal.querySelectorAll('.settings-pane') : [];
+    for (var i = 0; i < btns.length; i++) {
+      if (btns[i].getAttribute('data-tab') === name) addClass(btns[i], 'active');
+      else removeClass(btns[i], 'active');
+    }
+    for (var j = 0; j < panes.length; j++) {
+      if (panes[j].getAttribute('data-pane') === name) addClass(panes[j], 'active');
+      else removeClass(panes[j], 'active');
+    }
+  }
+  function syncOffsetInputs() {
+    var pairs = [['set-offset', 'val-offset'], ['set-offset-audio', 'val-offset-audio']];
+    for (var i = 0; i < pairs.length; i++) {
+      var el = document.getElementById(pairs[i][0]);
+      var valEl = document.getElementById(pairs[i][1]);
+      if (el) el.value = String(settings.audioOffsetMs);
+      if (valEl) valEl.textContent = settings.audioOffsetMs + 'ms';
+    }
+  }
+  function openSettings() {
+    /* Sync slider values from settings */
+    var map = [
+      ['set-speed', settings.speedMul, 'val-speed', function (v) { return v.toFixed(1) + 'x'; }],
+      ['set-size', settings.sizeScale, 'val-size', function (v) { return v.toFixed(1) + 'x'; }],
+      ['set-render', settings.renderDist, 'val-render', function (v) { return String(v); }],
+      ['set-maxfps', settings.maxFps, 'val-maxfps', function (v) { return v > 0 ? v + ' fps' : '∞'; }],
+      ['set-renderscale', settings.renderScale, 'val-renderscale', function (v) { return Math.round(v * 100) + '%'; }],
+      ['set-offset', settings.audioOffsetMs, 'val-offset', function (v) { return v + 'ms'; }],
+      ['set-offset-audio', settings.audioOffsetMs, 'val-offset-audio', function (v) { return v + 'ms'; }],
+      ['set-proj', settings.projectionLeadMs, 'val-proj', function (v) { return v + 'ms'; }],
+      ['set-music', settings.musicVolume, 'val-music', function (v) { return Math.round(v * 100) + '%'; }],
+      ['set-sfx', settings.effectVolume, 'val-sfx', function (v) { return Math.round(v * 100) + '%'; }]
+    ];
+    for (var i = 0; i < map.length; i++) {
+      var input = document.getElementById(map[i][0]);
+      var val = document.getElementById(map[i][2]);
+      if (input) input.value = map[i][1];
+      if (val) val.textContent = map[i][3](map[i][1]);
+    }
+    try { document.getElementById('set-compat').checked = !!settings.compatMode; } catch (e) {}
+    try { document.getElementById('set-noextra').checked = !!settings.disableExtraContent; } catch (e) {}
+    activateSettingsTab('game');
+    addClass(settingsModal, 'active');
+  }
+  function closeSettings() { removeClass(settingsModal, 'active'); }
+  (function () {
+    var tabs = settingsModal.querySelectorAll ? settingsModal.querySelectorAll('.settings-tab') : [];
+    for (var i = 0; i < tabs.length; i++) {
+      tabs[i].onclick = function () {
+        activateSettingsTab(this.getAttribute('data-tab'));
+      };
+    }
+  })();
+  /* Range slider live binding */
+  (function () {
+    /* Android 2.3 认得 type=range 却不画控件，只能靠 legacy 标记强制降级成数字框。
+     * 只改 type 不换元素，已绑的监听和 clamp 逻辑照旧。 */
+    (function () {
+      var probe = document.createElement('input');
+      probe.type = 'range';
+      var forced = hasClass(document.documentElement, 'legacy');
+      if (probe.type === 'range' && !forced) return;
+      var box = document.getElementById('settings-modal');
+      var inputs = box ? box.getElementsByTagName('input') : [];
+      for (var i = 0; i < inputs.length; i++) {
+        if (inputs[i].getAttribute('type') === 'range') inputs[i].type = 'number';
+      }
+    })();
+    var cfg = [
+      ['set-speed', 'val-speed', 'speedMul', function (v) { return v.toFixed(1) + 'x'; }, function (v) { game.speedMul = parseFloat(v); }],
+      ['set-size', 'val-size', 'sizeScale', function (v) { return v.toFixed(1) + 'x'; }, function (v) { game.sizeScale = parseFloat(v); }],
+      ['set-render', 'val-render', 'renderDist', function (v) { return String(v); }, function (v) { game.renderDist = parseFloat(v); }],
+      /* No apply function needed — the render loop reads settings.maxFps each
+       * frame (see frameGateAllows in 09-engine.js). */
+      ['set-maxfps', 'val-maxfps', 'maxFps', function (v) { return v > 0 ? v + ' fps' : '∞'; }, function (v) {}],
+      /* 渲染倍率只改 canvas 背板，CSS 尺寸不变；resize() 会按 0.25~2.0 夹取。 */
+      ['set-renderscale', 'val-renderscale', 'renderScale', function (v) { return Math.round(v * 100) + '%'; }, function (v) { resize(); }],
+      ['set-offset', 'val-offset', 'audioOffsetMs', function (v) { return v + 'ms'; }, function (v) { audio.setOffset(parseFloat(v) / 1000); syncOffsetInputs(); }],
+      ['set-offset-audio', 'val-offset-audio', 'audioOffsetMs', function (v) { return v + 'ms'; }, function (v) { audio.setOffset(parseFloat(v) / 1000); syncOffsetInputs(); }],
+      ['set-proj', 'val-proj', 'projectionLeadMs', function (v) { return v + 'ms'; }, function (v) {}],
+      ['set-music', 'val-music', 'musicVolume', function (v) { return Math.round(v * 100) + '%'; }, function (v) { audio.setMusicVolume(parseFloat(v)); }],
+      ['set-sfx', 'val-sfx', 'effectVolume', function (v) { return Math.round(v * 100) + '%'; }, function (v) { audio.setEffectVolume(parseFloat(v)); }]
+    ];
+    for (var i = 0; i < cfg.length; i++) {
+      (function (sliderId, valId, key, fmt, applyFn) {
+        var el = document.getElementById(sliderId);
+        var valEl = document.getElementById(valId);
+        /* Read min/max/step from HTML attributes so IE9 (which renders
+         * type=range as a plain text input) still has range constraints. */
+        var mn = parseFloat(el.getAttribute('min'));
+        var mx = parseFloat(el.getAttribute('max'));
+        var st = parseFloat(el.getAttribute('step'));
+        function clamp(v) {
+          if (isNaN(v)) v = settings[key];   /* preserve old value on garbage */
+          if (!isNaN(mn) && v < mn) v = mn;
+          if (!isNaN(mx) && v > mx) v = mx;
+          if (!isNaN(st) && st > 0) {
+            /* Quantize to nearest step, anchored at min. */
+            var base = isNaN(mn) ? 0 : mn;
+            v = base + Math.round((v - base) / st) * st;
+            /* Round tiny floating point artifacts back to step precision */
+            var decimals = (String(st).split('.')[1] || '').length;
+            v = parseFloat(v.toFixed(decimals));
+          }
+          return v;
+        }
+        /* 文本框只在提交（失焦/回车）时夹取：输入中就夹会让用户删不干净重输。
+         * range 没有非法中间态，仍然实时夹取。 */
+        var isRange = el.getAttribute('type') === 'range';
+        function update(commit) {
+          var raw = parseFloat(el.value);
+          if (isNaN(raw)) {
+            /* 空 / 非法：输入中什么都不做（让用户继续打）；提交时恢复旧值 */
+            if (commit) {
+              try { el.value = String(settings[key]); } catch (e2) {}
+              valEl.textContent = fmt(settings[key]);
+            }
+            return;
+          }
+          var v = clamp(raw);
+          if (commit || isRange) {
+            if (el.value !== '' && raw !== v) {
+              try { el.value = String(v); } catch (e3) {}
+            }
+            settings[key] = v;
+            valEl.textContent = fmt(v);
+            applyFn(v);
+            saveSettings();
+          } else {
+            /* 输入中：只刷新右侧读数，不落库、不夹取 */
+            valEl.textContent = fmt(v);
+          }
+        }
+        el.addEventListener('input', function () { update(false); });
+        /* IE9 text input / 降级后的数字框：'change' 在失焦时触发 */
+        el.addEventListener('change', function () { update(true); });
+        /* 回车立即提交（不等失焦） */
+        el.addEventListener('keydown', function (e) {
+          if (e && (e.keyCode === 13 || e.key === 'Enter')) {
+            try { e.preventDefault(); } catch (err) {}
+            update(true);
+            el.blur();
+          }
+        });
+      })(cfg[i][0], cfg[i][1], cfg[i][2], cfg[i][3], cfg[i][4]);
+    }
+  })();
+  /* Compat-mode checkbox: 谱面改用 performance.now() 墙钟，与音频解耦（应对
+   * 部分现代浏览器音频时间不精确 / 低帧率时谱面随音频定格的问题）。 */
+  (function () {
+    var el = document.getElementById('set-compat');
+    function update() {
+      var on = !!el.checked;
+      settings.compatMode = on;
+      audio.setCompatMode(on);
+      saveSettings();
+    }
+    el.addEventListener('change', update);
+  })();
+
+  /* 「禁用附加内容」复选框：Lite 的附加内容只有背景图（bg.jpg）一种。
+     勾选 → 不加载（并立即丢掉已加载的那张）；取消勾选 → 把当前曲目的图恢复回来，
+     不必重开曲目。闸门同时做在 startGameWithChart，保证开局就一次都不请求。 */
+  (function () {
+    var el = document.getElementById('set-noextra');
+    function update() {
+      var on = !!el.checked;
+      settings.disableExtraContent = on;
+      saveSettings();
+      setBgImageLite(on ? null : bgRequestUrl);
+    }
+    el.addEventListener('change', update);
+  })();

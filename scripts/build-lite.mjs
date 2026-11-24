@@ -113,6 +113,10 @@ const SHARED_FILES = [
   'slideJudge.ts',
   'tapJudge.ts',
   'urlPath.ts',
+  'perspective2d.ts',
+  'colors.ts',
+  'timingBarMath.ts',
+  'canvas2dPrimitives.ts',
 ];
 let sharedFragment = '';
 for (const f of SHARED_FILES) {

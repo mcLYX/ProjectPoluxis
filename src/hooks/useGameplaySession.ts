@@ -1,0 +1,380 @@
+import { useCallback, useEffect } from 'react';
+import type React from 'react';
+import { globalAudio } from '../audio/AudioManager';
+import type { ResultInfo } from '../components/SongSelect';
+import type { StoryboardHostHandle } from '../components/StoryboardHost';
+import type { TimingBarHandle, TimingMarker } from '../components/TimingBar';
+import { getPlatform } from '../platform';
+import type { ChartData, GameStats, JudgementFeedback } from '../types/game';
+import { setProgressScale } from '../utils/appHelpers';
+import { calcBadgeFromStats, getAllHighScores, submitScore } from '../utils/scoreStore';
+import { calculateRank } from '../utils/scoring';
+
+export interface UseGameplaySessionParams {
+  gameState: 'menu' | 'playing' | 'paused' | 'editor';
+  gameStateRef: React.RefObject<'menu' | 'playing' | 'paused' | 'editor'>;
+  setGameState: React.Dispatch<React.SetStateAction<'menu' | 'playing' | 'paused' | 'editor'>>;
+  gameTime: number;
+  setGameTime: React.Dispatch<React.SetStateAction<number>>;
+  isPlayTestMode: boolean;
+  setIsPlayTestMode: React.Dispatch<React.SetStateAction<boolean>>;
+  currentSongInfo: { songId: string; scoreKey: string; diffName: string } | null;
+  autoPlay: boolean;
+  currentChart: ChartData;
+  hasCustomAudioRef: React.RefObject<boolean>;
+  statsRef: React.MutableRefObject<GameStats>;
+  storyboardHostRef: React.RefObject<StoryboardHostHandle | null>;
+  timingBarRef: React.RefObject<TimingBarHandle | null>;
+  judgeSinkRef: React.RefObject<((marker: TimingMarker) => void) | null>;
+  judgementQueueRef: React.MutableRefObject<JudgementFeedback[]>;
+  judgementFlushScheduledRef: React.MutableRefObject<boolean>;
+  songEndedRef: React.MutableRefObject<boolean>;
+  setIsSongEnded: React.Dispatch<React.SetStateAction<boolean>>;
+  waitingForAudioRef: React.MutableRefObject<boolean>;
+  setWaitingForAudio: React.Dispatch<React.SetStateAction<boolean>>;
+  setClearBanner: React.Dispatch<React.SetStateAction<'FC' | 'AP' | 'AP+' | null>>;
+  setClearBannerExiting: React.Dispatch<React.SetStateAction<boolean>>;
+  setShowEndButton: React.Dispatch<React.SetStateAction<boolean>>;
+  endButtonTimerRef: React.MutableRefObject<number | null>;
+  bannerExitTimerRef: React.MutableRefObject<number | null>;
+  finishWaitingRef: React.MutableRefObject<() => void>;
+  setResultInfo: React.Dispatch<React.SetStateAction<ResultInfo | null>>;
+  setTransitionPhase: React.Dispatch<React.SetStateAction<'idle' | 'fade-out' | 'fade-in'>>;
+  transitionTimerRef: React.MutableRefObject<number | null>;
+  countdownVal: number | null;
+  setCountdownVal: React.Dispatch<React.SetStateAction<number | null>>;
+  countdownTimerRef: React.MutableRefObject<number | null>;
+  progressRef: React.RefObject<HTMLDivElement | null>;
+  chartDurationRef: React.RefObject<number>;
+  triggerComboBurst: (combo: number) => void;
+  writeHudFromStats: () => void;
+  clearPendingAudioStart: () => void;
+}
+
+export function useGameplaySession(p: UseGameplaySessionParams) {
+  const {
+    gameState,
+    gameStateRef,
+    setGameState,
+    gameTime,
+    setGameTime,
+    isPlayTestMode,
+    setIsPlayTestMode,
+    currentSongInfo,
+    autoPlay,
+    currentChart,
+    hasCustomAudioRef,
+    statsRef,
+    storyboardHostRef,
+    timingBarRef,
+    judgeSinkRef,
+    judgementQueueRef,
+    judgementFlushScheduledRef,
+    songEndedRef,
+    setIsSongEnded,
+    waitingForAudioRef,
+    setWaitingForAudio,
+    setClearBanner,
+    setClearBannerExiting,
+    setShowEndButton,
+    endButtonTimerRef,
+    bannerExitTimerRef,
+    finishWaitingRef,
+    setResultInfo,
+    setTransitionPhase,
+    transitionTimerRef,
+    countdownVal,
+    setCountdownVal,
+    countdownTimerRef,
+    progressRef,
+    chartDurationRef,
+    triggerComboBurst,
+    writeHudFromStats,
+    clearPendingAudioStart,
+  } = p;
+
+  const applyJudgement = useCallback((fb: JudgementFeedback) => {
+    if (fb.noScore) return;
+    const prev = statsRef.current;
+    const isHit = fb.type !== 'Miss';
+    const newCombo = isHit ? prev.combo + 1 : 0;
+    const newMaxCombo = Math.max(prev.maxCombo, newCombo);
+    const sCount = prev.sPerfectCount + (fb.type === 'S-Perfect' ? 1 : 0);
+    const pCount = prev.perfectCount + (fb.type === 'Perfect' ? 1 : 0);
+    const gCount = prev.goodCount + (fb.type === 'Good' ? 1 : 0);
+    const mCount = prev.missCount + (fb.type === 'Miss' ? 1 : 0);
+    const isEarly = fb.deltaT < 0;
+    const pEarly = prev.perfectEarly + (fb.type === 'Perfect' && isEarly ? 1 : 0);
+    const pLate = prev.perfectLate + (fb.type === 'Perfect' && !isEarly ? 1 : 0);
+    const gEarly = prev.goodEarly + (fb.type === 'Good' && isEarly ? 1 : 0);
+    const gLate = prev.goodLate + (fb.type === 'Good' && !isEarly ? 1 : 0);
+    const newScore = prev.score + fb.scoreGained;
+    const judgedTotal = sCount + pCount + gCount + mCount;
+    const newAcc = judgedTotal > 0 ? ((sCount + pCount + gCount * 0.5) / judgedTotal) * 100 : 100;
+
+    statsRef.current = {
+      ...prev,
+      score: newScore,
+      combo: newCombo,
+      maxCombo: newMaxCombo,
+      sPerfectCount: sCount,
+      perfectCount: pCount,
+      goodCount: gCount,
+      missCount: mCount,
+      perfectEarly: pEarly,
+      perfectLate: pLate,
+      goodEarly: gEarly,
+      goodLate: gLate,
+      accuracy: newAcc,
+      rank: calculateRank(newScore),
+    };
+
+    storyboardHostRef.current?.dispatchJudge({
+      level: fb.type,
+      timeSec: globalAudio.getCurrentTime(),
+      deltaT: fb.deltaT,
+      x: fb.x,
+      y: fb.y,
+      noteType: fb.noteType,
+    });
+
+    if (newCombo > 0 && newCombo % 10 === 0) {
+      triggerComboBurst(newCombo);
+    }
+
+    const marker = { id: `${fb.id}-${fb.createdAt}`, dt: fb.deltaT, type: fb.type };
+    timingBarRef.current?.push(marker);
+    judgeSinkRef.current?.(marker);
+  }, [triggerComboBurst, statsRef, storyboardHostRef, timingBarRef, judgeSinkRef]);
+
+  const flushJudgements = useCallback(() => {
+    judgementFlushScheduledRef.current = false;
+    const q = judgementQueueRef.current;
+    if (q.length === 0) return;
+    judgementQueueRef.current = [];
+    for (let i = 0; i < q.length; i++) applyJudgement(q[i]);
+    writeHudFromStats();
+  }, [applyJudgement, writeHudFromStats, judgementFlushScheduledRef, judgementQueueRef]);
+
+  const handleSongEnd = useCallback((immediate = false) => {
+    flushJudgements();
+    if (gameState !== 'editor') {
+      songEndedRef.current = true;
+      setIsSongEnded(true);
+
+      const shouldWaitForAudio = !immediate
+        && !isPlayTestMode
+        && hasCustomAudioRef.current
+        && !!globalAudio.getActiveBuffer()
+        && globalAudio.isRunning();
+      if (shouldWaitForAudio) {
+        waitingForAudioRef.current = true;
+        setWaitingForAudio(true);
+        const badge = calcBadgeFromStats(statsRef.current);
+        if (badge) {
+          setClearBanner(badge);
+          endButtonTimerRef.current = window.setTimeout(() => {
+            endButtonTimerRef.current = null;
+            if (waitingForAudioRef.current) setShowEndButton(true);
+          }, 650);
+        } else {
+          setShowEndButton(true);
+        }
+        return;
+      }
+
+      if (immediate) globalAudio.stop();
+      else globalAudio.fadeOutAndStop(1.0);
+
+      if (isPlayTestMode) {
+        setIsPlayTestMode(false);
+        setGameState('editor');
+        window.setTimeout(() => {
+          if (gameStateRef.current === 'editor') globalAudio.stop();
+        }, 1100);
+      } else {
+        const badge = calcBadgeFromStats(statsRef.current);
+        let isNewScore = false;
+        let isNewB = false;
+        if (currentSongInfo && !autoPlay) {
+          const result = submitScore(currentSongInfo.scoreKey, currentSongInfo.diffName, statsRef.current);
+          isNewScore = result?.isNewScore ?? false;
+          isNewB = result?.isNewBadge ?? false;
+        }
+
+        if (currentSongInfo && !autoPlay) {
+          getPlatform()
+            .then((plat) => {
+              plat.submitScore({
+                score: statsRef.current.score,
+                songId: currentSongInfo.scoreKey,
+                difficulty: currentSongInfo.diffName,
+                accuracy: statsRef.current.accuracy,
+                rank: statsRef.current.rank,
+                maxCombo: statsRef.current.maxCombo,
+              });
+              plat.saveProgress('highscores', getAllHighScores());
+            })
+            .catch(() => {});
+        }
+
+        const meta = {
+          title: currentChart.metadata.title,
+          artist: currentChart.metadata.artist,
+          difficulty: currentChart.metadata.difficulty,
+          bpm: currentChart.metadata.bpm,
+        };
+
+        const info: ResultInfo = {
+          stats: statsRef.current,
+          badge,
+          isNewHighScore: isNewScore,
+          isNewBadge: isNewB,
+          songId: currentSongInfo?.songId ?? null,
+          diffName: currentSongInfo?.diffName ?? null,
+          meta,
+        };
+
+        const showResult = () => {
+          setResultInfo(info);
+          clearPendingAudioStart();
+          setGameState('menu');
+          setTransitionPhase('fade-in');
+          transitionTimerRef.current = window.setTimeout(() => {
+            setTransitionPhase('idle');
+            transitionTimerRef.current = null;
+          }, 300);
+        };
+
+        if (immediate) {
+          setClearBanner(null);
+          showResult();
+        } else if (badge) {
+          setClearBanner(badge);
+          window.setTimeout(() => {
+            setClearBanner(null);
+            showResult();
+          }, 1800);
+        } else {
+          window.setTimeout(showResult, 1000);
+        }
+      }
+    }
+  }, [gameState, isPlayTestMode, currentSongInfo, autoPlay, currentChart, flushJudgements, clearPendingAudioStart, songEndedRef, setIsSongEnded, hasCustomAudioRef, waitingForAudioRef, setWaitingForAudio, statsRef, setClearBanner, endButtonTimerRef, setShowEndButton, setIsPlayTestMode, setGameState, gameStateRef, setResultInfo, setTransitionPhase, transitionTimerRef]);
+
+  const finishWaitingSong = useCallback(() => {
+    if (!waitingForAudioRef.current) return;
+    waitingForAudioRef.current = false;
+    setWaitingForAudio(false);
+    setShowEndButton(false);
+    if (endButtonTimerRef.current !== null) {
+      window.clearTimeout(endButtonTimerRef.current);
+      endButtonTimerRef.current = null;
+    }
+    globalAudio.stop();
+
+    const badge = calcBadgeFromStats(statsRef.current);
+    if (badge) {
+      setClearBannerExiting(true);
+      bannerExitTimerRef.current = window.setTimeout(() => {
+        bannerExitTimerRef.current = null;
+        setClearBanner(null);
+        setClearBannerExiting(false);
+        handleSongEnd(true);
+      }, 500);
+      return;
+    }
+    setClearBanner(null);
+    handleSongEnd(true);
+  }, [handleSongEnd, waitingForAudioRef, setWaitingForAudio, setShowEndButton, endButtonTimerRef, statsRef, setClearBannerExiting, bannerExitTimerRef, setClearBanner]);
+
+  finishWaitingRef.current = finishWaitingSong;
+
+  useEffect(() => {
+    globalAudio.setOnBgmEnded(() => finishWaitingRef.current());
+    return () => globalAudio.setOnBgmEnded(null);
+  }, [finishWaitingRef]);
+
+  useEffect(() => () => {
+    if (endButtonTimerRef.current !== null) {
+      window.clearTimeout(endButtonTimerRef.current);
+      endButtonTimerRef.current = null;
+    }
+    if (bannerExitTimerRef.current !== null) {
+      window.clearTimeout(bannerExitTimerRef.current);
+      bannerExitTimerRef.current = null;
+    }
+  }, [endButtonTimerRef, bannerExitTimerRef]);
+
+  const handleJudgementStable = useCallback((fb: JudgementFeedback) => {
+    judgementQueueRef.current.push(fb);
+    if (judgementFlushScheduledRef.current) return;
+    judgementFlushScheduledRef.current = true;
+    queueMicrotask(() => {
+      judgementFlushScheduledRef.current = false;
+      const q = judgementQueueRef.current;
+      if (q.length === 0) return;
+      judgementQueueRef.current = [];
+      for (let i = 0; i < q.length; i++) applyJudgement(q[i]);
+      writeHudFromStats();
+    });
+  }, [applyJudgement, writeHudFromStats, judgementQueueRef, judgementFlushScheduledRef]);
+
+  const pauseGame = useCallback(() => {
+    if (gameStateRef.current !== 'playing' || songEndedRef.current) return;
+    flushJudgements();
+    writeHudFromStats();
+    globalAudio.pause();
+    clearPendingAudioStart();
+    if (countdownTimerRef.current) {
+      window.clearInterval(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+    }
+    setCountdownVal(null);
+    const liveT = globalAudio.getCurrentTime();
+    setGameTime(liveT);
+    setProgressScale(progressRef.current, liveT / (chartDurationRef.current || 1));
+    setGameState('paused');
+  }, [flushJudgements, writeHudFromStats, clearPendingAudioStart, gameStateRef, songEndedRef, countdownTimerRef, setCountdownVal, setGameTime, progressRef, chartDurationRef, setGameState]);
+
+  const handleTogglePause = useCallback(() => {
+    if (songEndedRef.current) return;
+    if (gameState === 'playing') {
+      pauseGame();
+    } else if (gameState === 'paused') {
+      if (countdownVal !== null) {
+        if (countdownTimerRef.current) {
+          window.clearInterval(countdownTimerRef.current);
+          countdownTimerRef.current = null;
+        }
+        setCountdownVal(null);
+      } else {
+        setCountdownVal(3);
+        let currentSec = 3;
+        countdownTimerRef.current = window.setInterval(() => {
+          currentSec--;
+          if (currentSec <= 0) {
+            if (countdownTimerRef.current) {
+              window.clearInterval(countdownTimerRef.current);
+              countdownTimerRef.current = null;
+            }
+            setCountdownVal(null);
+            globalAudio.play(gameTime);
+            setGameState('playing');
+          } else {
+            setCountdownVal(currentSec);
+          }
+        }, 1000);
+      }
+    }
+  }, [songEndedRef, gameState, pauseGame, countdownVal, countdownTimerRef, setCountdownVal, gameTime, setGameState]);
+
+  return {
+    flushJudgements,
+    handleSongEnd,
+    finishWaitingSong,
+    handleJudgementStable,
+    pauseGame,
+    handleTogglePause,
+  };
+}

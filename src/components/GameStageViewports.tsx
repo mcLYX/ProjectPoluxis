@@ -1,0 +1,264 @@
+import React, { lazy, Suspense } from 'react';
+import type { useQuality } from '../qualityStore';
+import type { ChartData, GameStats, JudgementFeedback, SkinImageSet, SkinTextureSet } from '../types/game';
+import { beatToSecondsMultiBpm } from '../utils/beatTime';
+import { buildLayerTree, layerOffsetAt } from '../utils/layers';
+import type { createPointerBridge } from '../utils/storyboardPointerBridge';
+import { StoryboardHost, type StoryboardHostHandle } from './StoryboardHost';
+import type { TimingMarker } from './TimingBar';
+import type { EditorTool, MarqueeMode, QuickCreateDelta } from './VisualChartEditor';
+
+export const loadRenderer3D = (): Promise<typeof import('./GameCanvas')> => import('./GameCanvas');
+export const loadRenderer2D = (): Promise<typeof import('./GameCanvas2D')> => import('./GameCanvas2D');
+
+const GameCanvas = lazy(() => loadRenderer3D().then((m) => ({ default: m.GameCanvas })));
+const GameCanvas2D = lazy(() => loadRenderer2D().then((m) => ({ default: m.GameCanvas2D })));
+const Editor2DCanvas = lazy(() => import('./Editor2DCanvas').then((m) => ({ default: m.Editor2DCanvas })));
+
+export interface GameStageViewportsProps {
+  quality: ReturnType<typeof useQuality>;
+  show3D: boolean;
+  show2D: boolean;
+  viewportActive: boolean;
+  gameState: 'menu' | 'playing' | 'paused' | 'editor';
+  editorViewMode: '3d' | '2d';
+  editorPreview3D: boolean;
+  editorShowWaveform: boolean;
+  editorPreviewPlaying: boolean;
+  editorChart: ChartData;
+  currentChartRef: React.RefObject<ChartData>;
+  bgMedia: { image?: string; video?: string } | undefined;
+  disableExtraContent: boolean;
+  ambientBgRef: React.RefObject<HTMLDivElement | null>;
+  storyBgRef: React.RefObject<HTMLDivElement | null>;
+  storyOverlayRef: React.RefObject<HTMLDivElement | null>;
+  gameViewportRef: React.RefObject<HTMLDivElement | null>;
+  gameCanvasRef: React.RefObject<HTMLCanvasElement | null>;
+  gameProjectorRef: React.RefObject<((x: number, y: number) => { sx: number; sy: number }) | null>;
+  hudLayerRef: React.RefObject<HTMLDivElement | null>;
+  storyboardHostRef: React.RefObject<StoryboardHostHandle | null>;
+  statsRef: React.RefObject<GameStats>;
+  storyboardPointerBridge: ReturnType<typeof createPointerBridge>;
+  resolveStoryboardAsset: (relPath: string) => Promise<string>;
+  songAssetBase: string;
+  songAssets: Record<string, string> | undefined;
+  storyUrl: string | undefined;
+  onStoryboardReady: () => void;
+  gameTime: number;
+  speedMultiplier: number;
+  editorNoteSpeed: number;
+  projectionLeadMs: number;
+  noteRenderDistance: number;
+  noteSizeScale: number;
+  autoPlay: boolean;
+  playSession: number;
+  effectiveEditorTool: EditorTool;
+  effectiveMultiSelect: boolean;
+  marqueeMode: MarqueeMode;
+  snapSubdivision: number;
+  editorVlineCount: number;
+  editorPxPerBeat: number;
+  placeTargetLayerId: string;
+  skinTextures: SkinTextureSet | null;
+  skinImages: SkinImageSet | null;
+  defaultSkinInnerEnabled: boolean;
+  defaultSkinOuterEnabled: boolean;
+  defaultSkinOuterWidth: number;
+  defaultSkinOuterColor: string;
+  defaultSkinOuterAlpha: number;
+  defaultSkinJudgeWidth: number;
+  onJudgement: (fb: JudgementFeedback) => void;
+  onSongEnd: () => void;
+  onFirstFrame: () => void;
+  onRegisterJudgeSink: (push: ((marker: TimingMarker) => void) | null) => void;
+  onSelectEditorNote: (id: string | null) => void;
+  onMoveEditorNote: (id: string, x: number, y: number, beat?: number) => void;
+  onMoveEditorNotes: (positions: Array<{ id: string; x: number; y: number; beat: number }>) => void;
+  onPlaceEditorNote: (x: number, y: number, beat?: number, offset?: { x: number; y: number }) => { id: string; x: number; y: number; beat: number } | null;
+  onPlaceEditorNoteFromViewport: (x: number, y: number, beat?: number) => { id: string; x: number; y: number; beat: number } | null;
+  onApplyQuickCreateDelta: (delta: QuickCreateDelta) => void;
+  onSeekBeat: (beat: number, opts?: { snap?: boolean }) => void;
+  onStepBeat: (dir: 1 | -1) => void;
+  onSelectNotes: (ids: string[] | null) => void;
+  onMarqueeSelect: (hitIds: string[], mode: MarqueeMode) => void;
+  onEditorWheel: (e: React.WheelEvent) => void;
+}
+
+export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
+  const { quality, gameState } = p;
+  const isPlaying = gameState === 'playing' || (gameState === 'editor' && p.editorPreviewPlaying);
+  const effectiveSpeed = gameState === 'editor' ? p.editorNoteSpeed : p.speedMultiplier;
+  const extraBg = gameState === 'editor' || p.disableExtraContent ? undefined : p.bgMedia;
+
+  return (
+    <>
+      {quality.qualityMode === 'lite' ? (
+        <div className="absolute inset-0 bg-[#0e1218] pointer-events-none z-0" />
+      ) : (
+        <div ref={p.ambientBgRef} className="absolute inset-0 pointer-events-none opacity-75" />
+      )}
+
+      <div ref={p.storyBgRef} className="absolute inset-0 z-0 pointer-events-none" />
+
+      {p.show3D && (
+        <div
+          ref={p.gameViewportRef}
+          className="absolute inset-0 z-0"
+          data-viewport="3d"
+          onWheel={p.onEditorWheel}
+        >
+          <Suspense fallback={null}>
+            <GameCanvas
+              chart={p.editorChart}
+              ambientBgRef={p.ambientBgRef}
+              bgMedia={extraBg}
+              projectorRef={p.gameProjectorRef}
+              gameCanvasRef={p.gameCanvasRef}
+              storyboardBridge={p.storyboardPointerBridge}
+              viewportActive={p.viewportActive}
+              isPlaying={isPlaying}
+              isPaused={gameState === 'paused'}
+              gameTime={p.gameTime}
+              speedMultiplier={effectiveSpeed}
+              projectionLeadMs={p.projectionLeadMs}
+              noteRenderDistance={p.noteRenderDistance}
+              noteSizeScale={p.noteSizeScale}
+              antialias={quality.customAntialias}
+              allowBloom={quality.customBloom}
+              allowParticles={quality.customParticles}
+              allowDynamicLighting={quality.customDynamicLighting}
+              allowHitEffects={quality.customHitEffects}
+              renderScale={quality.customRenderScale}
+              autoPlay={p.autoPlay}
+              playSession={p.playSession}
+              isEditorMode={gameState === 'editor'}
+              activeEditorTool={p.effectiveEditorTool}
+              isMultiSelect={p.effectiveMultiSelect}
+              snapSubdivision={p.snapSubdivision}
+              onJudgement={p.onJudgement}
+              onSongEnd={p.onSongEnd}
+              onFirstFrame={p.onFirstFrame}
+              onSelectEditorNote={p.onSelectEditorNote}
+              onMoveEditorNote={p.onMoveEditorNote}
+              onMoveEditorNotes={p.onMoveEditorNotes}
+              onPlaceEditorNote={p.onPlaceEditorNoteFromViewport}
+              onApplyQuickCreateDelta={p.onApplyQuickCreateDelta}
+              skinTextures={p.skinTextures}
+              defaultSkinInnerEnabled={p.defaultSkinInnerEnabled}
+              defaultSkinOuterEnabled={p.defaultSkinOuterEnabled}
+              defaultSkinOuterWidth={p.defaultSkinOuterWidth}
+              defaultSkinOuterColor={p.defaultSkinOuterColor}
+              defaultSkinOuterAlpha={p.defaultSkinOuterAlpha}
+              defaultSkinJudgeWidth={p.defaultSkinJudgeWidth}
+            />
+          </Suspense>
+        </div>
+      )}
+
+      {p.show2D && (
+        <div
+          className="absolute inset-0 z-0"
+          data-viewport="lite-2d"
+          onWheel={gameState === 'editor' ? p.onEditorWheel : undefined}
+        >
+          <Suspense fallback={null}>
+            <GameCanvas2D
+              chart={p.editorChart}
+              bgMedia={extraBg}
+              viewportActive={p.viewportActive}
+              renderScale={quality.customRenderScale}
+              isPlaying={isPlaying}
+              isPaused={gameState === 'paused'}
+              isEditorMode={gameState === 'editor'}
+              activeEditorTool={p.effectiveEditorTool}
+              isMultiSelect={p.effectiveMultiSelect}
+              snapSubdivision={p.snapSubdivision}
+              gameTime={p.gameTime}
+              playSession={p.playSession}
+              speedMultiplier={effectiveSpeed}
+              projectionLeadMs={p.projectionLeadMs}
+              noteRenderDistance={p.noteRenderDistance}
+              noteSizeScale={p.noteSizeScale}
+              autoPlay={p.autoPlay}
+              onJudgement={p.onJudgement}
+              onSongEnd={p.onSongEnd}
+              onFirstFrame={p.onFirstFrame}
+              onSelectEditorNote={p.onSelectEditorNote}
+              onMoveEditorNote={p.onMoveEditorNote}
+              onMoveEditorNotes={p.onMoveEditorNotes}
+              onPlaceEditorNote={p.onPlaceEditorNoteFromViewport}
+              onApplyQuickCreateDelta={p.onApplyQuickCreateDelta}
+              skinImages={p.skinImages}
+              defaultSkinInnerEnabled={p.defaultSkinInnerEnabled}
+              defaultSkinOuterEnabled={p.defaultSkinOuterEnabled}
+              defaultSkinOuterWidth={p.defaultSkinOuterWidth}
+              defaultSkinOuterColor={p.defaultSkinOuterColor}
+              defaultSkinOuterAlpha={p.defaultSkinOuterAlpha}
+              defaultSkinJudgeWidth={p.defaultSkinJudgeWidth}
+              onRegisterJudgeSink={p.onRegisterJudgeSink}
+            />
+          </Suspense>
+        </div>
+      )}
+
+      {gameState === 'editor' && p.editorViewMode === '2d' && (
+        <div className="absolute inset-0 z-0" data-viewport="2d">
+          <Suspense fallback={null}>
+            <Editor2DCanvas
+              chart={p.editorChart}
+              gameTime={p.gameTime}
+              preview={p.editorPreview3D}
+              showWaveform={p.editorShowWaveform}
+              isPlaying={p.editorPreviewPlaying}
+              snapSubdivision={p.snapSubdivision}
+              activeTool={p.effectiveEditorTool}
+              isMultiSelect={p.effectiveMultiSelect}
+              marqueeMode={p.marqueeMode}
+              vlineCount={p.editorVlineCount}
+              pxPerBeat={p.editorPxPerBeat}
+              onPlaceNote={(x, y, beat) => {
+                const tree = buildLayerTree(p.currentChartRef.current);
+                const idx = tree.byId[p.placeTargetLayerId] ?? 0;
+                const meta = p.currentChartRef.current.metadata;
+                const off = layerOffsetAt(tree, idx, beatToSecondsMultiBpm(beat, meta.bpm, meta.offset || 0, meta.bpmlist));
+                return p.onPlaceEditorNote(x, y, beat, off);
+              }}
+              onMoveNote={(id, x, y, beat) => p.onMoveEditorNote(id, x, y, beat)}
+              onSelectNote={p.onSelectEditorNote}
+              onSeekBeat={p.onSeekBeat}
+              onStepBeat={p.onStepBeat}
+              onSelectNotes={p.onSelectNotes}
+              onMarqueeSelect={p.onMarqueeSelect}
+              onMoveNotes={p.onMoveEditorNotes}
+            />
+          </Suspense>
+        </div>
+      )}
+
+      <div ref={p.storyOverlayRef} className="absolute inset-0 z-[5] pointer-events-none" />
+
+      {quality.qualityMode !== 'lite' && (
+        <StoryboardHost
+          ref={p.storyboardHostRef}
+          bgSlotRef={p.storyBgRef}
+          overlaySlotRef={p.storyOverlayRef}
+          gameViewportRef={p.gameViewportRef}
+          gameCanvasRef={p.gameCanvasRef}
+          hudRef={p.hudLayerRef}
+          pointerBridge={p.storyboardPointerBridge}
+          resolveAssetUrl={p.resolveStoryboardAsset}
+          songAssetBase={p.songAssetBase}
+          songAssets={p.songAssets}
+          projectorRef={p.gameProjectorRef}
+          statsRef={p.statsRef}
+          chartRef={p.currentChartRef}
+          onReady={p.onStoryboardReady}
+          storyUrl={p.disableExtraContent || gameState === 'menu' ? undefined : p.storyUrl}
+          playSession={p.playSession}
+          playing={gameState === 'playing'}
+          paused={gameState === 'paused'}
+        />
+      )}
+    </>
+  );
+};

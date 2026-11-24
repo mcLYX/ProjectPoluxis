@@ -1,40 +1,21 @@
-import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react';
-import { createPortal } from 'react-dom';
-import { cssVars } from '../utils/style';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { GlassDropdown } from './GlassDropdown';
-import { ChartData, NoteData, EventData, EventType, BpmPoint, EasingType, NoteType, SlideNodeData, NOTE_X_RANGE, NOTE_Y_RANGE, LayerData, NoteTrigger, TriggerAction } from '../types/game';
+import { ChartData, NoteData, NoteType, SlideNodeData, NOTE_X_RANGE, NOTE_Y_RANGE, NoteTrigger, TriggerAction } from '../types/game';
 import { exportChartJson } from '../utils/chartParser';
 import { countPlayableNotes, getMaxBeat, beatToSecondsMultiBpm, extractSpeedPoints } from '../utils/beatTime';
-import { EASING_TYPES, SCALAR_EASING_TYPES } from '../utils/easing';
 import { buildLayerTree, layerOffsetAt, noteLayerIdx, layerSpeedTimeline } from '../utils/layers';
-import { flipBaseAlongScreen, SNAP_FREE_VALUE, isFreeSnap, roundCoord } from '../utils/editorCoords';
-import { isTriggerEventUnsupported } from '../shared/triggers';
+import { isFreeSnap, roundCoord } from '../utils/editorCoords';
 import { runBatchOp, resolveSelectedUnits, type BatchOp, type SelectedUnit } from '../utils/batchOps';
-import { safePrompt, SafeTextArea, SafeTextInput } from './SafeTextInput';
-import { TEXT_SAFETY_SCENES } from '../utils/textSafety';
 import {
   ChevronLeft,
   ChevronRight,
   Play,
   Pause,
-  RotateCcw,
-  Trash2,
-  Copy,
-  Upload,
-  Download,
   Move,
-  Plus,
-  X,
   Compass,
   Zap,
   Music,
   Box,
-  LayoutGrid,
-  FlipHorizontal,
-  FlipVertical,
-  RefreshCw,
-  AlertTriangle,
-  CheckCircle,
   Wand2,
   MousePointer2,
   Settings2,
@@ -43,24 +24,55 @@ import {
   FileDown,
   Layers,
   Paperclip,
-  Palette,
-  MoreHorizontal,
-  Undo2,
-  Redo2,
   History,
-  PanelLeftClose,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
-import { editorLayoutStore, useEditorLayout, DOCK_EDGE_PX, type EditorSectionKey } from '../editorLayoutStore';
-import { chartHistoryStore, useChartHistory } from '../chartHistoryStore';
-import { clampFloatingPos } from '../utils/chartHistory';
-import { lintDsl, applyDslToNote } from '../utils/editorRules';
+import { lintDsl } from '../utils/editorRules';
 import { useLiveDrag } from '../liveDragStore';
-import { useNoteAnchor } from '../noteAnchorStore';
-import { timePlaneStore, useTimePlane } from '../timePlaneStore';
-import { beatGuideStore, useBeatGuide } from '../beatGuideStore';
-import { playheadStore, usePlayhead } from '../playheadStore';
+import { playheadStore } from '../playheadStore';
 import { EditorHeatScrubber } from './EditorHeatScrubber';
+import {
+  SNAP_CHOICES,
+  LiveBeat,
+  LiveTime,
+  LiveBeatGate,
+  LayerWatermark,
+} from './editor/EditorControls';
+import { EditorSectionHost } from './editor/FloatingSectionHost';
+import { HistoryPanel } from './editor/HistoryPanel';
+import { TimePlaneOverlay } from './editor/TimePlaneWidgets';
+import { NoteFloatingToolbar } from './editor/NoteFloatingToolbar';
+import {
+  applyOffsetFixToChart,
+  computeOffsetIssues,
+  runChartIntegrityCheck,
+  snapshotChartLandings,
+  type CheckIssue,
+  type OffsetIssue,
+} from './editor/chartIntegrity';
+import { useEditorMutations } from './editor/useEditorMutations';
+import {
+  NoteChainPanel,
+  BatchEditPanel,
+  type BatchAction,
+  type BatchParam,
+  type TriggerEvt,
+} from './editor/FloatingInspectorPanels';
+import {
+  BatchSectionBody,
+  ChartCheckPanel,
+  EventsSectionBody,
+  ExtraContentSectionBody,
+  ImportExportSectionBody,
+  LayersSectionBody,
+  MetadataSectionBody,
+  OffsetRecheckPanel,
+  PlaytestSectionBody,
+  RulesSectionBody,
+  TimingSectionBody,
+  ToolsSectionBody,
+  ViewSectionBody,
+} from './editor/SidebarSections';
 
 export type EditorTool = 'select' | 'place-tap' | 'place-touch' | 'place-slide' | 'quick-create';
 
@@ -74,36 +86,6 @@ export type MarqueeMode = 'normal' | 'add' | 'subtract' | 'intersect';
 
 export type { BatchOp } from '../utils/batchOps';
 
-type BatchAction = 'ChangeType' | 'MakeChain' | 'SplitChain' | 'Fill' | 'Flip' | 'UseRule' | 'MoveLayer';
-/** 填充参数直接复用缓动类型名；移动图层参数是运行期图层 id（'' = 默认根）。 */
-type BatchParam = 'Tap' | 'Touch' | 'Slide' | 'linear' | 'sine-in' | 'sine-out' | 'sine-io' | 'X' | 'Y' | 'XY' | 'None' | (string & {});
-
-const DEFAULT_BATCH_PARAM: Record<BatchAction, BatchParam> = {
-  ChangeType: 'Tap',
-  MakeChain: 'None',
-  SplitChain: 'None',
-  Fill: 'linear',
-  Flip: 'X',
-  UseRule: 'None',
-  MoveLayer: '',
-};
-
-/** 动作 + 参数 → 实际批量操作；Keep `applyBatchOp` 的实现与键名不变。 */
-function resolveBatchOp(action: BatchAction, param: BatchParam): BatchOp {
-  if (action === 'ChangeType') {
-    return param === 'Touch' ? 'ToTouch' : param === 'Slide' ? 'ToSlide' : 'ToTap';
-  }
-  if (action === 'Fill') return 'Fill';
-  if (action === 'Flip') return param === 'Y' ? 'FlipY' : param === 'XY' ? 'FlipXY' : 'FlipX';
-  if (action === 'MakeChain') return 'MkChain';
-  if (action === 'SplitChain') return 'SplitChain';
-  if (action === 'MoveLayer') return 'MoveToLayer';
-  return 'UseRule';
-}
-
-/** Payload used by the "quick-create" gesture system to batch-place notes
- *  into the chart. A single pointer up / move dispatch may produce multiple
- *  notes of different types at once. */
 export interface QuickCreateDelta {
   /** Tap to create (single note). */
   taps?: Array<{ beat: number; x: number; y: number }>;
@@ -215,889 +197,7 @@ interface VisualChartEditorProps {
  *  field stays empty for easy retyping. Syncs from props only while not focused.
  *  ⚠️ 0 是合法值，不是「缺省」：只有 undefined/null 才显示 placeholder。
  *  旧实现把 `value === 0` 也当空值，导致坐标/角度为 0 时显示成「—」。 */
-function NumField({
-  value,
-  onCommit,
-  step,
-  min,
-  max,
-  placeholder,
-  className,
-}: {
-  value: number | undefined | null;
-  onCommit: (v: number | null) => void;
-  step?: number | string;
-  min?: number;
-  max?: number;
-  placeholder?: string;
-  className?: string;
-}) {
-  const [text, setText] = useState(value == null ? '' : String(value));
-  const ref = useRef<HTMLInputElement>(null);
-  /** 最新已提交值的镜像：失焦后的延迟回填要读「调用方处理后」的真实值。 */
-  const valueRef = useRef(value);
-  valueRef.current = value;
-  useEffect(() => {
-    if (ref.current && document.activeElement !== ref.current) {
-      setText(value == null ? '' : String(value));
-    }
-  }, [value]);
-  /* HTML number input 在部分 WebView 里会把 `1.` / `.` 这类中间态吞掉，
-   * 导致想输入 1.2 时变成 12。改用 text + inputMode：本地只接受数字草稿，
-   * 有效值即时提交，非法中间态保留在输入框里等用户继续输入。 */
-  const isNumericDraft = (s: string): boolean => s === '' || /^-?\d*\.?\d*$/.test(s);
-  const parseDraft = (s: string): number | null => {
-    if (!isNumericDraft(s) || s === '' || s === '-' || s === '.' || s === '-.') return null;
-    const n = Number(s);
-    return Number.isFinite(n) ? n : null;
-  };
-  const inputMode: 'decimal' | 'numeric' = step === 'any'
-    || (typeof step === 'number' && step < 1)
-    || (typeof step === 'string' && step.indexOf('.') >= 0)
-    ? 'decimal' : 'numeric';
-
-  return (
-    <input
-      ref={ref}
-      type="text"
-      inputMode={inputMode}
-      autoComplete="off"
-      spellCheck={false}
-      value={text}
-      placeholder={placeholder}
-      onChange={(e) => {
-        const raw = e.target.value.replace(',', '.');
-        if (!isNumericDraft(raw)) return;
-        setText(raw);
-        const n = parseDraft(raw);
-        /* 空串交给调用方表示“缺省/回退”；`1.` / `-` 这类中间态只留草稿，不提交。 */
-        if (raw === '') onCommit(null);
-        else if (n !== null) onCommit(n);
-      }}
-      onBlur={() => {
-        let v = parseDraft(text);
-        /* 离开输入框时把越界值夹回 [min, max]：输入过程中允许逐字符提交（便于重打），
-         * 但失焦后字段必须落在合法区间，不能把 999 这种值留在界面上。 */
-        if (v !== null) {
-          if (min != null) v = Math.max(min, v);
-          if (max != null) v = Math.min(max, v);
-        }
-        onCommit(v);
-        setText(v === null ? '' : String(v));
-        /* 调用方可能还会对提交值做取整 / 步进夹取（如列数取整、缩放吸附步长），
-         * 等这一轮 state 更新完再用最新值回填，避免「输入 21.7 显示 21.7、实际 22」。 */
-        window.setTimeout(() => {
-          if (ref.current && document.activeElement !== ref.current) {
-            const latest = valueRef.current;
-            setText(latest == null ? '' : String(latest));
-          }
-        }, 0);
-      }}
-      onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-      className={className}
-    />
-  );
-}
-
-/** 吸附细分选项（`SNAP_FREE_VALUE` = "自由"哨兵值，显示时换文案）。 */
-const SNAP_CHOICES: Array<{ label: string; val: number }> = [
-  { label: '1/1', val: 1 }, { label: '1/2', val: 0.5 }, { label: '1/3', val: 0.333333333333 },
-  { label: '1/4', val: 0.25 }, { label: '1/6', val: 0.166666666667 }, { label: '1/8', val: 0.125 },
-  { label: '1/12', val: 0.083333333333 }, { label: '1/16', val: 0.0625 }, { label: 'Free', val: SNAP_FREE_VALUE },
-];
-
-/** 缓动值下拉：公共 GlassDropdown 的薄包装（含"默认"项 = 移除键，继承头结点值）。 */
-const EasingSelect: React.FC<{
-  value: EasingType | 'default';
-  onChange: (v: EasingType | 'default') => void;
-}> = ({ value, onChange }) => {
-  const { t } = useI18n();
-  const options: Array<{ value: EasingType | 'default'; label: string }> = [
-    { value: 'default', label: t('editor.default') },
-    ...EASING_TYPES.map((et) => ({ value: et, label: et })),
-  ];
-  return (
-    <GlassDropdown<EasingType | 'default'>
-      value={value}
-      options={options}
-      onChange={onChange}
-      className="col-span-4"
-      accent="cyan"
-    />
-  );
-};
-
-
-/** Compact row editing a node's rotation angle (deg) and segment easing. */
-function AngleEasingRow({
-  angle,
-  easing,
-  onAngle,
-  onEasing,
-  labelAngle,
-  labelEasing,
-}: {
-  angle: number | null; // null = 缺省（empty input / inherits head / 0）
-  easing: EasingType | 'default'; // 'default' = 缺省（inherits head / linear）
-  onAngle: (v: number | null) => void;
-  onEasing: (v: EasingType | 'default') => void;
-  labelAngle: string;
-  labelEasing: string;
-}) {
-  return (
-    <div className="col-span-12 grid grid-cols-12 gap-1.5 items-center px-2 pb-1.5 text-[10px] font-mono">
-      <span className="col-span-2 text-white/60">{labelAngle}</span>
-      <NumField
-        value={angle ?? 0}
-        onCommit={onAngle}
-        step={5}
-        placeholder="—"
-        className="col-span-3 glass-input border border-white/12 rounded px-1.5 py-0.5 text-amber-300 w-full placeholder:text-white/25"
-      />
-      <span className="col-span-2 text-white/60">{labelEasing}</span>
-      <EasingSelect value={easing} onChange={onEasing} />
-      <span className="col-span-1" />
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------------ *
- * 时间平面选择模式的两个轻量 UI。
- * 只有它们订阅 `timePlaneStore`：画布逐帧回写的预览锚点不会重渲染编辑器主体。
- * ------------------------------------------------------------------ */
-
-/* ------------------------------------------------------------------ *
- * 侧栏模块「停靠 / 悬浮」
- *
- * 侧栏有 overflow-hidden + transform: translateZ(0)，浮层会被裁剪且 fixed
- * 会退化成相对侧栏定位，所以浮窗一律 createPortal 到 document.body。
- * 拖拽期间直接改浮窗 DOM 的 left/top，不走 React state —— 避免逐帧重渲染
- * 这个 3500 行的巨型组件；只有 pointerup 才提交到 editorLayoutStore。
- * ------------------------------------------------------------------ */
-
-/** 模块 key → 标题的 i18n key。 */
-const SECTION_TITLE_KEYS: Record<EditorSectionKey, string> = {
-  view: 'editor.view', tools: 'editor.modeTools', playtest: 'editor.playTestMode',
-  layers: 'editor.layers', events: 'editor.events', rules: 'editor.rules',
-  metadata: 'editor.metadata', timing: 'editor.timing', batch: 'editor.rangeOp',
-  importExport: 'editor.importExport', extraContent: 'editor.extraContent',
-  history: 'editor.history',
-};
-
-/** 已挂载浮窗的 DOM 节点与当前坐标。拖拽时直写 DOM；React 因 dockHint 重渲染时
- *  仍从这份坐标读取，避免 style 被弹回挂载时的旧位置。 */
-const floatingSectionNodes = new Map<EditorSectionKey, HTMLDivElement>();
-const floatingSectionPos = new Map<EditorSectionKey, { x: number; y: number }>();
-
-/** 侧边栏右边界（实时读取，兼容展开/收起的宽度动画）。 */
-function getSidebarRight(): number {
-  const el = document.querySelector('.editor-sidebar-glass');
-  return el ? el.getBoundingClientRect().right : 320;
-}
-
-/**
- * 整栏可拖：从模块任意空白处或标题栏按住都能起拖，但表单控件、链接、内容区按钮
- * 不拦截（否则输入框/按钮会失灵）。标题栏本身是 `<button>`，特判放行。
- */
-function shouldIgnoreSectionDrag(target: EventTarget | null, sectionClass: string): boolean {
-  const el = target instanceof Element ? target : null;
-  if (!el) return true;
-  if (el.closest('input, textarea, select, label, a, canvas, [contenteditable="true"], [data-ui-click], [role="slider"]')) return true;
-  const btn = el.closest('button');
-  if (!btn) return false;
-  // 只有「直接挂在 section 容器下的第一个按钮」才是标题栏，允许整条拖动；
-  // 内容区里恰好排在首位的按钮不应被误判。浮窗已展平（section 外衣不进 DOM），
-  // 标题栏直接挂在带 data-floating-section 的面板上。
-  const parent = btn.parentElement;
-  if (!parent) return true;
-  const isSectionRoot = parent.className === sectionClass || parent.hasAttribute('data-floating-section');
-  return !isSectionRoot || parent.firstElementChild !== btn;
-}
-
-/**
- * 开始拖动模块。
- * - `fromSidebar`：只有指针**越过侧边栏右边界**才算成功拖出，才真正浮出。
- *   在侧栏内松手 = 普通点击（标题栏折叠照常生效），不改变任何布局。
- * - 浮窗标题栏：直接移动，拖到屏幕最左侧收回。
- * 不调用 preventDefault/stopPropagation，避免吞掉标题栏的折叠 click 与输入框聚焦。
- */
-function beginSectionDrag(
-  e: React.PointerEvent,
-  key: EditorSectionKey,
-  fromSidebar: boolean,
-): void {
-  if (e.pointerType === 'mouse' && e.button !== 0) return;
-  const sidebarRight = fromSidebar ? getSidebarRight() : 0;
-  let baseX = e.clientX;
-  let baseY = e.clientY;
-  let basePos = editorLayoutStore.getPos(key) ?? clampFloatingPos(
-    e.clientX - 24, e.clientY - 16,
-    window.innerWidth, window.innerHeight,
-  );
-  let lastPos = basePos;
-  // 浮窗本来就已经是浮出状态；侧栏模块要等跨出边界才 detached。
-  let detached = !fromSidebar;
-  let moved = false;
-  floatingSectionPos.set(key, basePos);
-
-  const applyPos = (): void => {
-    floatingSectionPos.set(key, lastPos);
-    const el = floatingSectionNodes.get(key);
-    if (el) { el.style.left = `${lastPos.x}px`; el.style.top = `${lastPos.y}px`; }
-  };
-
-  const move = (ev: PointerEvent) => {
-    if (fromSidebar && !detached) {
-      if (ev.clientX <= sidebarRight) return;
-      // 越过侧边栏右边界 → 成功拖出，浮窗出现在指针附近。
-      detached = true;
-      moved = true;
-      baseX = ev.clientX;
-      baseY = ev.clientY;
-      basePos = clampFloatingPos(
-        ev.clientX - 24, ev.clientY - 16,
-        window.innerWidth, window.innerHeight,
-      );
-      lastPos = basePos;
-      applyPos();
-      editorLayoutStore.setFloating(key, basePos);
-      return;
-    }
-    if (!moved && Math.abs(ev.clientX - baseX) + Math.abs(ev.clientY - baseY) < 4) return;
-    moved = true;
-    lastPos = clampFloatingPos(
-      basePos.x + (ev.clientX - baseX),
-      basePos.y + (ev.clientY - baseY),
-      window.innerWidth, window.innerHeight,
-    );
-    applyPos();
-    editorLayoutStore.setDockHint(ev.clientX <= DOCK_EDGE_PX);
-  };
-  const up = (ev: PointerEvent) => {
-    window.removeEventListener('pointermove', move);
-    window.removeEventListener('pointerup', up);
-    window.removeEventListener('pointercancel', up);
-    editorLayoutStore.setDockHint(false);
-    // 没拖出侧栏、或只是点了一下：完全不干预，让标题栏的折叠 click 正常发生。
-    if ((fromSidebar && !detached) || !moved) return;
-    // 真的拖动过才吞掉紧跟 pointerup 的那次 click，避免误折叠模块。
-    const swallow = (ce: MouseEvent) => { ce.stopPropagation(); ce.preventDefault(); };
-    window.addEventListener('click', swallow, true);
-    window.setTimeout(() => window.removeEventListener('click', swallow, true), 0);
-    // 拖到屏幕最左侧 = 收回侧边栏。
-    if (ev.clientX <= DOCK_EDGE_PX) editorLayoutStore.setDocked(key);
-    else editorLayoutStore.setFloating(key, lastPos);
-  };
-  window.addEventListener('pointermove', move);
-  window.addEventListener('pointerup', up);
-  window.addEventListener('pointercancel', up);
-}
-
-/**
- * 单个浮窗：与音符链编辑等已有浮窗同一套做法 —— **整个浮窗只有一个 DOM 元素**。
- *
- * section 原是 `<div class="sectionClass">` 外衣 + 标题栏 + 内容区。若把整块塞进
- * 磨砂面板，无论怎么改外衣的 class，标题栏的 `hover:bg-white/[0.06]` 和内容区的
- * `border-t` 都是通栏直角，加上面板 padding 就会看成「圆角框包着方形框」。
- * 因此这里直接取 section 的**子元素**渲染进面板，外衣不进 DOM；标题栏仍是原来
- * 那一条，用 `floating-section-panel` 的 CSS 把它的 hover 块裁成圆角顶边。
- *
- * 收回只靠拖到屏幕最左侧，不设专门按钮。portal 到 body 会丢掉侧栏的继承链，
- * 故在定位层显式补回 `font-rajdhani text-white text-xs`，否则未显式设字号的
- * 按钮会回落成默认大小。不加 padding：标题栏 `px-3 py-2` / 内容区 `p-3`
- * 自带内边距，正好贴着圆角面板。
- */
-function FloatingSection({ sectionKey, sectionClass, children }: {
-  sectionKey: EditorSectionKey;
-  sectionClass: string;
-  children: React.ReactNode;
-}) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const p = editorLayoutStore.getPos(sectionKey);
-    if (p) { el.style.left = `${p.x}px`; el.style.top = `${p.y}px`; }
-    floatingSectionNodes.set(sectionKey, el);
-    return () => { floatingSectionNodes.delete(sectionKey); };
-  }, [sectionKey]);
-  // 优先取拖拽中的实时坐标：dockHint 触发重渲染时 style 不会把浮窗弹回旧位置。
-  const initialPos = floatingSectionPos.get(sectionKey) ?? editorLayoutStore.getPos(sectionKey);
-  // 展平：只渲染标题栏与内容区，section 外衣不进 DOM。
-  const body = React.isValidElement(children)
-    ? (children.props as { children?: React.ReactNode }).children
-    : children;
-  return createPortal(
-    <div
-      ref={ref}
-      data-floating-section="1"
-      className="floating-section-panel glass-panel-strong fixed z-[45] pointer-events-auto w-80 font-rajdhani text-white text-xs select-none rounded-2xl max-h-[70vh] overflow-y-auto overflow-x-hidden border-white/15"
-      style={{ left: initialPos?.x ?? 400, top: initialPos?.y ?? 96 }}
-      onContextMenu={(ev) => ev.preventDefault()}
-      onPointerDown={(ev) => {
-        if (shouldIgnoreSectionDrag(ev.target, sectionClass)) return;
-        beginSectionDrag(ev, sectionKey, false);
-      }}
-    >
-      {/* 标题栏整条仍可拖（见 shouldIgnoreSectionDrag），这里不再另加一条；
-          收回统一走「拖到屏幕最左侧」，不设专门的收回按钮。 */}
-      {body}
-    </div>,
-    document.body,
-  );
-}
-
-/** section 在滚动区里的固定顺序；与 `SECTION_TITLE_KEYS` 保持同一套 key。 */
-const SECTION_ORDER: EditorSectionKey[] = [
-  'view', 'tools', 'playtest', 'layers', 'events', 'rules',
-  'metadata', 'timing', 'batch', 'history', 'importExport', 'extraContent',
-];
-
-/**
- * 包装侧栏滚动区：按 `sectionClass` 识别模块（无需逐个改 11 段 JSX），让整栏
- * 响应拖动；已浮出的模块在侧栏留占位，内容改由 portal 浮窗渲染。其余子节点
- * （Beat HUD、底部按钮、条件面板）原样透传。
- *
- * 若 section 数量与 `SECTION_ORDER` 不符（将来新增/删除模块忘了同步），安全降级
- * 为「全部原样渲染」，绝不把 key 错位到别的模块上。
- */
-function EditorSectionHost({ children, sectionClass }: {
-  children: React.ReactNode;
-  sectionClass: string;
-}) {
-  const { t } = useI18n();
-  const layout = useEditorLayout();
-  // 条件面板（showCheck / showOffsetIssues / DSL 提示）都排在 12 个 section 之后，
-  // 它们显隐不会让 section 的序号漂移；section 用 `docked-${key}` 语义 key 更稳定。
-  // 透传项用显式 `plain-${idx}` key，Fragment 不产生 DOM，space-y-4 仍生效。
-  const items = React.Children.map(children, (c) => c) ?? [];
-  const sectionCount = items.filter(
-    (c) => React.isValidElement(c) && (c.props as { className?: unknown }).className === sectionClass,
-  ).length;
-  const matched = sectionCount === SECTION_ORDER.length;
-  let orderIdx = 0;
-  const floating: Array<{ key: EditorSectionKey; node: React.ReactNode }> = [];
-
-  const rendered = items.map((child, idx) => {
-    if (!React.isValidElement(child)) {
-      return <React.Fragment key={`plain-${idx}`}>{child}</React.Fragment>;
-    }
-    const isSection = (child.props as { className?: unknown }).className === sectionClass;
-    if (!isSection || !matched) {
-      return <React.Fragment key={`plain-${idx}`}>{child}</React.Fragment>;
-    }
-    const key = SECTION_ORDER[orderIdx++];
-    if (!key) return <React.Fragment key={`plain-${idx}`}>{child}</React.Fragment>;
-    const title = t(SECTION_TITLE_KEYS[key]);
-    if (key in layout.floating) {
-      floating.push({ key, node: child });
-      return (
-        <button
-          key={`dock-${key}`}
-          type="button"
-          onClick={() => editorLayoutStore.setDocked(key)}
-          className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl glass-sub border-cyan-400/25 text-[11px] text-cyan-200 hover:bg-white/10 transition cursor-pointer"
-          title={t('editor.dockModule')}
-        >
-          <span className="truncate">{t('editor.floatingModule')} · {title}</span>
-          <PanelLeftClose size={12} />
-        </button>
-      );
-    }
-    return (
-      <div
-        key={`docked-${key}`}
-        className="relative [&>div>button:first-child]:cursor-grab"
-        style={{ touchAction: 'pan-y' }}
-        onPointerDown={(ev) => {
-          if (shouldIgnoreSectionDrag(ev.target, sectionClass)) return;
-          beginSectionDrag(ev, key, true);
-        }}
-      >
-        {child}
-      </div>
-    );
-  });
-
-  return (
-    <>
-      {rendered}
-      {floating.map(({ key, node }) => (
-        <FloatingSection key={`float-${key}`} sectionKey={key} sectionClass={sectionClass}>
-          {node}
-        </FloatingSection>
-      ))}
-      {layout.dockHint && createPortal(
-        <div className="fixed left-0 top-0 bottom-0 w-6 z-[55] pointer-events-none bg-cyan-400/25 border-r-2 border-cyan-300 flex items-center justify-center">
-          <span className="text-[10px] font-bold text-cyan-100 whitespace-nowrap rotate-[-90deg]">
-            {t('editor.dockHint')}
-          </span>
-        </div>,
-        document.body,
-      )}
-    </>
-  );
-}
-
-/** 历史面板：只有它订阅 chartHistoryStore，提交不会重渲染编辑器主体。 */
-function HistoryPanel({ chart }: { chart: ChartData }) {
-  const { t } = useI18n();
-  const hist = useChartHistory();
-  const canUndo = hist.cursor > 0;
-  const canRedo = hist.cursor < hist.steps.length - 1;
-  return (
-    <div className="space-y-2">
-      <div className="flex gap-1.5">
-        <button
-          type="button"
-          disabled={!canUndo}
-          onClick={() => chartHistoryStore.undo()}
-          className="glass-btn flex-1 py-1.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
-          title="Ctrl/Cmd + Z"
-        >
-          <Undo2 size={12} /> {t('editor.undo')}
-        </button>
-        <button
-          type="button"
-          disabled={!canRedo}
-          onClick={() => chartHistoryStore.redo()}
-          className="glass-btn flex-1 py-1.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
-          title="Ctrl/Cmd + Shift + Z"
-        >
-          <Redo2 size={12} /> {t('editor.redo')}
-        </button>
-        <button
-          type="button"
-          onClick={() => chartHistoryStore.clear(chart)}
-          className="glass-btn px-2 py-1.5 rounded-lg text-[11px] text-white/60 hover:text-white transition cursor-pointer"
-          title={t('editor.historyClearBtn')}
-        >
-          <Trash2 size={12} />
-        </button>
-      </div>
-      <div className="text-[10px] text-white/40 flex justify-between">
-        <span>{hist.cursor + 1} / {hist.steps.length}</span>
-        <span>{t('editor.historyJump')}</span>
-      </div>
-      {hist.trimmed > 0 && (
-        <div className="text-[10px] text-amber-200/70">{t('editor.historyTrimmed', { n: hist.trimmed })}</div>
-      )}
-      {hist.steps.length === 0 ? (
-        <div className="text-[11px] text-white/40 py-2">{t('editor.historyEmpty')}</div>
-      ) : (
-        <div className="max-h-56 overflow-y-auto space-y-1 pr-0.5">
-          {hist.steps.map((step, idx) => {
-            const current = idx === hist.cursor;
-            const future = idx > hist.cursor;
-            return (
-              <button
-                key={step.id}
-                type="button"
-                onClick={() => chartHistoryStore.jumpTo(idx)}
-                className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left text-[11px] transition cursor-pointer border ${
-                  current
-                    ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-100 font-bold'
-                    : future
-                      ? 'bg-white/[0.02] border-white/5 text-white/35'
-                      : 'bg-white/5 border-white/10 text-white/70 hover:bg-white/10'
-                }`}
-                title={t('editor.historyJump')}
-              >
-                <span className="font-mono text-[9px] opacity-60 w-5 shrink-0">{idx}</span>
-                <span className="flex-1 truncate">{t(step.labelKey)}</span>
-                {step.detail && <span className="font-mono text-[9px] text-amber-200/80">{step.detail}</span>}
-                <span className="font-mono text-[9px] opacity-45 shrink-0">
-                  {new Date(step.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** 侧栏勾选框：常驻显示按吸附档位排列的节拍平面线框（与时间平面模式无关）。 */
-function BeatGuideToggle() {
-  const { t } = useI18n();
-  const bg = useBeatGuide();
-  return (
-    <div>
-      <label
-        className="flex items-center gap-1.5 text-[11px] text-white/70 cursor-pointer pt-1"
-        title={t('editor.beatGuideHint')}
-      >
-        <input
-          type="checkbox"
-          checked={bg.enabled}
-          onChange={() => beatGuideStore.setEnabled(!bg.enabled)}
-          className="accent-cyan-400"
-        />
-        {t('editor.beatGuide')}
-      </label>
-    </div>
-  );
-}
-
-/** 侧栏勾选框：启用后，可先在透视视口里选一个未来时间平面再放置。 */
-function TimePlaneToggle() {
-  const { t } = useI18n();
-  const tp = useTimePlane();
-  return (
-    <div>
-      <label
-        className="flex items-center gap-1.5 text-[11px] text-white/70 cursor-pointer pt-1"
-        title={t('editor.timePlaneHint')}
-      >
-        <input
-          type="checkbox"
-          checked={tp.enabled}
-          onChange={() => timePlaneStore.setEnabled(!tp.enabled)}
-          className="accent-cyan-400"
-        />
-        {t('editor.timePlaneMode')}
-      </label>
-    </div>
-  );
-}
-
-/** 视口浮层：选择阶段显示指针所指平面的拍数，放置阶段显示平面右上角的 ×。 */
-function TimePlaneOverlay() {
-  const { t } = useI18n();
-  const tp = useTimePlane();
-  if (!tp.enabled) return null;
-
-  const beat = tp.previewBeat;
-  const delta = beat !== null ? beat - tp.refBeat : 0;
-  return (
-    <>
-      {/* 拍数标签与 × 成行钉在平面右上角上方：两者都以右下角贴住各自的锚点，
-          标签紧挨按钮左侧。平面过时时锚点固定到屏幕右上角，不会飞回中间。 */}
-      {beat !== null && tp.labelX !== null && tp.labelY !== null && (
-        <div
-          className="absolute z-40 pointer-events-none select-none h-6 flex items-center"
-          style={{ left: tp.labelX, top: tp.labelY, transform: 'translate(-100%, -100%)' }}
-        >
-          <span className="glass-panel rounded-md px-1.5 py-0.5 text-[11px] font-mono text-cyan-200 whitespace-nowrap">
-            {t('editor.beat')} {beat.toFixed(2)}
-            {Math.abs(delta) >= 0.005 && (
-              <span className="text-white/55">
-                {' '}({delta > 0 ? '+' : ''}{delta.toFixed(2)})
-              </span>
-            )}
-          </span>
-        </div>
-      )}
-      {tp.beat !== null && tp.handleX !== null && tp.handleY !== null && (
-        <button
-          type="button"
-          onClick={() => timePlaneStore.setBeat(null)}
-          title={t('editor.timePlaneClear')}
-          className="glass-btn absolute z-40 w-6 h-6 rounded-full text-white/85 text-sm leading-none flex items-center justify-center cursor-pointer pointer-events-auto"
-          style={{ left: tp.handleX, top: tp.handleY, transform: 'translate(-100%, -100%)' }}
-        >
-          ×
-        </button>
-      )}
-    </>
-  );
-}
-
-/* ------------------------------------------------------------------ *
- * 单选音符的「贴身编辑条」：左 4 输入（Beat / X / Y / 角度），
- * 右 4 按钮（颜色 / 缓动 / 删除 / 更多）。中间留空让音符本体透出，
- * 只用半透明小胶囊，尽量少遮挡画布。
- * 位置来自 noteAnchorStore：三个视口在绘制选中高亮时回写像素坐标。
- * ------------------------------------------------------------------ */
-const TB_ROW = 24;
-const TB_GAP = 4;
-const TB_LEFT_W = 96;
-/** 中间留白的最小值（= 2D / 远处音符的默认间距）。 */
-const TB_CENTER_W = 38;
-/** 中间留白上限，避免 3D 近处音符把两列推到屏幕外。 */
-const TB_MAX_GAP = 280;
-const TB_RIGHT_W = 28;
-const TB_H = TB_ROW * 4 + TB_GAP * 3;
-/* 复用项目的磨砂玻璃设计体系（index.css 的 .glass-panel / .glass-input / .glass-btn），
- * 而不是自造 bg-black 胶囊：同一套暗底 + 1px 亮边 + 内高光 + backdrop-blur。
- * 文字颜色交给 .glass-* 的 --text-* 变量，避免与 Tailwind 文字工具类抢层叠。 */
-const TB_ROW_CLS =
-  'h-6 flex items-center gap-1 rounded-md glass-panel px-1 pointer-events-auto';
-const TB_NUM_CLS =
-  'w-full min-w-0 h-[18px] glass-input rounded px-1 py-0 text-[10px] font-mono placeholder:text-white/25';
-const TB_BTN_CLS =
-  'h-6 w-7 flex items-center justify-center rounded-md glass-btn cursor-pointer pointer-events-auto';
-
-/** 悬浮工具栏缓动按钮上的简称（按钮只有 28px 宽，写全名放不下）。
- *  'default' 不在此表内：缺省有两种显示，由 easingBadgeOf 按继承情况决定。 */
-const EASING_ABBR: Record<EasingType, string> = {
-  'linear': 'L',
-  'sine-in': 'SI',
-  'sine-out': 'SO',
-  'sine-io': 'B',
-  'xiyo': 'IO',
-  'xoyi': 'OI',
-  'xsine-in': 'XI',
-  'xsine-out': 'XO',
-  'ysine-in': 'YI',
-  'ysine-out': 'YO',
-};
-
-/** D = 缺省；D* = 子节点缺省，但跟随的头节点写了一条非 linear 缓动（实际生效
- *  的并不是直线）。`inherited` 只在选中子节点时传，头节点选中时为 undefined。 */
-function easingBadgeOf(easing: EasingType | 'default', inherited?: EasingType): string {
-  if (easing !== 'default') return EASING_ABBR[easing] ?? 'D';
-  return inherited && inherited !== 'linear' ? 'D*' : 'D';
-}
-
-function NoteFloatingToolbar({
-  viewMode,
-  selectedId,
-  beat,
-  x,
-  y,
-  angle,
-  easing,
-  inheritedEasing,
-  color,
-  coordLabel,
-  snap,
-  minX,
-  maxX,
-  minY,
-  maxY,
-  onBeat,
-  onX,
-  onY,
-  onAngle,
-  onEasing,
-  onColor,
-  onDelete,
-  onMore,
-}: {
-  viewMode: '3d' | '2d';
-  selectedId: string;
-  beat: number;
-  x: number;
-  y: number;
-  angle: number | null;
-  easing: EasingType | 'default';
-  /** 子节点在 easing 缺省时实际继承到的头节点缓动；头节点选中时传 undefined。 */
-  inheritedEasing?: EasingType;
-  color: string;
-  coordLabel: string;
-  snap: number;
-  /** 屏幕参考系下的合法落点范围（权威源 types/game.NOTE_X_RANGE / NOTE_Y_RANGE）。 */
-  minX?: number;
-  maxX?: number;
-  minY?: number;
-  maxY?: number;
-  onBeat: (v: number | null) => void;
-  onX: (v: number | null) => void;
-  onY: (v: number | null) => void;
-  onAngle: (v: number | null) => void;
-  onEasing: (v: EasingType | 'default') => void;
-  onColor: (v: string | undefined) => void;
-  onDelete: () => void;
-  onMore: () => void;
-}) {
-  const { t } = useI18n();
-  // 只有这个浮层订阅锚点，锚点逐帧变化不会重渲染整棵编辑器或画布。
-  const anchors = useNoteAnchor();
-  // 2D 俯视与 3D 预览可能同时挂载，按当前视图选唯一写入者。
-  const anchor =
-    viewMode === '2d'
-      ? anchors.topdown ?? anchors.perspective
-      : anchors.perspective ?? anchors.topdown;
-  // 只认当前选中单位的锚点：切换选中项时不会先闪到上一个音符的位置。
-  const pt = anchor && anchor.id === selectedId ? anchor : null;
-  const [easingOpen, setEasingOpen] = useState(false);
-  const easingBadge = easingBadgeOf(easing, inheritedEasing);
-  // 按钮只放简称，hover 提示给完整名字：D* 时也能看出实际跟随的是哪条曲线。
-  const easingName = easing === 'default' ? (inheritedEasing ?? 'linear') : easing;
-
-  const vw = typeof window === 'undefined' ? 1280 : window.innerWidth;
-  const vh = typeof window === 'undefined' ? 720 : window.innerHeight;
-  /* 3D 锚点带当前 Z 深度下的音符屏幕宽度：中间留白 = 音符宽度 + 两侧余量，
-   * 于是音符越接近屏幕平面（透视放大），左右两列分得越开；2D / 远处不小于
-   * TB_CENTER_W，同时夹到「不超过屏宽 45%」以免控件被推出视口。 */
-  const wantedGap = pt && pt.noteW !== undefined ? pt.noteW + 12 : TB_CENTER_W;
-  const gap = Math.max(
-    TB_CENTER_W,
-    Math.min(wantedGap, TB_MAX_GAP, Math.max(TB_CENTER_W, vw * 0.45)),
-  );
-  const barW = TB_LEFT_W + TB_GAP + gap + TB_GAP + TB_RIGHT_W;
-  // 有锚点时让中间空位对准音符；无锚点（尚未回写 / 音符离屏）退回左上角，保证控件仍可用。
-  const left = pt
-    ? Math.max(8, Math.min(pt.x - (TB_LEFT_W + TB_GAP + gap / 2), vw - barW - 8))
-    : Math.max(8, Math.min(384, vw - barW - 8));
-  const top = Math.max(8, Math.min(pt ? pt.y - TB_H / 2 : 16, vh - TB_H - 8));
-  const easingItems: Array<EasingType | 'default'> = ['default', ...EASING_TYPES];
-
-  return (
-    <div
-      className="absolute z-40 pointer-events-none select-none"
-      style={{ left, top, width: barW, height: TB_H }}
-    >
-      <div className="flex items-start" style={{ gap: TB_GAP }}>
-        {/* 左：Beat 拍数 / X / Y / 角度。标签用单字符 + title，避免占宽度。 */}
-        <div className="flex flex-col" style={{ width: TB_LEFT_W, gap: TB_GAP }}>
-          <div className={TB_ROW_CLS} title={t('editor.beat')}>
-            <span className="w-4 shrink-0 text-center text-[9px] font-mono text-white/45">B</span>
-            <NumField value={beat} onCommit={onBeat} step={snap} placeholder="—" className={TB_NUM_CLS} />
-          </div>
-          <div className={TB_ROW_CLS} title={`X · ${coordLabel}`}>
-            <span className="w-4 shrink-0 text-center text-[9px] font-mono text-white/45">X</span>
-            <NumField
-              value={x}
-              onCommit={onX}
-              step={0.1}
-              min={minX}
-              max={maxX}
-              placeholder="—"
-              className={TB_NUM_CLS}
-            />
-          </div>
-          <div className={TB_ROW_CLS} title={`Y · ${coordLabel}`}>
-            <span className="w-4 shrink-0 text-center text-[9px] font-mono text-white/45">Y</span>
-            <NumField
-              value={y}
-              onCommit={onY}
-              step={0.1}
-              min={minY}
-              max={maxY}
-              placeholder="—"
-              className={TB_NUM_CLS}
-            />
-          </div>
-          <div className={TB_ROW_CLS} title={t('editor.angle')}>
-            <span className="w-4 shrink-0 text-center text-[9px] font-mono text-white/45">∠</span>
-            <NumField value={angle} onCommit={onAngle} step={5} placeholder="—" className={TB_NUM_CLS} />
-          </div>
-        </div>
-
-        {/* 中：整块留空让音符本体透出，不画任何标记。 */}
-        <div className="shrink-0" style={{ width: gap, height: TB_H }} />
-
-        {/* 右：颜色 / 缓动 / 删除 / 更多 */}
-        <div className="relative flex flex-col" style={{ width: TB_RIGHT_W, gap: TB_GAP }}>
-          <label
-            className={`${TB_BTN_CLS} relative overflow-hidden`}
-            title={t('editor.color')}
-            /* 关键：`glass-btn` 默认给 background-color 加了 160ms 过渡，切换选中
-             * 音符时色块会「渐变」到新颜色，看起来像延迟 —— 这里彻底关掉过渡。
-             * 同时清掉 glass-btn 的白色渐变层，否则会盖住实际音符颜色。 */
-            style={{ backgroundColor: color, backgroundImage: 'none', transition: 'none' }}
-          >
-            <Palette size={12} className="text-white/90 mix-blend-difference" />
-            <input
-              type="color"
-              value={color}
-              onChange={(e) => onColor(e.target.value)}
-              onDoubleClick={() => onColor(undefined)}
-              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-            />
-          </label>
-          <button
-            className={TB_BTN_CLS}
-            title={`${t('editor.easing')}: ${easingName}`}
-            onClick={() => setEasingOpen(!easingOpen)}
-          >
-            <span className="text-[10px] font-mono font-semibold leading-none tracking-tight">{easingBadge}</span>
-          </button>
-          <button
-            className={TB_BTN_CLS}
-            title={t('editor.delete')}
-            onClick={onDelete}
-            style={{ color: '#fca5a5' }}
-          >
-            <Trash2 size={12} />
-          </button>
-          <button className={TB_BTN_CLS} title={t('editor.more')} onClick={onMore}>
-            <MoreHorizontal size={13} />
-          </button>
-          {easingOpen && (
-            <div
-              className="absolute z-50 pointer-events-auto w-24 max-h-36 overflow-y-auto rounded-lg glass-panel-strong p-1"
-              style={{ right: 0, top: TB_ROW + TB_GAP }}
-            >
-              {easingItems.map((v) => (
-                <button
-                  key={v}
-                  onClick={() => {
-                    onEasing(v);
-                    setEasingOpen(false);
-                  }}
-                  className={`w-full text-left px-1.5 py-0.5 rounded text-[10px] font-mono transition cursor-pointer ${
-                    v === easing ? 'bg-cyan-500/25 text-cyan-200' : 'text-white/60 hover:bg-white/10 hover:text-white'
-                  }`}
-                >
-                  {v === 'default' ? t('editor.default') : v}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-
-
-/* ------------------------------------------------------------------ *
- * 播放头时间订阅组件
- *
- * 这些微型组件订阅 `playheadStore`，是**唯一**会随预览播放 ~30fps 重渲染的地方。
- * `VisualChartEditor` 本体不再接收高频时间 prop，因此在预览播放期间不重渲染，
- * 其 O(n) 计算也只在 chart / 选中项真正变化时才重算（见组件内的 useMemo）。
- * ------------------------------------------------------------------ */
-const LiveBeat: React.FC<{ decimals?: number }> = ({ decimals = 2 }) => {
-  const { beat } = usePlayhead();
-  return <>{beat.toFixed(decimals)}</>;
-};
-
-const LiveTime: React.FC<{ decimals?: number }> = ({ decimals = 3 }) => {
-  const { timeSec } = usePlayhead();
-  return <>{timeSec.toFixed(decimals)}s</>;
-};
-
-/** Render-prop 订阅：用于需要 beat 参与的属性/计算（disabled、BPM 查询、seek 步进）。 */
-const LiveBeatGate: React.FC<{ children: (beat: number) => React.ReactNode }> = ({ children }) => {
-  const { beat } = usePlayhead();
-  return <>{children(beat)}</>;
-};
-
-/** 图层水印单独订阅播放头，避免全编辑器随预览每帧重渲染。 */
-const LayerWatermark: React.FC<{
-  name: string;
-  tree: ReturnType<typeof buildLayerTree>;
-  layerIdx: number;
-  speedPoints: Array<{ timeSec: number; speed: number }>;
-}> = ({ name, tree, layerIdx, speedPoints }) => {
-  const { timeSec } = usePlayhead();
-  const off = layerOffsetAt(tree, layerIdx, timeSec);
-  let speed = 1;
-  for (const p of speedPoints) {
-    if (p.timeSec <= timeSec) speed = p.speed;
-    else break;
-  }
-  return (
-    <div className="text-right">
-      <div className="whitespace-nowrap overflow-hidden text-ellipsis max-w-[70vw] font-black leading-[1.25] tracking-tight text-white/[0.08]"
-        style={{ fontSize: 'clamp(2.2rem, 6vw, 4.5rem)' }}>
-        {name}
-      </div>
-      <div className="mt-0.5 font-mono font-bold leading-tight text-white/[0.13] text-[clamp(0.8rem,1.7vw,1.3rem)]">
-        ({off.x.toFixed(1)}, {off.y.toFixed(1)}) {speed.toFixed(1)}x
-      </div>
-    </div>
-  );
-};
-
-/* 时间轴拖拽条已由 EditorHeatScrubber（热力直方图）取代。 */
-
+// 子组件已迁至 ./editor/*
 export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
   chart,
   isPlaying,
@@ -1193,8 +293,6 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
   });
 
   // ----- 音符触发器（§3.4）编辑：MVP 每条一个内联动作 -----
-  /** 触发器动作的**可编辑视图**：内联事件的部分字段（{ ref } 引用型在 UI 中不展开）。 */
-  type TriggerEvt = Partial<EventData> & { eventType?: EventType };
   const triggerEventOf = (n: NoteData | undefined, kind: 'hit' | 'miss'): TriggerEvt | undefined => {
     if (!n || !n.trigger) return undefined;
     const list = kind === 'miss' ? n.trigger.onMiss : n.trigger.onHit?.default;
@@ -1213,24 +311,6 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
   };
 
   // ----- Chart integrity check -----
-  type CheckKind =
-    | 'negativeBeat'
-    | 'chainOrder'
-    | 'coordRange'
-    | 'bgOnNonRootLayer'
-    | 'triggerUnsupported';
-  interface CheckIssue {
-    kind: CheckKind;
-    /** Translated category label (drives the coloured tag). */
-    cat: string;
-    /** Human-readable detail line (built in code, numbers already formatted). */
-    detail: string;
-    /** Beat to seek to when the warning is clicked. */
-    targetBeat: number;
-    /** Note id to select (skipped for event issues). */
-    targetId?: string;
-    isEvent?: boolean;
-  }
   const X_MIN = -NOTE_X_RANGE, X_MAX = NOTE_X_RANGE, Y_MIN = -NOTE_Y_RANGE, Y_MAX = NOTE_Y_RANGE;
   /** 当前谱面的图层树（随谱面重建）。链面板与批量取反共用，避免逐次重建。 */
   const layerTreeNow = useMemo(() => buildLayerTree(chart), [chart]);
@@ -1259,135 +339,10 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
   const [checkRan, setCheckRan] = useState(false);
 
   const runChartCheck = () => {
-    const issues: CheckIssue[] = [];
-    // 图层偏移下 base 坐标可合法越界（如偏移 -1 时显示 x=2.4 的 base 是 3.4）；
-    // 越界校验只针对「合成后落点」＝ base + 图层偏移(音符自己的时间)（设计 §4.4）。
-    const checkTree = buildLayerTree(chart);
-    const landingOf = (x: number, y: number, beat: number, layerId?: string) => {
-      const t = beatToSecondsMultiBpm(beat, chart.metadata.bpm, chart.metadata.offset, chart.metadata.bpmlist);
-      const off = layerOffsetAt(checkTree, noteLayerIdx(checkTree, { layerId }), t);
-      return { x: x + off.x, y: y + off.y };
-    };
-    for (const note of chart.notes) {
-      if (note.beat < -1e-6) {
-        issues.push({
-          kind: 'negativeBeat',
-          cat: t('editor.checkCatNegative'),
-          detail: `${t('editor.checkTypeNote')} ${note.id} · ${t('editor.beat')} ${note.beat.toFixed(2)}`,
-          targetBeat: note.beat,
-          targetId: note.id,
-        });
-      }
-      const landing = landingOf(note.x, note.y, note.beat, note.layerId);
-      if (landing.x < X_MIN - 1e-6 || landing.x > X_MAX + 1e-6 || landing.y < Y_MIN - 1e-6 || landing.y > Y_MAX + 1e-6) {
-        issues.push({
-          kind: 'coordRange',
-          cat: t('editor.checkCatCoord'),
-          detail: `${t('editor.checkTypeNote')} ${note.id} · x=${landing.x.toFixed(2)}, y=${landing.y.toFixed(2)}`,
-          targetBeat: note.beat,
-          targetId: note.id,
-        });
-      }
-      if (note.nodes && note.nodes.length) {
-        let prevBeat = note.beat;
-        let prevLabel = t('editor.headNode');
-        for (let i = 0; i < note.nodes.length; i++) {
-          const sn = note.nodes[i];
-          const nodeLabel = t('editor.nodeN', { n: i + 1 });
-          // 子节点同样要查负拍与坐标越界（此前只查了时间倒序）。
-          if (sn.beat < -1e-6) {
-            issues.push({
-              kind: 'negativeBeat',
-              cat: t('editor.checkCatNegative'),
-              detail: `${t('editor.checkTypeNote')} ${note.id} · ${nodeLabel} · ${t('editor.beat')} ${sn.beat.toFixed(2)}`,
-              targetBeat: sn.beat,
-              targetId: note.id,
-            });
-          }
-          const snx = typeof sn.x === 'number' ? sn.x : note.x;
-          const sny = typeof sn.y === 'number' ? sn.y : note.y;
-          const snLanding = landingOf(snx, sny, sn.beat, note.layerId);
-          if (snLanding.x < X_MIN - 1e-6 || snLanding.x > X_MAX + 1e-6 || snLanding.y < Y_MIN - 1e-6 || snLanding.y > Y_MAX + 1e-6) {
-            issues.push({
-              kind: 'coordRange',
-              cat: t('editor.checkCatCoord'),
-              detail: `${t('editor.checkTypeNote')} ${note.id} · ${nodeLabel} · x=${snLanding.x.toFixed(2)}, y=${snLanding.y.toFixed(2)}`,
-              targetBeat: sn.beat,
-              targetId: note.id,
-            });
-          }
-          if (sn.beat < prevBeat - 1e-6) {
-            issues.push({
-              kind: 'chainOrder',
-              cat: t('editor.checkCatChainOrder'),
-              detail: `${t('editor.checkTypeNote')} ${note.id} · ${nodeLabel} (${t('editor.beat')} ${sn.beat.toFixed(2)}) < ${prevLabel} (${prevBeat.toFixed(2)})`,
-              targetBeat: sn.beat,
-              targetId: note.id,
-            });
-          }
-          prevBeat = sn.beat;
-          prevLabel = nodeLabel;
-        }
-      }
-    }
-    const events = chart.events ?? [];
-    for (const evt of events) {
-      if (evt.beat < -1e-6) {
-        issues.push({
-          kind: 'negativeBeat',
-          cat: t('editor.checkCatNegative'),
-          detail: `${t('editor.checkTypeEvent')} ${evt.id} · ${t('editor.beat')} ${evt.beat.toFixed(2)}`,
-          targetBeat: evt.beat,
-          isEvent: true,
-        });
-      }
-    }
-    // 音符触发器（§3.4）：变速/偏移已预先积分进滚动距离与落点，判定时刻无法再改变，
-    // 这类动作运行时会被忽略 —— 提前告知作者，避免「写了却没反应」。
-    const evtById: { [id: string]: EventData } = {};
-    for (const e of chart.events ?? []) if (e.id) evtById[e.id] = e;
-    for (const l of chart.layers ?? []) for (const e of l.events ?? []) if (e.id) evtById[e.id] = e;
-    for (const note of chart.notes) {
-      if (!note.trigger) continue;
-      const acts: TriggerAction[] = [];
-      for (const a of note.trigger.onMiss ?? []) acts.push(a);
-      for (const k in note.trigger.onHit ?? {}) {
-        for (const a of (note.trigger.onHit as any)[k] ?? []) acts.push(a);
-      }
-      for (const a of acts) {
-        const target: any = typeof (a as any).ref === 'string' ? evtById[(a as any).ref] : a;
-        if (!target || !isTriggerEventUnsupported(target)) continue;
-        issues.push({
-          kind: 'triggerUnsupported',
-          cat: t('editor.checkCatTrigger'),
-          detail: `${t('editor.checkTypeNote')} ${note.id} · ${t('editor.evt.speed')}/${t('editor.evt.offset')}`,
-          targetBeat: note.beat,
-          targetId: note.id,
-        });
-      }
-    }
-
-    // 背景色是**全局**的：写在非根图层的事件轴上虽然仍生效，但属于不良写法
-    // （读者会误以为它只影响该图层）→ warning，建议移到根图层（设计 §2.2 / §4.4）。
-    for (const lay of chart.layers ?? []) {
-      if (!lay.parentId) continue;
-      for (const evt of lay.events ?? []) {
-        if (evt.eventType !== 'bg_change') continue;
-        issues.push({
-          kind: 'bgOnNonRootLayer',
-          cat: t('editor.checkCatLayer'),
-          detail: t('editor.checkBgNonRoot', { layer: lay.name || lay.id }),
-          targetBeat: evt.beat,
-          isEvent: true,
-        });
-      }
-    }
-    issues.sort((a, b) => a.targetBeat - b.targetBeat);
-    setCheckIssues(issues);
+    setCheckIssues(runChartIntegrityCheck(chart, t));
     setCheckRan(true);
     setShowCheck(true);
   };
-
   const jumpToIssue = (issue: CheckIssue) => {
     onSeekBeat(issue.targetBeat);
     if (issue.targetId) onSelectNote(issue.targetId);
@@ -1401,139 +356,35 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
   // 把越界的音符列出来并提供两种修复：
   //   - 保持原显示位置：反算 base，让落点回到**变更前**的位置；
   //   - 夹取到边界内：改 base，让落点正好落在边界上。
-  type LayerTreeT = ReturnType<typeof buildLayerTree>;
-  interface OffsetIssue {
-    /** 头节点 note.id（用于选中/跳转）。 */
-    noteId: string;
-    /** 0 = 头节点；≥1 = 第 n 个子节点。 */
-    nodeIdx: number;
-    beat: number;
-    landing: { x: number; y: number };
-    /** 「保持原显示位置」要写入的 base；无快照时为 null（按钮禁用）。 */
-    keepBase: { x: number; y: number } | null;
-    /** 「夹取到边界内」要写入的 base。 */
-    clampBase: { x: number; y: number };
-  }
   const [offsetIssues, setOffsetIssues] = useState<OffsetIssue[]>([]);
   const [showOffsetIssues, setShowOffsetIssues] = useState(false);
-  // 变更前每个判定单位的落点快照：key = note.id 或 note.id#i。
   const offsetSnapshotRef = useRef<{ [key: string]: { x: number; y: number } }>({});
   const offsetRecheckTimerRef = useRef<number | null>(null);
-
-  /** 音符（或 slide 子节点）在**自己时刻**的合成落点。 */
-  const landingXY = (
-    tree: LayerTreeT,
-    c: ChartData,
-    x: number,
-    y: number,
-    beat: number,
-    layerId?: string
-  ): { x: number; y: number } => {
-    const t = beatToSecondsMultiBpm(beat, c.metadata.bpm, c.metadata.offset, c.metadata.bpmlist);
-    const off = layerOffsetAt(tree, noteLayerIdx(tree, { layerId }), t);
-    return { x: x + off.x, y: y + off.y };
-  };
-
-  /** 变更前快照：记录每个判定单位当前的落点。 */
-  const snapshotLandings = () => {
-    const c = chartRef.current;
-    const tree = buildLayerTree(c);
-    const snap: { [key: string]: { x: number; y: number } } = {};
-    for (const n of c.notes) {
-      snap[n.id] = landingXY(tree, c, n.x, n.y, n.beat, n.layerId);
-      (n.nodes ?? []).forEach((sn, i) => {
-        snap[`${n.id}#${i + 1}`] = landingXY(tree, c, sn.x, sn.y, sn.beat, n.layerId);
-      });
-    }
-    offsetSnapshotRef.current = snap;
-  };
-
   const runOffsetRecheck = () => {
-    const c = chartRef.current;
-    const tree = buildLayerTree(c);
-    const snap = offsetSnapshotRef.current;
-    const issues: OffsetIssue[] = [];
-    const clamp01 = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
-    const consider = (
-      baseX: number, baseY: number, beat: number, layerId: string | undefined,
-      noteId: string, nodeIdx: number, key: string
-    ) => {
-      const landing = landingXY(tree, c, baseX, baseY, beat, layerId);
-      const cx = clamp01(landing.x, X_MIN, X_MAX);
-      const cy = clamp01(landing.y, Y_MIN, Y_MAX);
-      if (cx === landing.x && cy === landing.y) return;
-      const prev = snap[key];
-      /* ⚠️ 只列「本轮偏移变更造成」的越界：变更前落点必须存在、且本来在合法范围内。
-       * 否则（音符 base 自己就超界，跟这次偏移无关）「保持原位置」只是把旧落点写回
-       * base —— 位置分毫未动、问题也不消失，看起来就是「按钮多数不起作用」。
-       * 这类"本来就超界"属于谱面检查（coordRange）的范畴，不在这里重复列。 */
-      if (!prev) return;
-      if (prev.x < X_MIN - 1e-6 || prev.x > X_MAX + 1e-6 ||
-          prev.y < Y_MIN - 1e-6 || prev.y > Y_MAX + 1e-6) return;
-      const t = beatToSecondsMultiBpm(beat, c.metadata.bpm, c.metadata.offset, c.metadata.bpmlist);
-      const off = layerOffsetAt(tree, noteLayerIdx(tree, { layerId }), t);
-      issues.push({
-        noteId,
-        nodeIdx,
-        beat,
-        landing,
-        keepBase: { x: prev.x - off.x, y: prev.y - off.y },
-        clampBase: { x: baseX + (cx - landing.x), y: baseY + (cy - landing.y) },
-      });
-    };
-    for (const n of c.notes) {
-      consider(n.x, n.y, n.beat, n.layerId, n.id, 0, n.id);
-      (n.nodes ?? []).forEach((sn, i) => {
-        consider(sn.x, sn.y, sn.beat, n.layerId, n.id, i + 1, `${n.id}#${i + 1}`);
-      });
-    }
+    const issues = computeOffsetIssues(chartRef.current, offsetSnapshotRef.current);
     setOffsetIssues(issues);
     setShowOffsetIssues(issues.length > 0);
   };
-
-  /** 偏移事件变更后调用：先快照（变更前的落点），再防抖复检。 */
   const scheduleOffsetRecheck = () => {
-    /* ⚠️ 一轮编辑只快照一次。连续拖动 / 反复输入 offset 时，第 2 次起 chartRef
-     * 已经是应用了新偏移的谱面，再快照会把「变更前落点」污染成**已越界的位置**，
-     * 于是 keepBase 退化成"写回当前 base"——点了等于没点，问题也留在列表里。
-     * 判定「一轮」：本轮待复检（有 timer）或已有未处理问题时，保留最初快照。 */
     const pending = offsetRecheckTimerRef.current !== null || offsetIssues.length > 0;
-    if (!pending) snapshotLandings();
+    if (!pending) offsetSnapshotRef.current = snapshotChartLandings(chartRef.current);
     if (offsetRecheckTimerRef.current !== null) window.clearTimeout(offsetRecheckTimerRef.current);
     offsetRecheckTimerRef.current = window.setTimeout(() => {
       offsetRecheckTimerRef.current = null;
       runOffsetRecheck();
     }, 350);
   };
-
   const applyOffsetFix = (issue: OffsetIssue, mode: 'keep' | 'clamp') => {
-    const base = mode === 'keep' ? issue.keepBase : issue.clampBase;
-    if (!base) return;
-    const c = chartRef.current;
-    const notes = c.notes.map((n) => {
-      if (n.id !== issue.noteId) return n;
-      if (issue.nodeIdx === 0) return { ...n, x: base.x, y: base.y };
-      const nodes = (n.nodes ?? []).map((sn, i) =>
-        i === issue.nodeIdx - 1 ? { ...sn, x: base.x, y: base.y } : sn
-      );
-      return { ...n, nodes };
-    });
-    onUpdateChart({ ...c, notes });
-    // 修复后再次复检（快照保持为「变更前」，剩余项仍可继续修）。
+    const updated = applyOffsetFixToChart(chartRef.current, issue, mode);
+    if (!updated) return;
+    onUpdateChart(updated);
     if (offsetRecheckTimerRef.current !== null) window.clearTimeout(offsetRecheckTimerRef.current);
     offsetRecheckTimerRef.current = window.setTimeout(() => {
       offsetRecheckTimerRef.current = null;
       runOffsetRecheck();
     }, 50);
   };
-
-  useEffect(
-    () => () => {
-      if (offsetRecheckTimerRef.current !== null) window.clearTimeout(offsetRecheckTimerRef.current);
-    },
-    []
-  );
-
+  useEffect(() => () => { if (offsetRecheckTimerRef.current !== null) window.clearTimeout(offsetRecheckTimerRef.current); }, []);
   // Dragging State for Floating Quick Edit and Snapping Panels
   const [panelPos, setPanelPos] = useState({ x: 0, y: 0 });
   const [snappingPos, setSnappingPos] = useState({ x: 0, y: 0 });
@@ -1599,215 +450,16 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     onUpdateChart({ ...chart, metadata: { ...chart.metadata, [field]: value } });
   };
 
-  // ---- BPM List Editing Helpers ----
-  const getBpmList = (): BpmPoint[] => chart.metadata.bpmlist ?? [];
-
-  const handleAddBpmPoint = () => {
-    const snappedBeat = Math.round(playheadStore.getSnapshot().beat / snapSubdivision) * snapSubdivision;
-    if (snappedBeat <= 0) return;
-    const currentBpm = getBpmAtBeatLocal(snappedBeat);
-    const newPoint: BpmPoint = { beat: snappedBeat, bpm: currentBpm };
-    const bpmlist = [...getBpmList(), newPoint].sort((a, b) => a.beat - b.beat);
-    onUpdateChart({ ...chart, metadata: { ...chart.metadata, bpmlist } });
-  };
-
-  const handleUpdateBpmPoint = (idx: number, updates: Partial<BpmPoint>) => {
-    const bpmlist = getBpmList()
-      .map((p, i) => (i === idx ? { ...p, ...updates } : p))
-      .sort((a, b) => a.beat - b.beat)
-      .filter((p) => p.beat > 0);
-    onUpdateChart({ ...chart, metadata: { ...chart.metadata, bpmlist: bpmlist.length > 0 ? bpmlist : undefined } });
-  };
-
-  const handleDeleteBpmPoint = (idx: number) => {
-    const bpmlist = getBpmList().filter((_, i) => i !== idx);
-    onUpdateChart({ ...chart, metadata: { ...chart.metadata, bpmlist: bpmlist.length > 0 ? bpmlist : undefined } });
-  };
-
-  const getBpmAtBeatLocal = (beat: number): number => {
-    const bpmlist = getBpmList();
-    if (bpmlist.length === 0) return chart.metadata.bpm;
-    let bpm = chart.metadata.bpm;
-    for (const p of bpmlist) {
-      if (p.beat > beat) break;
-      bpm = p.bpm;
-    }
-    return bpm;
-  };
-
-  // ---- 图层（Layer）Editing Helpers ----
-  const layerList: LayerData[] = chart.layers ?? [];
-  const layerNoteCount = (id: string) => chart.notes.filter((n) => (n.layerId ?? '') === id).length;
-
-  const setLayers = (layers: LayerData[]) =>
-    onUpdateChart({ ...chart, layers: layers.length > 0 ? layers : undefined });
-
-  const handleAddLayer = (asChild: boolean) => {
-    const id = `lyr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const name = `${t('editor.layer.newName')} ${layerList.length + 1}`;
-    // 仅当当前隔离的是显式图层时才作为其子图层；总览/默认根 → 新建根图层。
-    const parent = asChild && editorLayerId ? editorLayerId : undefined;
-    setLayers([...layerList, parent ? { id, parentId: parent, name } : { id, name }]);
-    onEditorLayerChange(id);
-  };
-
-  const handleDeleteLayer = (id: string) => {
-    if (!window.confirm(t('editor.layer.confirmDelete'))) return;
-    // 级联删除：收集该图层及其全部后代；其中的音符一并删除。
-    const doomed = new Set<string>([id]);
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const l of layerList) {
-        if (l.parentId && doomed.has(l.parentId) && !doomed.has(l.id)) {
-          doomed.add(l.id);
-          grew = true;
-        }
-      }
-    }
-    const next = layerList.filter((l) => !doomed.has(l.id));
-    onUpdateChart({
-      ...chart,
-      layers: next.length > 0 ? next : undefined,
-      notes: chart.notes.filter((n) => !n.layerId || !doomed.has(n.layerId)),
-    });
-    if (editorLayerId && doomed.has(editorLayerId)) onEditorLayerChange(null);
-  };
-
-  const handleRenameLayer = async (id: string) => {
-    const cur = layerList.find((l) => l.id === id)?.name ?? '';
-    const name = await safePrompt(t('editor.layer.renamePrompt'), cur, TEXT_SAFETY_SCENES.layerName, t('editor.layers'));
-    if (name === null) return;
-    const trimmed = name.trim();
-    setLayers(layerList.map((l) => (l.id === id ? { ...l, name: trimmed || l.name } : l)));
-  };
-
-  // 图层树行（根 → 子，带缩进）。根 = 无 parentId；悬挂/循环引用已由解析层修复。
-  const layerTreeRows: Array<{ l: LayerData; depth: number }> = [];
-  {
-    const byParent = new Map<string | undefined, LayerData[]>();
-    for (const l of layerList) {
-      const key = l.parentId || undefined;
-      if (!byParent.has(key)) byParent.set(key, []);
-      byParent.get(key)!.push(l);
-    }
-    const walk = (parent: string | undefined, depth: number) => {
-      for (const l of byParent.get(parent) ?? []) {
-        layerTreeRows.push({ l, depth });
-        walk(l.id, depth + 1);
-      }
-    };
-    walk(undefined, 0);
-  }
-
-  // ---- Event Editing Helpers ----
-  // 事件容器：默认根图层的时间轴 = 顶层 events（旧格式）；显式图层 = layers[i].events。
-  // 事件面板显示全部容器合并后的列表；增删改按 id 在所有容器中定位。
-  // 事件容器：总览与默认根图层都视为「默认根」= 顶层 events（旧格式）；
-  // 选中显式图层 = 该图层的 events。事件面板只显示当前容器（不合并、不加标签）。
-  const eventTargetLayerId = editorLayerId ?? '';
-  const eventTargetName =
-    eventTargetLayerId === ''
-      ? t('editor.layer.defaultRoot')
-      : layerList.find((l) => l.id === eventTargetLayerId)?.name || eventTargetLayerId;
-
-  /** 当前图层时间轴的事件。 */
-  const getEvents = (): EventData[] => {
-    if (eventTargetLayerId === '') return chart.events ?? [];
-    return layerList.find((l) => l.id === eventTargetLayerId)?.events ?? [];
-  };
-
-  const handleAddEvent = (type: EventType) => {
-    // 偏移事件：先快照「变更前落点」，再在变更生效后防抖全量复检（§4.4）。
-    if (type === 'offset_change') scheduleOffsetRecheck();
-    const snappedBeat = Math.round(playheadStore.getSnapshot().beat / snapSubdivision) * snapSubdivision;
-    const newEvent: EventData = {
-      id: `evt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      type: 'event',
-      eventType: type,
-      beat: snappedBeat,
-      ...(type === 'speed_change' ? { speed: 1.0 } : {}),
-      ...(type === 'text_display' ? { text: 'New Text', textDuration: 2 } : {}),
-      ...(type === 'note_color_change' ? { noteColor: '#00f0ff' } : {}),
-      ...(type === 'bg_change' ? { gradientStart: '#050c1e', gradientEnd: '#1b072c' } : {}),
-      ...(type === 'offset_change' ? { offsetX: 0, offsetY: 0, duration: 0, easing: 'linear' } : {}),
-    };
-    // 默认根图层（或目标图层已不存在）→ 顶层 events；显式图层 → 该图层的 events。
-    const targetIsLayer =
-      eventTargetLayerId !== '' && layerList.some((l) => l.id === eventTargetLayerId);
-    if (!targetIsLayer) {
-      const events = [...(chart.events ?? []), newEvent].sort((a, b) => a.beat - b.beat);
-      onUpdateChart({ ...chart, events });
-      return;
-    }
-    const layers = layerList.map((l) =>
-      l.id === eventTargetLayerId
-        ? { ...l, events: [...(l.events ?? []), newEvent].sort((a, b) => a.beat - b.beat) }
-        : l
-    );
-    onUpdateChart({ ...chart, layers });
-  };
-
-  const handleUpdateEvent = (id: string, updates: Partial<EventData>) => {
-    const prevEvt = getEvents().find((e) => e.id === id);
-    if (prevEvt?.eventType === 'offset_change' || updates.eventType === 'offset_change') {
-      scheduleOffsetRecheck();
-    }
-    let topHit = false;
-    let nextTop = chart.events;
-    if (nextTop?.some((e) => e.id === id)) {
-      topHit = true;
-      nextTop = nextTop
-        .map((e) => (e.id === id ? { ...e, ...updates } : e))
-        .sort((a, b) => a.beat - b.beat);
-    }
-    let layerHit = false;
-    const nextLayers = layerList.map((l) => {
-      if (!l.events?.some((e) => e.id === id)) return l;
-      layerHit = true;
-      return {
-        ...l,
-        events: l.events
-          .map((e) => (e.id === id ? { ...e, ...updates } : e))
-          .sort((a, b) => a.beat - b.beat),
-      };
-    });
-    if (!topHit && !layerHit) return;
-    const updated: ChartData = { ...chart };
-    if (topHit) updated.events = nextTop;
-    if (layerHit) updated.layers = nextLayers;
-    onUpdateChart(updated);
-  };
-
-  const handleDeleteEvent = (id: string) => {
-    if (getEvents().find((e) => e.id === id)?.eventType === 'offset_change') {
-      scheduleOffsetRecheck();
-    }
-    let topHit = false;
-    const topEvents = chart.events ?? [];
-    const nextTop = topEvents.filter((e) => e.id !== id);
-    if (nextTop.length !== topEvents.length) topHit = true;
-    let layerHit = false;
-    const nextLayers = layerList.map((l) => {
-      if (!l.events?.some((e) => e.id === id)) return l;
-      layerHit = true;
-      const ne = l.events.filter((e) => e.id !== id);
-      return { ...l, events: ne.length > 0 ? ne : undefined };
-    });
-    if (!topHit && !layerHit) return;
-    const updated: ChartData = { ...chart };
-    /* ⚠️ 删最后一个事件时不能用 `delete updated.events`：上层 onUpdateChart 是
-       `{ ...prev, ...updated }` 的浅合并 —— **缺键等于不覆盖**，旧数组会原样留着，
-       表现为"最后一个事件删不掉"。必须显式写成 undefined 才会被覆盖
-       （与图层内事件的写法一致；undefined 在序列化时会被丢弃，符合可选字段语义）。 */
-    if (topHit) updated.events = nextTop.length > 0 ? nextTop : undefined;
-    if (layerHit) updated.layers = nextLayers;
-    onUpdateChart(updated);
-  };
-
-  // 起点/终点按谱师点击的顺序原样保留，不做数值调转（否则谱师先点终点再点起点时，
-  // 界面上的起/终点会被偷偷对调，容易困惑）。实际操作区间由 validBatchRange 用
-  // Math.min/max 归一化，所以 start>end 时仍按 [end,start] 执行。
+  const {
+    getBpmList, getBpmAtBeatLocal, handleAddBpmPoint, handleUpdateBpmPoint, handleDeleteBpmPoint,
+    layerList, layerNoteCount, handleAddLayer, handleDeleteLayer, handleRenameLayer, layerTreeRows,
+    eventTargetName, getEvents, handleAddEvent, handleUpdateEvent, handleDeleteEvent,
+    handleBatchClone, handleBatchDelete, handleBatchFlipX, handleBatchFlipY, handleBatchApplyRule,
+  } = useEditorMutations({
+    chart, snapSubdivision, editorLayerId, editorDsl, validBatchRange, notesInBatch, t,
+    chainOffsetAt, scheduleOffsetRecheck, onUpdateChart, onEditorLayerChange,
+    onSetBatchSelection, onSelectNote, setConfirmBatchDelete,
+  });
   const handleSetBatchStart = () => {
     const newStart = Math.round(playheadStore.getSnapshot().beat * 100) / 100;
     onSetBatchSelection({ startBeat: newStart, endBeat: batchSelection.endBeat });
@@ -1818,118 +470,6 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     onSetBatchSelection({ startBeat: batchSelection.startBeat, endBeat: newEnd });
   };
 
-  const handleBatchClone = () => {
-    if (!validBatchRange || notesInBatch.length === 0) return;
-    /* 总览：区间内所有音符各回各自图层；隔离某图层时只克隆该图层的音符。 */
-    const targets = editorLayerId === null
-      ? notesInBatch
-      : notesInBatch.filter((n) => (n.layerId ?? '') === editorLayerId);
-    if (targets.length === 0) return;
-    const deltaBeat = playheadStore.getSnapshot().beat - validBatchRange.start;
-
-    const clonedNotes: NoteData[] = targets.map((n, idx) => ({
-      ...n, // 保留原 layerId：总览下各音符克隆到自己所属图层
-      id: `clone-${Date.now().toString().slice(-4)}-${idx}`,
-      beat: Math.round((n.beat + deltaBeat) * 1000) / 1000,
-      nodes: n.nodes?.map((sn) => ({ ...sn, beat: Math.round((sn.beat + deltaBeat) * 1000) / 1000 })),
-    }));
-
-    const updatedNotes = [...chart.notes, ...clonedNotes].sort((a, b) => a.beat - b.beat);
-    onUpdateChart({ ...chart, notes: updatedNotes });
-  };
-
-  const handleBatchDelete = () => {
-    if (!validBatchRange) return;
-    const remaining = chart.notes.filter(
-      (n) => n.beat < validBatchRange.start - 0.001 || n.beat > validBatchRange.end + 0.001
-    );
-    onUpdateChart({ ...chart, notes: remaining });
-    onSetBatchSelection({ startBeat: null, endBeat: null });
-    setConfirmBatchDelete(false);
-    onSelectNote(null);
-  };
-
-  const handleBatchFlipX = () => {
-    if (!validBatchRange || notesInBatch.length === 0) return;
-    const flipIds = new Set(notesInBatch.map((n) => n.id));
-    /* 按**屏幕坐标**取反（考虑图层偏移）：屏幕 = base + 该单位**自己 beat** 的偏移，
-     * 取反后反解回 base（`flipBaseAlongScreen`）。子节点沿用头节点图层、时间取子节点
-     * 自己的 beat。**不夹范围**：带偏移时 base 可合法越界，交由设计 §4.4 的越界复检处理。 */
-    const updatedNotes = chart.notes.map((n) =>
-      flipIds.has(n.id)
-        ? {
-            ...n,
-            x: flipBaseAlongScreen(n.x, chainOffsetAt(n.layerId, n.beat).x),
-            nodes: n.nodes?.map((sn) => ({
-              ...sn,
-              x: flipBaseAlongScreen(sn.x, chainOffsetAt(n.layerId, sn.beat).x),
-            })),
-          }
-        : n
-    );
-    onUpdateChart({ ...chart, notes: updatedNotes });
-  };
-
-  const handleBatchFlipY = () => {
-    if (!validBatchRange || notesInBatch.length === 0) return;
-    const flipIds = new Set(notesInBatch.map((n) => n.id));
-    /* 见 handleBatchFlipX：同样按屏幕坐标取反（base' = −base − 2·offset），不夹范围。 */
-    const updatedNotes = chart.notes.map((n) =>
-      flipIds.has(n.id)
-        ? {
-            ...n,
-            y: flipBaseAlongScreen(n.y, chainOffsetAt(n.layerId, n.beat).y),
-            nodes: n.nodes?.map((sn) => ({
-              ...sn,
-              y: flipBaseAlongScreen(sn.y, chainOffsetAt(n.layerId, sn.beat).y),
-            })),
-          }
-        : n
-    );
-    onUpdateChart({ ...chart, notes: updatedNotes });
-  };
-
-  // 对区间内所有音符应用放置规则 DSL：头节点完整应用；子节点应用位置类字段
-  // （beat/x/y/angle/easing，color 子节点无字段自动忽略）。
-  const handleBatchApplyRule = () => {
-    if (!validBatchRange || notesInBatch.length === 0) return;
-    const dsl = editorDsl;
-    const ruleIds = new Set(notesInBatch.map((n) => n.id));
-    // DSL 出口的 ±2.4/±1.5 裁剪必须针对**显示坐标**：按每个单位自己的 beat 取偏移传入。
-    const dslTree = buildLayerTree(chart);
-    const dslMeta = chart.metadata;
-    const offAt = (n: NoteData, beat: number) =>
-      layerOffsetAt(
-        dslTree,
-        noteLayerIdx(dslTree, n),
-        beatToSecondsMultiBpm(beat, dslMeta.bpm, dslMeta.offset, dslMeta.bpmlist)
-      );
-    const updatedNotes = chart.notes.map((n) => {
-      if (!ruleIds.has(n.id)) return n;
-      const applied = applyDslToNote(n, dsl, offAt(n, n.beat));
-      if (!n.nodes || n.nodes.length === 0) return applied;
-      // 子节点逐个应用 DSL（以自身位置 + 头节点缺省参数构造临时 note）。
-      const nodes = n.nodes.map((sn) => {
-        const tmp = applyDslToNote(
-          { ...applied, beat: sn.beat, x: sn.x, y: sn.y, angle: sn.angle ?? applied.angle, easing: sn.easing ?? applied.easing, nodes: undefined },
-          dsl,
-          offAt(n, sn.beat),
-        );
-        const out: SlideNodeData = {
-          beat: tmp.beat,
-          x: tmp.x,
-          y: tmp.y,
-        };
-        if (tmp.angle != null) out.angle = tmp.angle;
-        if (tmp.easing != null) out.easing = tmp.easing;
-        return out;
-      });
-      return { ...applied, nodes };
-    });
-    onUpdateChart({ ...chart, notes: updatedNotes });
-  };
-
-  // 多选集合可含头节点 id 与子节点 id；统一解析成排序后的"单位"列表。
   const selectedUnits: SelectedUnit[] = resolveSelectedUnits(chart, selectedNoteIds);
 
   // 批量编辑弹窗显示条件：多选模式（含 Ctrl 临时）下选中 ≥1；或不论模式选中 ≥2。
@@ -2387,133 +927,22 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                 <span className="text-cyan-300/80">{sectionOpen.view ? '−' : '+'}</span>
               </button>
               {sectionOpen.view && (
-                <div className="p-3 space-y-2 border-t border-white/10">
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      onClick={() => onSetViewMode('3d')}
-                      className={viewMode === '3d' ? viewBtnSelectedCls : viewBtnCls}
-                    >
-                      <Box size={14} /><span>{t('editor.view3d')}</span>
-                    </button>
-                    <button
-                      onClick={() => onSetViewMode('2d')}
-                      className={viewMode === '2d' ? viewBtnSelectedCls : viewBtnCls}
-                    >
-                      <LayoutGrid size={14} /><span>{t('editor.view2d')}</span>
-                    </button>
-                  </div>
-
-                  {/* 这两个选项只作用于透视视口（3D 或 2D-lite），彼此独立。 */}
-                  {viewMode === '3d' && (
-                    <div className="pt-1 space-y-2 border-t border-white/10">
-                      {/* 音符速度：与设置里的同名项同义（0.5x~4x），但仅作用于编辑器视口，
-                          不写回设置；退出编辑器 / 进入试玩即按设置值渲染。 */}
-                      <div
-                        className="flex items-center justify-between gap-2"
-                        title={t('editor.noteSpeedHint')}
-                      >
-                        <span className="text-[11px] text-white/70">{t('editor.noteSpeed')}</span>
-                        <div className="flex items-center gap-1">
-                          <button
-                            onClick={() => onSetNoteSpeed(Math.max(0.5, Math.round((noteSpeed - 0.1) * 10) / 10))}
-                            className="w-6 h-6 rounded glass-btn text-sm leading-none flex items-center justify-center cursor-pointer"
-                          >−</button>
-                          <NumField
-                            value={noteSpeed}
-                            min={0.5}
-                            max={4}
-                            step={0.1}
-                            className="w-14 glass-input border border-white/12 rounded px-1 py-0.5 text-center text-xs font-mono text-cyan-200"
-                            onCommit={(v) => {
-                              if (v == null) return;
-                              onSetNoteSpeed(Math.min(4, Math.max(0.5, Math.round(v * 10) / 10)));
-                            }}
-                          />
-                          <button
-                            onClick={() => onSetNoteSpeed(Math.min(4, Math.round((noteSpeed + 0.1) * 10) / 10))}
-                            className="w-6 h-6 rounded glass-btn text-sm leading-none flex items-center justify-center cursor-pointer"
-                          >+</button>
-                        </div>
-                      </div>
-                      <BeatGuideToggle />
-                      <TimePlaneToggle />
-                    </div>
-                  )}
-
-                  {viewMode === '2d' && (
-                    <div className="pt-1 space-y-2 border-t border-white/10">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] text-white/70">{t('editor.snapCols')}</span>
-                        <div className="flex items-center gap-1">
-                          <button
-                            onClick={() => onSetVlineCount(Math.max(3, vlineCount - 2))}
-                            className="w-6 h-6 rounded glass-btn text-sm leading-none flex items-center justify-center cursor-pointer"
-                          >−</button>
-                          {/* 直接输入：范围与 ± 按钮一致（3~49），非法输入回落到当前值。 */}
-                          <NumField
-                            value={vlineCount}
-                            min={3}
-                            max={49}
-                            step={2}
-                            className="w-12 glass-input border border-white/12 rounded px-1 py-0.5 text-center text-xs font-mono text-cyan-200"
-                            onCommit={(v) => {
-                              if (v == null) return;
-                              onSetVlineCount(Math.min(49, Math.max(3, Math.round(v))));
-                            }}
-                          />
-                          <button
-                            onClick={() => onSetVlineCount(Math.min(49, vlineCount + 2))}
-                            className="w-6 h-6 rounded glass-btn text-sm leading-none flex items-center justify-center cursor-pointer"
-                          >+</button>
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] text-white/70">{t('editor.timelineZoom')}</span>
-                        <div className="flex items-center gap-1">
-                          <button
-                            onClick={() => onSetPxPerBeat(Math.max(20, pxPerBeat - 8))}
-                            className="w-6 h-6 rounded glass-btn text-sm leading-none flex items-center justify-center cursor-pointer"
-                          >−</button>
-                          <NumField
-                            value={pxPerBeat}
-                            min={20}
-                            max={300}
-                            step={1}
-                            className="w-14 glass-input border border-white/12 rounded px-1 py-0.5 text-center text-xs font-mono text-cyan-200"
-                            onCommit={(v) => {
-                              if (v == null) return;
-                              onSetPxPerBeat(Math.min(300, Math.max(20, Math.round(v))));
-                            }}
-                          />
-                          <button
-                            onClick={() => onSetPxPerBeat(Math.min(300, pxPerBeat + 8))}
-                            className="w-6 h-6 rounded glass-btn text-sm leading-none flex items-center justify-center cursor-pointer"
-                          >+</button>
-                        </div>
-                      </div>
-                      <label className="flex items-center gap-1.5 text-[11px] text-white/70 cursor-pointer pt-1">
-                        <input
-                          type="checkbox"
-                          checked={!!preview3D}
-                          onChange={() => onTogglePreview3D?.()}
-                          className="accent-cyan-400"
-                        />
-                        {t('editor.preview3d')}
-                      </label>
-                      {/* 音频波形：勾选后 2D 画布按时间轴叠加半透明波形。仅当已加载
-                          真实音频文件（非自带合成器）时才有样本数据可画。 */}
-                      <label className="flex items-center gap-1.5 text-[11px] text-white/70 cursor-pointer pt-1">
-                        <input
-                          type="checkbox"
-                          checked={!!showWaveform}
-                          onChange={() => onToggleShowWaveform?.()}
-                          className="accent-cyan-400"
-                        />
-                        {t('editor.showWaveform')}
-                      </label>
-                    </div>
-                  )}
-                </div>
+                <ViewSectionBody
+                  viewMode={viewMode}
+                  onSetViewMode={onSetViewMode}
+                  noteSpeed={noteSpeed}
+                  onSetNoteSpeed={onSetNoteSpeed}
+                  vlineCount={vlineCount}
+                  onSetVlineCount={onSetVlineCount}
+                  pxPerBeat={pxPerBeat}
+                  onSetPxPerBeat={onSetPxPerBeat}
+                  preview3D={preview3D}
+                  onTogglePreview3D={onTogglePreview3D}
+                  showWaveform={showWaveform}
+                  onToggleShowWaveform={onToggleShowWaveform}
+                  viewBtnCls={viewBtnCls}
+                  viewBtnSelectedCls={viewBtnSelectedCls}
+                />
               )}
             </div>
 
@@ -2523,41 +952,14 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                 <span className="text-cyan-300/80">{sectionOpen.tools ? '−' : '+'}</span>
               </button>
               {sectionOpen.tools && (
-                <div className="p-3 space-y-1.5 border-t border-white/10">
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      onClick={handleSelectToolClick}
-                      className={toolBtnCls('select')}
-                      title={t('editor.select') + ' (R) · ' + t('editor.multiSelect')}
-                    >
-                      <Move size={14} /><span>{isMultiSelect ? t('editor.multiSelect') : t('editor.select')}</span>
-                    </button>
-                    {viewMode !== '2d' && (
-                      <button onClick={() => onSetActiveTool('quick-create')} className={toolBtnCls('quick-create')}><Zap size={14} /><span>{t('editor.quickCreate')}</span></button>
-                    )}
-                    <button onClick={() => onSetActiveTool('place-tap')} className={toolBtnCls('place-tap')} title={t('editor.placeTap') + ' (Q)'}><span className="w-3.5 h-3.5 border-2 border-cyan-300 block" /><span>{t('editor.placeTap')}</span></button>
-                    <button onClick={() => onSetActiveTool('place-touch')} className={toolBtnCls('place-touch')} title={t('editor.placeTouch') + ' (W)'}><span className="w-3.5 h-3.5 rounded-full border-2 border-sky-300 block" /><span>{t('editor.placeTouch')}</span></button>
-                    <button onClick={() => onSetActiveTool('place-slide')} className={toolBtnCls('place-slide')} title={t('editor.placeSlide') + ' (E)'}><span className="w-3.5 h-3.5 border-2 border-cyan-300 block rotate-45" /><span>{t('editor.placeSlide')}</span></button>
-                  </div>
-                  {viewMode === '2d' ? (
-                    <p className="text-[10px] text-white/50">
-                      {t('editor.explain2d')}
-                      {activeTool === 'select'
-                        ? t('editor.explainSelect2d')
-                        : t('editor.explainPlace2d')}
-                    </p>
-                  ) : (
-                    <p className="text-[10px] text-white/50">
-                      {activeTool === 'quick-create'
-                        ? t('editor.explainQuickCreate')
-                        : activeTool === 'select'
-                        ? t('editor.explainSelect3d')
-                        : activeTool === 'place-slide'
-                        ? t('editor.explainSlide')
-                        : t('editor.explainPlace3d')}
-                    </p>
-                  )}
-                </div>
+                <ToolsSectionBody
+                  activeTool={activeTool}
+                  isMultiSelect={isMultiSelect}
+                  viewMode={viewMode}
+                  toolBtnCls={toolBtnCls}
+                  onSelectToolClick={handleSelectToolClick}
+                  onSetActiveTool={onSetActiveTool}
+                />
               )}
             </div>
 
@@ -2567,28 +969,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                 <span className="flex items-center gap-1.5"><Zap size={12} /> {t('editor.playTestMode')}</span>
                 <span className="text-cyan-300/80">{sectionOpen.playtest ? '−' : '+'}</span>
               </button>
-              {sectionOpen.playtest && (
-                <div className="p-3 space-y-2 border-t border-white/10">
-                  <p className="text-[10px] text-white/50">
-                    {t('editor.playTestDesc')}
-                  </p>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      onClick={() => onStartPlayTest(true)}
-                      className="py-2 px-2 rounded glass-btn-primary text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
-                      style={cssVars({ '--hud-accent': '#f59e0b' })}
-                    >
-                      <Play size={12} /> {t('editor.startHere')}
-                    </button>
-                    <button
-                      onClick={() => onStartPlayTest(false)}
-                      className="py-2 px-2 rounded glass-btn-primary text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
-                    >
-                      <RotateCcw size={12} /> {t('editor.fromStart')}
-                    </button>
-                  </div>
-                </div>
-              )}
+              {sectionOpen.playtest && <PlaytestSectionBody onStartPlayTest={onStartPlayTest} />}
             </div>
 
             {/* === Layers Section（图层） === */}
@@ -2598,55 +979,16 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                 <span className="text-cyan-300/80">{sectionOpen.layers ? '−' : '+'}</span>
               </button>
               {sectionOpen.layers && (
-                <div className="p-3 space-y-2 border-t border-white/10">
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button onClick={() => handleAddLayer(false)} className="py-1.5 px-2 rounded glass-btn border-cyan-400/40 text-cyan-300 hover:text-cyan-200 text-[11px] transition cursor-pointer">
-                      {t('editor.layer.addRoot')}
-                    </button>
-                    <button
-                      onClick={() => handleAddLayer(true)}
-                      disabled={!editorLayerId}
-                      className="py-1.5 px-2 rounded glass-btn border-cyan-400/40 text-cyan-300 hover:text-cyan-200 text-[11px] transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                    >
-                      {t('editor.layer.addChild')}
-                    </button>
-                  </div>
-                  <button
-                    onClick={() => onEditorLayerChange(null)}
-                    className={`w-full text-left rounded px-2 py-1 text-[11px] transition cursor-pointer border ${editorLayerId === null ? 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200' : 'border-transparent text-white/70 hover:bg-white/5'}`}
-                  >
-                    {t('editor.layer.overview')} <span className="text-white/40">({chart.notes.length})</span>
-                  </button>
-                  <div className="space-y-1">
-                    {/* 默认根图层：所有不带 layerId 的音符（旧格式形态，不可删除） */}
-                    <button
-                      onClick={() => onEditorLayerChange(editorLayerId === '' ? null : '')}
-                      className={`w-full text-left rounded px-2 py-1 text-[11px] transition cursor-pointer border ${editorLayerId === '' ? 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200' : 'border-transparent text-white/70 hover:bg-white/5'}`}
-                    >
-                      {t('editor.layer.defaultRoot')} <span className="text-white/40">({layerNoteCount('')})</span>
-                    </button>
-                    {layerTreeRows.map(({ l, depth }) => (
-                      <div
-                        key={l.id}
-                        className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] transition border ${editorLayerId === l.id ? 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200' : 'border-transparent text-white/70 hover:bg-white/5'}`}
-                        style={{ marginLeft: depth * 12 }}
-                      >
-                        <button
-                          onClick={() => onEditorLayerChange(editorLayerId === l.id ? null : l.id)}
-                          className="flex-1 text-left truncate cursor-pointer"
-                          title={l.id}
-                        >
-                          {l.name || l.id} <span className="text-white/40">({layerNoteCount(l.id)})</span>
-                        </button>
-                        {/* 音符色/速率已去掉 UI：均由事件（note_color_change / speed_change）驱动，
-                            图层字段仅作旧谱兼容。 */}
-                        <button onClick={() => handleRenameLayer(l.id)} className="px-1 text-white/40 hover:text-cyan-300 cursor-pointer" title={t('editor.layer.renamePrompt')}>✎</button>
-                        <button onClick={() => handleDeleteLayer(l.id)} className="px-1 text-white/40 hover:text-red-300 cursor-pointer" title="✕">✕</button>
-                      </div>
-                    ))}
-                  </div>
-                  <p className="text-[9px] text-white/40 leading-snug">{t('editor.layer.hint')}</p>
-                </div>
+                <LayersSectionBody
+                  chart={chart}
+                  editorLayerId={editorLayerId}
+                  onEditorLayerChange={onEditorLayerChange}
+                  layerTreeRows={layerTreeRows}
+                  layerNoteCount={layerNoteCount}
+                  handleAddLayer={handleAddLayer}
+                  handleRenameLayer={handleRenameLayer}
+                  handleDeleteLayer={handleDeleteLayer}
+                />
               )}
             </div>
 
@@ -2657,49 +999,14 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                 <span className="text-cyan-300/80">{sectionOpen.events ? '−' : '+'}</span>
               </button>
               {sectionOpen.events && (
-                <div className="p-3 space-y-2 border-t border-white/10">
-                  <div className="text-[10px] text-white/50">
-                    {t('editor.addEventAtBeat')} (<LiveBeat />) · {t('editor.evt.target')}
-                    <span className="text-cyan-300"> {eventTargetName}</span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button onClick={() => handleAddEvent('speed_change')} className="py-1.5 px-2 rounded glass-btn border-purple-400/40 text-purple-300 hover:text-purple-200 text-[11px] transition cursor-pointer">
-                      {t('editor.evt.speed')}
-                    </button>
-                    <button onClick={() => handleAddEvent('text_display')} className="py-1.5 px-2 rounded glass-btn border-amber-400/40 text-amber-300 hover:text-amber-200 text-[11px] transition cursor-pointer">
-                      {t('editor.evt.text')}
-                    </button>
-                    <button onClick={() => handleAddEvent('note_color_change')} className="py-1.5 px-2 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 text-[11px] transition cursor-pointer">
-                      {t('editor.evt.noteColor')}
-                    </button>
-                    <button onClick={() => handleAddEvent('bg_change')} className="py-1.5 px-2 rounded glass-btn border-cyan-400/40 text-cyan-300 hover:text-emerald-200 text-[11px] transition cursor-pointer">
-                      {t('editor.evt.bg')}
-                    </button>
-                    <button onClick={() => handleAddEvent('offset_change')} className="py-1.5 px-2 rounded glass-btn border-pink-400/40 text-pink-300 hover:text-pink-200 text-[11px] transition cursor-pointer">
-                      {t('editor.evt.offset')}
-                    </button>
-                  </div>
-
-                  <div className="pt-2 border-t border-white/10 space-y-1.5 max-h-64 overflow-y-auto">
-                      <div className="text-[10px] text-white/50">
-                        {t('editor.eventList')} ({getEvents().length})
-                      </div>
-                      {getEvents().length === 0 && (
-                        <div className="text-[10px] text-white/40 italic py-2 text-center">
-                          {t('editor.noEvents')}
-                        </div>
-                      )}
-                    {getEvents().map((evt) => (
-                      <EventRow
-                        key={evt.id}
-                        event={evt}
-                        onSeek={() => onSeekBeat(evt.beat)}
-                        onUpdate={(updates) => handleUpdateEvent(evt.id, updates)}
-                        onDelete={() => handleDeleteEvent(evt.id)}
-                      />
-                    ))}
-                  </div>
-                </div>
+                <EventsSectionBody
+                  eventTargetName={eventTargetName}
+                  events={getEvents()}
+                  onAddEvent={handleAddEvent}
+                  onSeekBeat={onSeekBeat}
+                  onUpdateEvent={handleUpdateEvent}
+                  onDeleteEvent={handleDeleteEvent}
+                />
               )}
             </div>
 
@@ -2710,30 +1017,11 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                 <span className="text-cyan-300/80">{sectionOpen.rules ? '−' : '+'}</span>
               </button>
               {sectionOpen.rules && (
-                <div className="p-3 space-y-2 border-t border-white/10">
-                  <p className="text-[10px] text-white/50">{t('editor.rulesHint')}</p>
-                  <SafeTextArea
-                    value={editorDsl}
-                    scene={TEXT_SAFETY_SCENES.editorDsl}
-                    label={t('editor.rules')}
-                    onChange={onEditorDslChange}
-                    spellCheck={false}
-                    rows={8}
-                    wrap="off"
-                    className="w-full glass-input border border-white/12 rounded px-2 py-1.5 text-[11px] font-mono text-cyan-100 leading-relaxed resize-y whitespace-pre overflow-x-auto"
-                    placeholder={'beat % 0.5 == 0 : color = "#ff0000"'}
-                  />
-                  {ruleErrors.length > 0 && (
-                    <div className="space-y-1">
-                      <div className="text-[10px] text-red-300/90">{t('editor.rulesErrors')}</div>
-                      {ruleErrors.map((err) => (
-                        <div key={err.line} className="text-[10px] text-red-300/80 font-mono">
-                          {t('editor.rulesLineError', { n: err.line, msg: err.message })}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                <RulesSectionBody
+                  editorDsl={editorDsl}
+                  onEditorDslChange={onEditorDslChange}
+                  ruleErrors={ruleErrors}
+                />
               )}
             </div>
 
@@ -2743,23 +1031,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                 <span className="text-cyan-300/80">{sectionOpen.metadata ? '−' : '+'}</span>
               </button>
               {sectionOpen.metadata && (
-                <div className="p-3 space-y-2 border-t border-white/10">
-                  <div><label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fTitle')}</label><SafeTextInput type="text" value={chart.metadata.title} scene={TEXT_SAFETY_SCENES.chartTitle} label={t('editor.fTitle')} onChange={(v) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, title: v } })} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200" /></div>
-                  <div><label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fArtist')}</label><SafeTextInput type="text" value={chart.metadata.artist} scene={TEXT_SAFETY_SCENES.chartArtist} label={t('editor.fArtist')} onChange={(v) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, artist: v } })} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200" /></div>
-                  <div><label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fDifficulty')}</label><SafeTextInput type="text" value={chart.metadata.difficulty} scene={TEXT_SAFETY_SCENES.chartDifficulty} label={t('editor.fDifficulty')} onChange={(v) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, difficulty: v } })} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200" /></div>
-                  <div><label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fCover')}</label><SafeTextInput type="text" value={chart.metadata.jacket || ''} scene={TEXT_SAFETY_SCENES.chartTitle} label={t('editor.fCover')} onChange={(v) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, jacket: v || undefined } })} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200" /></div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="text-[10px] text-white/50">{t('editor.fNoteColor')}<input type="color" value={chart.metadata.noteColor || '#00f0ff'} onChange={(e) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, noteColor: e.target.value } })} className="mt-1 w-full h-8 bg-transparent cursor-pointer" /></label>
-                    <label className="text-[10px] text-white/50">{t('editor.fAccent')}<input type="color" value={chart.metadata.bgScheme.accentColor || '#00f0ff'} onChange={(e) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, bgScheme: { ...chart.metadata.bgScheme, accentColor: e.target.value } } })} className="mt-1 w-full h-8 bg-transparent cursor-pointer" /></label>
-                    <label className="text-[10px] text-white/50">{t('editor.fBgStart')}<input type="color" value={chart.metadata.bgScheme.gradientStart || '#050c1e'} onChange={(e) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, bgScheme: { ...chart.metadata.bgScheme, gradientStart: e.target.value } } })} className="mt-1 w-full h-8 bg-transparent cursor-pointer" /></label>
-                    <label className="text-[10px] text-white/50">{t('editor.fBgEnd')}<input type="color" value={chart.metadata.bgScheme.gradientEnd || '#1b072c'} onChange={(e) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, bgScheme: { ...chart.metadata.bgScheme, gradientEnd: e.target.value } } })} className="mt-1 w-full h-8 bg-transparent cursor-pointer" /></label>
-                  </div>
-                  {/* 背景媒体（图片/视频）不再属于谱面：由歌曲目录约定文件
-                     （bg.jpg / bga.mp4）提供，随歌曲走，便于打包分享与离线游玩。 */}
-                  <div className="grid grid-cols-2 gap-2 pt-1 text-[11px] text-white/70">
-                    {(['bloom', 'particles', 'projection', 'gridLines'] as const).map((k) => <label key={k} className="flex items-center gap-1.5"><input type="checkbox" checked={!!chart.metadata.effectToggles[k]} onChange={(e) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, effectToggles: { ...chart.metadata.effectToggles, [k]: e.target.checked } } })} className="accent-cyan-400" />{k}</label>)}
-                  </div>
-                </div>
+                <MetadataSectionBody chart={chart} onUpdateChart={onUpdateChart} />
               )}
             </div>
 
@@ -2769,64 +1041,17 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                 <span className="text-cyan-300/80">{sectionOpen.timing ? '−' : '+'}</span>
               </button>
               {sectionOpen.timing && (
-                <div className="p-3 border-t border-white/10 space-y-3">
-                  <div className="grid grid-cols-2 gap-2">
-                    <div><label className="text-[10px] text-white/50">{t('editor.bpmBase')}</label><NumField value={chart.metadata.bpm} placeholder="120" min={30} max={999} step={1} onCommit={(v) => handleUpdateMeta('bpm', v ?? 0)} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 font-mono" /></div>
-                    <div><label className="text-[10px] text-white/50">{t('editor.offsetSec')}</label><NumField value={chart.metadata.offset} placeholder="0" step="0.01" onCommit={(v) => handleUpdateMeta('offset', v ?? 0)} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 font-mono" /></div>
-                  </div>
-                  <div className="border-t border-white/10 pt-2">
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="text-[11px] text-cyan-300 font-bold">{t('editor.bpmChanges')}</span>
-                      <LiveBeatGate>{(beat) => (
-                        <button
-                          onClick={handleAddBpmPoint}
-                          disabled={beat <= 0}
-                          className="text-[10px] px-2 py-0.5 rounded bg-cyan-600/50 hover:bg-cyan-600 text-white font-bold transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                        >
-                          {t('editor.addAtCurrentBeat')}
-                        </button>
-                      )}</LiveBeatGate>
-                    </div>
-                    {getBpmList().length === 0 ? (
-                      <div className="text-[10px] text-white/40 italic">{t('editor.noBpmChange')}</div>
-                    ) : (
-                      <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                        {getBpmList().map((p, idx) => (
-                          <div key={idx} className="flex items-center gap-1.5 text-[11px]">
-                            <NumField
-                              value={p.beat}
-                              placeholder="0.01"
-                              step={snapSubdivision} min={0.01}
-                              onCommit={(v) => handleUpdateBpmPoint(idx, { beat: v ?? 0 })}
-                              className="w-16 glass-input border border-white/12 rounded px-1.5 py-0.5 text-cyan-200 font-mono"
-                            />
-                            <span className="text-white/40">拍 →</span>
-                            <NumField
-                              value={p.bpm}
-                              placeholder="120"
-                              min={30} max={999} step={1}
-                              onCommit={(v) => handleUpdateBpmPoint(idx, { bpm: v ?? 0 })}
-                              className="w-16 glass-input border border-white/12 rounded px-1.5 py-0.5 text-cyan-200 font-mono"
-                            />
-                            <span className="text-white/40">BPM</span>
-                            <button
-                              onClick={() => handleDeleteBpmPoint(idx)}
-                              className="ml-auto text-red-400 hover:text-red-300 text-xs cursor-pointer"
-                              title={t('editor.delete')}
-                            >
-                              <Trash2 size={12} />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                      <div className="mt-2 text-[10px] text-white/40 font-mono">
-                        {t('editor.curBeatBpm')}: <LiveBeatGate>{(beat) => getBpmAtBeatLocal(beat).toFixed(0)}</LiveBeatGate>
-                        {' | '}
-                        {t('editor.totalDuration')}: {beatToSecondsMultiBpm(chartMaxBeat, chart.metadata.bpm, chart.metadata.offset, getBpmList()).toFixed(2)}s
-                      </div>
-                  </div>
-                </div>
+                <TimingSectionBody
+                  chart={chart}
+                  snapSubdivision={snapSubdivision}
+                  chartMaxBeat={chartMaxBeat}
+                  bpmList={getBpmList()}
+                  getBpmAtBeat={getBpmAtBeatLocal}
+                  onUpdateMeta={handleUpdateMeta}
+                  onAddBpmPoint={handleAddBpmPoint}
+                  onUpdateBpmPoint={handleUpdateBpmPoint}
+                  onDeleteBpmPoint={handleDeleteBpmPoint}
+                />
               )}
             </div>
 
@@ -2835,7 +1060,23 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                 <span className="flex items-center gap-1.5"><BoxSelect size={12} /> {t('editor.rangeOp')}</span>
                 <span className="text-cyan-300/80">{sectionOpen.batch ? '−' : '+'}</span>
               </button>
-              {sectionOpen.batch && <div className="p-3 space-y-2.5 border-t border-white/10"><div className="flex justify-end">{validBatchRange && <span className="text-[10px] text-cyan-400 font-mono">{t('editor.batchNotes', { n: notesInBatch.length })}</span>}</div><div className="grid grid-cols-2 gap-2"><button onClick={handleSetBatchStart} className="py-1.5 px-2 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 transition cursor-pointer text-center">{t('editor.batchStart')}: {batchSelection.startBeat !== null ? `B${batchSelection.startBeat}` : t('editor.batchUnset')}</button><button onClick={handleSetBatchEnd} className="py-1.5 px-2 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 transition cursor-pointer text-center">{t('editor.batchEnd')}: {batchSelection.endBeat !== null ? `B${batchSelection.endBeat}` : t('editor.batchUnset')}</button></div>{validBatchRange && <div className="space-y-2 pt-1 border-t border-white/10"><div className="text-[10px] text-white/70 font-mono">{t('editor.batchRange')}: [{validBatchRange.start.toFixed(2)} ~ {validBatchRange.end.toFixed(2)}]</div><div className="grid grid-cols-2 gap-2"><button onClick={handleBatchClone} className="py-1.5 rounded glass-btn border-cyan-400/40 text-cyan-300 hover:text-emerald-200 flex items-center justify-center gap-1 font-bold transition cursor-pointer"><Copy size={12} /> {t('editor.clone')}</button>{!confirmBatchDelete ? <button onClick={() => setConfirmBatchDelete(true)} className="py-1.5 rounded glass-btn border-red-400/40 text-red-300 hover:text-red-200 flex items-center justify-center gap-1 font-bold transition cursor-pointer"><Trash2 size={12} /> {t('editor.delete')}</button> : <button onClick={handleBatchDelete} className="py-1.5 rounded bg-red-600 text-white font-bold animate-pulse text-center cursor-pointer">{t('editor.confirmQ')}</button>}</div><div className="grid grid-cols-2 gap-2 pt-1"><button onClick={handleBatchFlipX} className="py-1.5 rounded glass-btn border-fuchsia-400/40 text-fuchsia-300 hover:text-fuchsia-200 flex items-center justify-center gap-1 font-bold transition cursor-pointer"><FlipHorizontal size={12} /> {t('editor.flipX')}</button><button onClick={handleBatchFlipY} className="py-1.5 rounded glass-btn border-fuchsia-400/40 text-fuchsia-300 hover:text-fuchsia-200 flex items-center justify-center gap-1 font-bold transition cursor-pointer"><FlipVertical size={12} /> {t('editor.flipY')}</button></div><div className="grid grid-cols-2 gap-2 pt-1"><button onClick={() => onSelectNotes(notesInBatch.map((n) => n.id))} disabled={notesInBatch.length === 0} className={`py-1.5 rounded glass-btn border-emerald-400/40 text-emerald-300 hover:text-emerald-200 flex items-center justify-center gap-1 font-bold transition ${notesInBatch.length === 0 ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}><BoxSelect size={12} /> {t('editor.selectAll')}</button><button onClick={handleBatchApplyRule} disabled={notesInBatch.length === 0} className={`py-1.5 rounded glass-btn border-violet-400/40 text-violet-300 hover:text-violet-200 flex items-center justify-center gap-1 font-bold transition ${notesInBatch.length === 0 ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}><Wand2 size={12} /> {t('editor.applyRule')}</button></div></div>}</div>}
+              {sectionOpen.batch && (
+                <BatchSectionBody
+                  batchSelection={batchSelection}
+                  validBatchRange={validBatchRange}
+                  notesInBatch={notesInBatch}
+                  confirmBatchDelete={confirmBatchDelete}
+                  setConfirmBatchDelete={setConfirmBatchDelete}
+                  handleSetBatchStart={handleSetBatchStart}
+                  handleSetBatchEnd={handleSetBatchEnd}
+                  handleBatchClone={handleBatchClone}
+                  handleBatchDelete={handleBatchDelete}
+                  handleBatchFlipX={handleBatchFlipX}
+                  handleBatchFlipY={handleBatchFlipY}
+                  onSelectNotes={onSelectNotes}
+                  handleBatchApplyRule={handleBatchApplyRule}
+                />
+              )}
             </div>
 
             {/* === History Section（撤销/重做 + 步骤列表），紧跟区间操作 === */}
@@ -2857,29 +1098,14 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                 <span className="text-cyan-300/80">{sectionOpen.importExport ? '−' : '+'}</span>
               </button>
               {sectionOpen.importExport && (
-                <div className="p-3 space-y-1.5 border-t border-white/10">
-                  {fileError && <div className="text-red-400 text-[10px]">{fileError}</div>}
-                  <label className="block w-full text-center py-1.5 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 cursor-pointer font-bold">
-                    <Upload size={12} className="inline mr-1" /> {t('editor.importFile')}
-                    <input
-                      type="file"
-                      accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac,.webm,.json,application/json,.zip,application/zip"
-                      onChange={handleImportFile}
-                      className="hidden"
-                    />
-                  </label>
-                  <button onClick={handleDownloadJson} className="w-full py-1.5 rounded glass-btn-primary glass-btn-primary-soft font-bold transition cursor-pointer">
-                    <Download size={12} className="inline mr-1" /> {t('editor.exportJson')}
-                  </button>
-                  {onExportZip && (
-                    <>
-                      <button onClick={handleExportZip} disabled={exportingZip} className="w-full py-1.5 rounded glass-btn-primary glass-btn-primary-soft font-bold transition cursor-pointer disabled:opacity-50 disabled:cursor-wait">
-                        <Download size={12} className="inline mr-1" /> {exportingZip ? t('songcard.loading') : t('editor.exportZip')}
-                      </button>
-                      <p className="text-[10px] text-white/40 leading-snug">{t('editor.exportZipHint')}</p>
-                    </>
-                  )}
-                </div>
+                <ImportExportSectionBody
+                  fileError={fileError}
+                  exportingZip={exportingZip}
+                  hasExportZip={!!onExportZip}
+                  handleImportFile={handleImportFile}
+                  handleDownloadJson={handleDownloadJson}
+                  handleExportZip={handleExportZip}
+                />
               )}
             </div>
 
@@ -2890,126 +1116,30 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                 <span className="text-cyan-300/80">{sectionOpen.extraContent ? '−' : '+'}</span>
               </button>
               {sectionOpen.extraContent && (
-                <div className="p-3 space-y-1.5 border-t border-white/10">
-                  {mediaError && <div className="text-red-400 text-[10px]">{mediaError}</div>}
-                  <p className="text-[10px] text-white/40 leading-snug">{t('editor.attachMediaHint')}</p>
-                  {([
-                    ['bgImage', t('editor.attachBgImage'), 'image/*'],
-                    ['bgVideo', t('editor.attachBgVideo'), 'video/mp4,video/*'],
-                    ['storyboard', t('editor.attachStoryboard'), '.js,text/javascript'],
-                  ] as const).map(([kind, label, accept]) => (
-                    <div key={kind} className="flex items-center gap-1">
-                      <label className="flex-1 min-w-0 text-center py-1.5 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 cursor-pointer font-bold">
-                        <Upload size={12} className="inline mr-1" /> {label}
-                        <input type="file" accept={accept} onChange={(e) => handleMediaUpload(kind, e)} className="hidden" />
-                      </label>
-                      {onDetachMedia && (
-                        <button
-                          onClick={() => onDetachMedia(kind)}
-                          className="shrink-0 px-2 py-1.5 rounded glass-btn border-white/15 text-white/50 hover:text-red-300 transition cursor-pointer"
-                          title={t('editor.detachMedia')}
-                        >
-                          <X size={11} />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
+                <ExtraContentSectionBody
+                  mediaError={mediaError}
+                  handleMediaUpload={handleMediaUpload}
+                  onDetachMedia={onDetachMedia}
+                />
               )}
             </div>
 
-            <button
-              onClick={() => { runChartCheck(); setShowCheck(true); }}
-              className="glass-btn w-full py-2.5 rounded-xl text-amber-200 font-bold flex items-center justify-center gap-2 border border-amber-400/30"
-            >
-              <AlertTriangle size={15} />
-              {t('editor.chartCheck')}
-            </button>
-            {showCheck && (
-              <div className="mt-2 rounded-xl glass-sub border-white/12 p-3 space-y-2">
-                {checkRan && (
-                  <div className="space-y-1 max-h-60 overflow-y-auto pr-1">
-                    {checkIssues.length === 0 ? (
-                      <div className="flex items-center gap-2 text-emerald-300 text-xs py-1">
-                        <CheckCircle size={14} />
-                        {t('editor.chartCheckNoIssue')}
-                      </div>
-                    ) : (
-                      <>
-                        <div className="text-[11px] text-amber-200 font-bold">
-                          {t('editor.chartCheckIssueCount', { n: checkIssues.length })}
-                        </div>
-                        {checkIssues.map((issue, idx) => (
-                          <button
-                            key={idx}
-                            onClick={() => jumpToIssue(issue)}
-                            className="w-full text-left rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 p-2 transition cursor-pointer"
-                          >
-                            <div className="text-[10px] font-bold text-amber-300">{issue.cat}</div>
-                            <div className="text-[11px] text-white/80 font-mono">{issue.detail}</div>
-                          </button>
-                        ))}
-                      </>
-                    )}
-                  </div>
-                )}
-                <button
-                  onClick={() => setShowCheck(false)}
-                  className="w-full py-1 rounded-lg bg-white/5 hover:bg-white/10 text-white/70 text-xs transition"
-                >
-                  {t('editor.chartCheckClose')}
-                </button>
-              </div>
-            )}
+            <ChartCheckPanel
+              showCheck={showCheck}
+              checkRan={checkRan}
+              checkIssues={checkIssues}
+              onRunCheck={() => { runChartCheck(); setShowCheck(true); }}
+              onJumpToIssue={jumpToIssue}
+              onClose={() => setShowCheck(false)}
+            />
             {/* 偏移变更的全量复检结果（§4.4）：防抖自动重算，列出越界音符与两种修复 */}
             {showOffsetIssues && offsetIssues.length > 0 && (
-              <div className="mt-2 rounded-xl glass-sub border-pink-400/25 p-3 space-y-2">
-                <div className="text-[11px] text-pink-200 font-bold">
-                  {t('editor.offsetRecheckTitle', { n: offsetIssues.length })}
-                </div>
-                <div className="text-[9px] text-white/40 leading-snug">
-                  {t('editor.offsetRecheckHint')}
-                </div>
-                <div className="space-y-1 max-h-56 overflow-y-auto pr-1">
-                  {offsetIssues.map((it, idx) => (
-                    <div key={idx} className="rounded-lg bg-white/5 border border-white/10 p-2 space-y-1">
-                      <button
-                        onClick={() => { onSeekBeat(it.beat); onSelectNote(it.noteId); }}
-                        className="w-full text-left cursor-pointer"
-                      >
-                        <div className="text-[10px] font-bold text-pink-300">
-                          {it.nodeIdx === 0 ? t('editor.checkTypeNote') : t('editor.nodeN', { n: it.nodeIdx })}
-                          {' '}{it.noteId}
-                        </div>
-                        <div className="text-[11px] text-white/80 font-mono">
-                          x={it.landing.x.toFixed(2)}, y={it.landing.y.toFixed(2)}
-                        </div>
-                      </button>
-                      <div className="flex gap-1">
-                        <button
-                          onClick={() => applyOffsetFix(it, 'keep')}
-                          disabled={!it.keepBase}
-                          className="flex-1 py-1 rounded bg-white/5 hover:bg-white/10 text-[10px] text-cyan-200 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                        >
-                          {t('editor.offsetFixKeep')}
-                        </button>
-                        <button
-                          onClick={() => applyOffsetFix(it, 'clamp')}
-                          className="flex-1 py-1 rounded bg-white/5 hover:bg-white/10 text-[10px] text-cyan-200 transition cursor-pointer"
-                        >
-                          {t('editor.offsetFixClamp')}
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-                <button
-                  onClick={() => setShowOffsetIssues(false)}
-                  className="w-full py-1 rounded-lg bg-white/5 hover:bg-white/10 text-white/70 text-xs transition"
-                >
-                  {t('editor.chartCheckClose')}
-                </button>
-              </div>
+              <OffsetRecheckPanel
+                offsetIssues={offsetIssues}
+                onSeekAndSelect={(beat, noteId) => { onSeekBeat(beat); onSelectNote(noteId); }}
+                onApplyFix={applyOffsetFix}
+                onClose={() => setShowOffsetIssues(false)}
+              />
             )}
             <button
               onClick={onSaveToLocal}
@@ -3031,475 +1161,29 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
       {viewMode === '3d' && <TimePlaneOverlay />}
       {renderNoteToolbar()}
       {selectedNote && !batchEditActive && chainPanelOpen && (
-        <div
-          className="glass-panel-strong absolute pointer-events-auto border-cyan-400/40 rounded-2xl p-4 text-white z-40 w-[26rem] max-h-[50vh] overflow-y-auto select-none"
-          style={{
-            transform: `translate(${panelPos.x}px, ${panelPos.y}px)`,
-            left: '24rem',
-            top: '1rem',
-          }}
-        >
-          <div className="flex items-center justify-between mb-3 border-b border-cyan-500/20 pb-2">
-            <div className="flex items-center gap-2">
-              {/* Drag Handle */}
-              <div
-                onPointerDown={onPanelPointerDown}
-                className="w-5 h-5 flex items-center justify-center text-cyan-400/50 hover:text-cyan-400 active:text-cyan-300 cursor-grab active:cursor-grabbing mr-1 select-none shrink-0 animate-pulse"
-                style={{ touchAction: 'none' }}
-                title={t('editor.dragPanel')}
-              >
-                <Compass size={14} />
-              </div>
-              <span
-                className={
-                  selectedNote.type === 'touch'
-                    ? 'w-3 h-3 border-2 border-cyan-300 rounded-full block'
-                    : selectedNote.type === 'slide'
-                      ? 'w-3 h-3 border-2 border-cyan-300 rotate-45 block'
-                      : 'w-3 h-3 border-2 border-cyan-300 block'
-                }
-              />
-              <span className="font-bold text-sm text-cyan-300 font-orbitron">{t('editor.noteChain')}</span>
-              <span className="text-[10px] text-white/50 font-mono">#{selectedNote.id}</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={cycleType}
-                title={t('editor.cycleType')}
-                className="flex items-center gap-1 rounded overflow-hidden border border-cyan-400/40 bg-cyan-500/20 px-2 py-0.5 text-[10px] font-bold text-white cursor-pointer hover:bg-cyan-500/35 transition"
-              >
-                <RefreshCw size={11} />
-                {selectedNote.type === 'tap' ? '■ Tap' : selectedNote.type === 'touch' ? '● Touch' : '◆ Slide'}
-              </button>
-              <input
-                type="color"
-                value={selectedNote.color || chart.metadata.noteColor || '#00f0ff'}
-                onChange={(e) => handleModifySelected({ color: e.target.value })}
-                className="w-6 h-6 bg-transparent cursor-pointer rounded border border-cyan-400/40"
-                title={t('editor.setChainColor')}
-                onDoubleClick={() => handleModifySelected({ color: undefined })}
-              />
-              <button onClick={handleDeleteSelected} className="p-1.5 rounded-lg bg-red-950/60 border border-red-500/40 text-red-300 hover:bg-red-800 hover:text-white transition cursor-pointer" title={t('editor.deleteChain')}>
-                <Trash2 size={14} />
-              </button>
-              <button
-                onClick={() => setChainPanelOpen(false)}
-                className="p-1 text-white/50 hover:text-white"
-                title={t('editor.backToNoteToolbar')}
-              >
-                <X size={16} />
-              </button>
-            </div>
-          </div>
-
-          {/* 链属性（默认收起）：真实性三态（假音符一定不计分）/ 图层 / 坐标参考系 / 触发器 */}
-          <div className="mb-1.5 rounded-lg glass-sub border-white/10">
-            <button
-              onClick={() => setChainPropsOpen(!chainPropsOpen)}
-              className="w-full flex items-center justify-between px-2 py-1.5 text-[10px] text-white/60 hover:text-white/90 transition cursor-pointer"
-            >
-              <span>{t('editor.chainProps')}</span>
-              <span className="text-cyan-300/80">{chainPropsOpen ? '−' : '+'}</span>
-            </button>
-            {chainPropsOpen && (
-              <div className="p-2 pt-0 space-y-2">
-                {/* 真实性三态：真（正常判定计分）/ 假（不判定不计分，纯视觉）/ 不计分（判定但不计分）。 */}
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] text-white/50 w-16 shrink-0">{t('editor.authenticity')}</span>
-                  {(['real', 'fake', 'noScore'] as const).map((v) => {
-                    const cur = selectedNote.fake ? 'fake' : selectedNote.noScore ? 'noScore' : 'real';
-                    const on = cur === v;
-                    const label = v === 'real' ? t('editor.note.real') : v === 'fake' ? t('editor.note.fake') : t('editor.note.noScore');
-                    return (
-                      <button
-                        key={v}
-                        onClick={() => handleModifySelected(
-                          v === 'real' ? { fake: false, noScore: false } : v === 'fake' ? { fake: true, noScore: true } : { fake: false, noScore: true },
-                        )}
-                        className={`px-2 py-0.5 rounded text-[10px] border transition cursor-pointer ${on ? 'bg-white/20 border-white/50 text-white' : 'bg-transparent border-white/20 text-white/40 hover:text-white/70'}`}
-                      >
-                        {label}
-                      </button>
-                    );
-                  })}
-                </div>
-                {/* 图层（原头部下拉，移入链属性） */}
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] text-white/50 w-16 shrink-0">{t('editor.layer.moveTo')}</span>
-                  <GlassDropdown<string>
-                    value={selectedNote.layerId ?? ''}
-                    options={[
-                      { value: '', label: t('editor.layer.defaultRoot') },
-                      ...layerList.map((l) => ({ value: l.id, label: l.name || l.id })),
-                    ]}
-                    onChange={(v) => handleModifySelected({ layerId: v || undefined })}
-                    className="flex-1 min-w-0"
-                  />
-                </div>
-                {/* 坐标参考系：屏幕坐标（默认，所见即所得）/ 基坐标（存储值，可越界） */}
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] text-white/50 w-16 shrink-0">{t('editor.coordFrame')}</span>
-                  <GlassDropdown<'screen' | 'base'>
-                    value={coordFrame}
-                    options={[
-                      { value: 'screen', label: t('editor.coordScreen') },
-                      { value: 'base', label: t('editor.coordBase') },
-                    ]}
-                    onChange={setCoordFrame}
-                    className="flex-1 min-w-0"
-                  />
-                </div>
-                {/* 音符触发器（§3.4）：命中 / 漏掉时触发的事件。
-                    MVP：每条只配一个内联动作；按判定等级细分与 { ref } 引用走 JSON。 */}
-                <div className="space-y-1">
-                  <div className="text-[10px] text-white/50">{t('editor.note.trigger')}</div>
-            {(['hit', 'miss'] as const).map((kind) => {
-              const evt = triggerEventOf(selectedNote, kind);
-              const type = evt?.eventType ?? '';
-              const setType = (v: string) => {
-                if (!v) return setTriggerEvent(kind, undefined);
-                if (v === 'text_display') return setTriggerEvent(kind, { eventType: 'text_display', text: evt?.text ?? 'Text' });
-                if (v === 'note_color_change') return setTriggerEvent(kind, { eventType: 'note_color_change', noteColor: evt?.noteColor ?? '#ff2df7' });
-                return setTriggerEvent(kind, { eventType: 'bg_change', gradientStart: evt?.gradientStart ?? '#050c1e', gradientEnd: evt?.gradientEnd ?? '#2d0a3e' });
-              };
-              return (
-                <div key={kind} className="flex items-center gap-1.5">
-                  <span className="text-[10px] text-white/50 w-8 shrink-0">
-                    {kind === 'hit' ? t('editor.triggerOnHit') : t('editor.triggerOnMiss')}
-                  </span>
-                  <GlassDropdown<string>
-                    value={type}
-                    options={[
-                      { value: '', label: t('editor.triggerNone') },
-                      { value: 'text_display', label: t('editor.evt.text') },
-                      { value: 'note_color_change', label: t('editor.evt.noteColor') },
-                      { value: 'bg_change', label: t('editor.evt.bg') },
-                    ]}
-                    onChange={setType}
-                  />
-                  {type === 'text_display' && (
-                    <SafeTextInput
-                      type="text"
-                      value={evt?.text ?? ''}
-                      scene={TEXT_SAFETY_SCENES.triggerText}
-                      label={t('editor.fieldText')}
-                      onChange={(v) => setTriggerEvent(kind, { eventType: 'text_display', text: v })}
-                      className="flex-1 min-w-0 glass-input border border-white/12 rounded px-1 py-0.5 text-[10px]"
-                    />
-                  )}
-                  {type === 'note_color_change' && (
-                    <input
-                      type="color"
-                      value={evt?.noteColor ?? '#ff2df7'}
-                      onChange={(e) => setTriggerEvent(kind, { eventType: 'note_color_change', noteColor: e.target.value })}
-                      className="w-6 h-5 bg-transparent cursor-pointer rounded border border-white/20"
-                    />
-                  )}
-                  {type === 'bg_change' && (
-                    <>
-                      <input
-                        type="color"
-                        value={evt?.gradientStart ?? '#050c1e'}
-                        onChange={(e) => setTriggerEvent(kind, { eventType: 'bg_change', gradientStart: e.target.value, gradientEnd: evt?.gradientEnd ?? '#2d0a3e' })}
-                        className="w-6 h-5 bg-transparent cursor-pointer rounded border border-white/20"
-                      />
-                      <input
-                        type="color"
-                        value={evt?.gradientEnd ?? '#2d0a3e'}
-                        onChange={(e) => setTriggerEvent(kind, { eventType: 'bg_change', gradientStart: evt?.gradientStart ?? '#050c1e', gradientEnd: e.target.value })}
-                        className="w-6 h-5 bg-transparent cursor-pointer rounded border border-white/20"
-                      />
-                    </>
-                  )}
-                </div>
-              );
-            })}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Head node box — click anywhere in the row (text, padding) to select
-              (first click) or seek (second click on the already-selected head).
-              Clicks on inputs/buttons are ignored so editing never jumps.
-              The angle/easing row is boxed INSIDE, exactly like child nodes. */}
-          <div
-            /* 切换音符时重挂载该行输入框，丢弃属于上一个音符的草稿值 */
-            key={`head-${selectedNote.id}`}
-            onClick={(e) => { const el = e.target as HTMLElement; if (el.tagName === 'INPUT' || el.tagName === 'BUTTON') return; handleNodeClick(selectedNote.id, selectedNote.beat); }}
-            className={`grid grid-cols-12 gap-1.5 items-center p-2 rounded-lg mb-1.5 text-xs font-mono ${
-              selectedNoteId === selectedNote.id ? 'bg-cyan-500/15 border border-cyan-400/50' : 'glass-sub border-white/10'
-            }`}
-          >
-            <span className="col-span-2 text-white/70">{t('editor.headNode')}</span>
-            <NumField
-              value={liveDrag && liveDrag.id === selectedNote.id && liveDrag.beat !== undefined ? liveDrag.beat : selectedNote.beat}
-              onCommit={(v) => handleModifySelected({ beat: v ?? 0 })}
-              step={snapSubdivision}
-              placeholder="0"
-              className="col-span-3 glass-input border border-white/12 rounded px-1.5 py-0.5 text-cyan-300 w-full placeholder:text-white/25"
-            />
-            <NumField
-              value={toFrameX(liveDrag && liveDrag.id === selectedNote.id ? liveDrag.x : selectedNote.x, selectedNote.layerId, selectedNote.beat)}
-              onCommit={(v) => handleModifySelected({ x: toBaseX(v ?? 0, selectedNote.layerId, selectedNote.beat) })}
-              step={0.1}
-              {...(coordFrame === 'screen' ? { min: -2.4, max: 2.4 } : {})}
-              placeholder="0"
-              className="col-span-3 glass-input border border-white/12 rounded px-1.5 py-0.5 text-cyan-300 w-full placeholder:text-white/25"
-            />
-            <NumField
-              value={toFrameY(liveDrag && liveDrag.id === selectedNote.id ? liveDrag.y : selectedNote.y, selectedNote.layerId, selectedNote.beat)}
-              onCommit={(v) => handleModifySelected({ y: toBaseY(v ?? 0, selectedNote.layerId, selectedNote.beat) })}
-              step={0.1}
-              {...(coordFrame === 'screen' ? { min: -1.5, max: 1.5 } : {})}
-              placeholder="0"
-              className="col-span-3 glass-input border border-white/12 rounded px-1.5 py-0.5 text-cyan-300 w-full placeholder:text-white/25"
-            />
-            <button
-              onClick={(e) => { e.stopPropagation(); handleRemoveHeadNode(); }}
-              className="col-span-1 flex justify-center text-red-400 hover:text-red-300 cursor-pointer"
-              title={t('editor.deleteHeadNode')}
-            >
-              <Trash2 size={13} />
-            </button>
-            {/* Angle + easing for the head (global default). Boxed inside the node.
-                Shown only when the head is the selected node. */}
-            {selectedNoteId === selectedNote.id && (
-              <AngleEasingRow
-                labelAngle={t('editor.angle')}
-                labelEasing={t('editor.easing')}
-                angle={selectedNote.angle ?? null}
-                easing={selectedNote.easing ?? 'default'}
-                onAngle={(v) => handleModifySelected({ angle: v ?? undefined })}
-                onEasing={(v) => handleModifySelected({ easing: v === 'default' ? undefined : v })}
-              />
-            )}
-          </div>
-
-          {/* Child node rows — click anywhere in the row (text, padding) to select
-              (first click) or seek (second click). Inputs/buttons are ignored, and
-              the delete button stops propagation. */}
-          {(selectedNote.nodes ?? []).map((sn, i) => {
-            const cl = liveDrag && liveDrag.id === `${selectedNote.id}#${i + 1}` ? liveDrag : null;
-            return (
-            <div
-              /* 复合 key：换音符后即使子节点下标相同也重挂载，避免草稿串到新音符 */
-              key={`child-${selectedNote.id}-${i}`}
-              onClick={(e) => { const el = e.target as HTMLElement; if (el.tagName === 'INPUT' || el.tagName === 'BUTTON') return; handleNodeClick(`${selectedNote.id}#${i + 1}`, sn.beat); }}
-              className={`grid grid-cols-12 gap-1.5 items-center p-2 rounded-lg mb-1.5 text-xs font-mono ${
-                selectedNoteId === `${selectedNote.id}#${i + 1}` ? 'bg-cyan-500/15 border border-cyan-400/50' : 'glass-sub border-white/10'
-              }`}
-            >
-              <span className="col-span-2 text-white/70">{t('editor.nodeN', { n: i + 1 })}</span>
-              <NumField
-                value={cl && cl.beat !== undefined ? cl.beat : sn.beat}
-                onCommit={(v) => handlePatchSlideNode(i, { beat: v ?? 0 })}
-                step={snapSubdivision}
-                placeholder="0"
-                className="col-span-3 glass-input border border-white/12 rounded px-1.5 py-0.5 text-cyan-300 w-full placeholder:text-white/25"
-              />
-              <NumField
-                value={toFrameX(cl ? cl.x : sn.x, selectedNote.layerId, sn.beat)}
-                onCommit={(v) => handlePatchSlideNode(i, { x: toBaseX(v ?? 0, selectedNote.layerId, sn.beat) })}
-                step={0.1}
-                {...(coordFrame === 'screen' ? { min: -2.4, max: 2.4 } : {})}
-                placeholder="0"
-                className="col-span-3 glass-input border border-white/12 rounded px-1.5 py-0.5 text-cyan-300 w-full placeholder:text-white/25"
-              />
-              <NumField
-                value={toFrameY(cl ? cl.y : sn.y, selectedNote.layerId, sn.beat)}
-                onCommit={(v) => handlePatchSlideNode(i, { y: toBaseY(v ?? 0, selectedNote.layerId, sn.beat) })}
-                step={0.1}
-                {...(coordFrame === 'screen' ? { min: -1.5, max: 1.5 } : {})}
-                placeholder="0"
-                className="col-span-3 glass-input border border-white/12 rounded px-1.5 py-0.5 text-cyan-300 w-full placeholder:text-white/25"
-              />
-              <button
-                onClick={(e) => { e.stopPropagation(); handleRemoveSlideNode(i); }}
-                className="col-span-1 flex justify-center text-red-400 hover:text-red-300 cursor-pointer"
-              >
-                <Trash2 size={13} />
-              </button>
-              {/* Angle + easing for this node, shown only when it is selected.
-                  Empty = 缺省(inherits head → 0); 'default' = inherits head → linear. */}
-              {selectedNoteId === `${selectedNote.id}#${i + 1}` && (
-                <AngleEasingRow
-                  labelAngle={t('editor.angle')}
-                  labelEasing={t('editor.easing')}
-                  angle={sn.angle ?? null}
-                  easing={sn.easing ?? 'default'}
-                  onAngle={(v) => handlePatchSlideNode(i, { angle: v ?? undefined })}
-                  onEasing={(v) => handlePatchSlideNode(i, { easing: v === 'default' ? undefined : v })}
-                />
-              )}
-            </div>
-            );
-          })}
-
-          <div className="grid grid-cols-12 gap-1.5 text-[10px] text-white/40 font-mono px-2 mb-2">
-            <span className="col-span-2" />
-            <span className="col-span-3">Beat</span>
-            <span className="col-span-3">X·{coordFrame === 'screen' ? t('editor.coordScreen') : t('editor.coordBase')}</span>
-            <span className="col-span-3">Y·{coordFrame === 'screen' ? t('editor.coordScreen') : t('editor.coordBase')}</span>
-            <span className="col-span-1" />
-          </div>
-
-          <button
-            onClick={handleAddSlideNode}
-            className="w-full py-1.5 rounded-lg border-2 border-dashed border-cyan-500/40 hover:bg-cyan-500/10 text-cyan-300 font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1"
-          >
-            <Plus size={13} /> {t('editor.appendNode')}
-          </button>
-        </div>
+        <NoteChainPanel
+          chart={chart} selectedNote={selectedNote} selectedNoteId={selectedNoteId}
+          panelPos={panelPos} onPanelPointerDown={onPanelPointerDown}
+          chainPropsOpen={chainPropsOpen} setChainPropsOpen={setChainPropsOpen} setChainPanelOpen={setChainPanelOpen}
+          layerList={layerList} coordFrame={coordFrame} setCoordFrame={setCoordFrame}
+          snapSubdivision={snapSubdivision} liveDrag={liveDrag}
+          toFrameX={toFrameX} toFrameY={toFrameY} toBaseX={toBaseX} toBaseY={toBaseY}
+          cycleType={cycleType} handleModifySelected={handleModifySelected}
+          handleDeleteSelected={handleDeleteSelected} handleRemoveHeadNode={handleRemoveHeadNode}
+          handleNodeClick={handleNodeClick} handlePatchSlideNode={handlePatchSlideNode}
+          handleRemoveSlideNode={handleRemoveSlideNode} handleAddSlideNode={handleAddSlideNode}
+          triggerEventOf={triggerEventOf} setTriggerEvent={setTriggerEvent}
+        />
       )}
-
-      {/* 2b. Batch Edit Panel — shown when the batch-edit condition is active.
-          Reuses the same draggable container as the note chain editor. */}
-      {batchEditActive && (() => {
-        const batchActionOptions: Array<{ value: BatchAction; label: string }> = [
-          { value: 'ChangeType', label: t('editor.batchActChangeType') },
-          { value: 'MakeChain', label: t('editor.opMkChain') },
-          { value: 'SplitChain', label: t('editor.opSplitChain') },
-          { value: 'Fill', label: t('editor.batchActFill') },
-          { value: 'Flip', label: t('editor.batchActFlip') },
-          { value: 'MoveLayer', label: t('editor.batchActMoveLayer') },
-          { value: 'UseRule', label: t('editor.opUseRule') },
-        ];
-        const layerParamOptions: Array<{ value: BatchParam; label: string }> = [
-          { value: '', label: t('editor.layer.defaultRoot') },
-          ...(chart.layers ?? []).map((l) => ({ value: l.id as BatchParam, label: l.name || l.id })),
-        ];
-        const batchParamOptions: Record<BatchAction, Array<{ value: BatchParam; label: string }>> = {
-          ChangeType: [
-            { value: 'Tap', label: 'Tap' },
-            { value: 'Touch', label: 'Touch' },
-            { value: 'Slide', label: 'Slide' },
-          ],
-          MakeChain: [],
-          SplitChain: [],
-          Fill: EASING_TYPES.map((e) => ({ value: e as BatchParam, label: e })),
-          Flip: [
-            { value: 'X', label: 'X' },
-            { value: 'Y', label: 'Y' },
-            { value: 'XY', label: t('editor.batchParamXY') },
-          ],
-          MoveLayer: layerParamOptions,
-          UseRule: [],
-        };
-        const params = batchParamOptions[batchAction];
-        const effectiveParam = params.some((p) => p.value === batchParam) ? batchParam : (params[0]?.value ?? 'None');
-        const marqueeOptions: Array<{ value: MarqueeMode; label: string }> = [
-          { value: 'normal', label: t('editor.mmNormal') },
-          { value: 'add', label: t('editor.mmAdd') },
-          { value: 'subtract', label: t('editor.mmSubtract') },
-          { value: 'intersect', label: t('editor.mmIntersect') },
-        ];
-        return (
-          <div
-            className="glass-panel-strong absolute pointer-events-auto border-amber-400/40 rounded-2xl p-4 text-white z-40 w-[24rem] select-none"
-            style={{
-              transform: `translate(${panelPos.x}px, ${panelPos.y}px)`,
-              left: '24rem',
-              top: '1rem',
-            }}
-          >
-            <div className="flex items-center justify-between mb-3 border-b border-amber-500/20 pb-2">
-              <div className="flex items-center gap-2">
-                <div
-                  onPointerDown={onPanelPointerDown}
-                  className="w-5 h-5 flex items-center justify-center text-amber-400/50 hover:text-amber-400 active:text-amber-300 cursor-grab active:cursor-grabbing mr-1 select-none shrink-0 animate-pulse"
-                  style={{ touchAction: 'none' }}
-                  title={t('editor.dragPanel')}
-                >
-                  <Compass size={14} />
-                </div>
-                <BoxSelect size={14} className="text-amber-300" />
-                <span className="font-bold text-sm text-amber-300 font-orbitron">{t('editor.batchEdit')}</span>
-                <span className="text-[10px] text-white/50 font-mono">
-                  {t('editor.batchSelected', { n: selectedUnits.length })}
-                </span>
-              </div>
-              <button onClick={() => onSelectNotes(null)} className="p-1 text-white/50 hover:text-white">
-                <X size={16} />
-              </button>
-            </div>
-
-            {/* 动作 + 参数 + 执行按钮 */}
-            <div className="grid grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-center gap-1.5 mb-2">
-              <span className="text-[10px] text-white/60 font-mono shrink-0">{t('editor.batchOp')}</span>
-              <GlassDropdown<BatchAction>
-                value={batchAction}
-                options={batchActionOptions}
-                onChange={(v) => { setBatchAction(v); setBatchParam(DEFAULT_BATCH_PARAM[v]); }}
-                className="min-w-0"
-                accent="amber"
-              />
-              <span className="text-[10px] text-white/60 font-mono shrink-0">{t('editor.batchParam')}</span>
-              {params.length > 0 ? (
-                <GlassDropdown<BatchParam>
-                  value={effectiveParam}
-                  options={params}
-                  onChange={setBatchParam}
-                  className="min-w-0"
-                  accent="amber"
-                />
-              ) : (
-                <span className="min-w-0 text-center text-[11px] text-white/30">—</span>
-              )}
-              <button
-                onClick={() => applyBatchOp(
-                  resolveBatchOp(batchAction, effectiveParam),
-                  batchAction === 'MoveLayer' ? String(effectiveParam) : undefined,
-                  batchAction === 'Fill' ? String(effectiveParam) : undefined,
-                )}
-                disabled={selectedUnits.length < 1}
-                className="shrink-0 px-3 py-1 rounded-lg border border-amber-400/40 bg-amber-500/20 text-amber-200 font-bold text-[11px] hover:bg-amber-500/35 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                {t('editor.execute')}
-              </button>
-            </div>
-
-            {/* 克隆 / 删除动作按钮 */}
-            <div className="flex items-center gap-2 mb-2">
-              <button
-                onClick={() => applyBatchOp('Clone')}
-                disabled={selectedUnits.length < 1}
-                className="flex-1 py-1 rounded-lg glass-btn border-emerald-400/40 text-emerald-300 hover:text-emerald-200 flex items-center justify-center gap-1.5 font-bold transition cursor-pointer text-[11px] disabled:opacity-40 disabled:cursor-not-allowed"
-                title={t('editor.cloneTitle')}
-              >
-                <Copy size={12} /> {t('editor.clone')}
-              </button>
-              <button
-                onClick={() => handlePanelBatchDelete()}
-                disabled={selectedUnits.length < 1}
-                className={`flex-1 py-1 rounded-lg glass-btn flex items-center justify-center gap-1.5 font-bold transition text-[11px] disabled:opacity-40 disabled:cursor-not-allowed ${
-                  deleteArmed
-                    ? 'border-red-400/70 bg-red-500/30 text-red-100'
-                    : 'border-red-400/40 text-red-300 hover:text-red-200'
-                }`}
-                title={t('editor.deleteNote')}
-              >
-                <Trash2 size={12} /> {deleteArmed ? t('editor.confirmQ') : t('editor.delete')}
-              </button>
-            </div>
-
-            {/* 框选方式下拉（仅 2D） */}
-            {viewMode === '2d' && (
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] text-white/60 font-mono shrink-0">{t('editor.marqueeMode')}</span>
-                <GlassDropdown
-                  value={marqueeMode}
-                  options={marqueeOptions}
-                  onChange={(m) => onSetMarqueeMode(m)}
-                  className="flex-1"
-                  accent="amber"
-                />
-              </div>
-            )}
-          </div>
-        );
-      })()}
-
+      {batchEditActive && (
+        <BatchEditPanel
+          chart={chart} viewMode={viewMode} panelPos={panelPos} onPanelPointerDown={onPanelPointerDown}
+          selectedUnits={selectedUnits} batchAction={batchAction} setBatchAction={setBatchAction}
+          batchParam={batchParam} setBatchParam={setBatchParam} deleteArmed={deleteArmed}
+          marqueeMode={marqueeMode} onSelectNotes={onSelectNotes} onSetMarqueeMode={onSetMarqueeMode}
+          applyBatchOp={applyBatchOp} handlePanelBatchDelete={handlePanelBatchDelete}
+        />
+      )}
       {/* 3. Draggable & Semi-Transparent Right Scrub & Snap Panel */}
       <div
         className="glass-panel absolute pointer-events-auto border-white/15 rounded-2xl p-2.5 flex flex-col items-center gap-2 z-30 transition-colors select-none"
@@ -3600,270 +1284,3 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
   );
 };
 
-// === Event Row Sub-component ===
-interface EventRowProps {
-  event: EventData;
-  onSeek: () => void;
-  onUpdate: (updates: Partial<EventData>) => void;
-  onDelete: () => void;
-}
-
-const EventRow: React.FC<EventRowProps> = ({ event, onSeek, onUpdate, onDelete }) => {
-  const [expanded, setExpanded] = useState(false);
-  const { t } = useI18n();
-
-  const typeLabel: Record<EventType, string> = {
-    speed_change: t('editor.evt.speed'),
-    text_display: t('editor.evt.text'),
-    note_color_change: t('editor.evt.noteColor'),
-    bg_change: t('editor.evt.bg'),
-    offset_change: t('editor.evt.offset'),
-  };
-
-  const typeColor: Record<EventType, { border: string; text: string }> = {
-    speed_change: { border: 'border-purple-400/40', text: 'text-purple-300 hover:text-purple-200' },
-    text_display: { border: 'border-amber-400/40', text: 'text-amber-300 hover:text-amber-200' },
-    note_color_change: { border: 'border-cyan-400/40', text: 'text-cyan-300 hover:text-cyan-200' },
-    bg_change: { border: 'border-cyan-400/40', text: 'text-cyan-300 hover:text-emerald-200' },
-    offset_change: { border: 'border-pink-400/40', text: 'text-pink-300 hover:text-pink-200' },
-  };
-
-  const color = typeColor[event.eventType];
-
-  return (
-    <div className={`glass-sub rounded border ${color.border} overflow-hidden`}>
-      <div className="flex items-center gap-1.5 px-2 py-1">
-        <button
-          onClick={() => setExpanded((v) => !v)}
-          className="text-[10px] text-white/50 hover:text-white w-4 text-center"
-        >
-          {expanded ? '−' : '+'}
-        </button>
-        <button
-          onClick={onSeek}
-          className={`text-[10px] font-mono ${color.text} flex-1 text-left truncate`}
-          title={t('editor.jumpToBeat')}
-        >
-          B{(event.beat ?? 0).toFixed(2)} · {typeLabel[event.eventType]}
-        </button>
-        <button
-          onClick={onDelete}
-          className="text-[10px] text-red-400 hover:text-red-300"
-          title={t('editor.deleteEvent')}
-        >
-          <X size={12} />
-        </button>
-      </div>
-      {expanded && (
-        <div className="px-2 pb-2 space-y-1.5 border-t border-white/10">
-          <div>
-            <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldBeat')}</label>
-            <NumField
-              value={event.beat}
-              placeholder="0"
-              step="0.25"
-              onCommit={(v) => onUpdate({ beat: v ?? 0 })}
-              className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 text-xs font-mono"
-            />
-          </div>
-          {event.eventType === 'speed_change' && (
-            <div>
-              <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldSpeed')}</label>
-              <NumField
-                value={event.speed}
-                placeholder="1"
-                step="any"
-                // 0 = 时停（滚动距离冻结但时间继续），负流速 = 倒流，均合法。
-                onCommit={(v) => onUpdate({ speed: v ?? undefined })}
-                className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 text-xs font-mono"
-              />
-            </div>
-          )}
-          {event.eventType === 'speed_change' && (
-            <>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldSpeedTrans')}</label>
-                  <NumField
-                    value={event.duration ?? 0}
-                    placeholder="0"
-                    step="any"
-                    min={0}
-                    onCommit={(v) => onUpdate({ duration: Math.max(0, v ?? 0) })}
-                    className="w-full glass-input border border-white/12 rounded px-2 py-1 text-purple-200 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldEasing')}</label>
-                  <GlassDropdown<EasingType>
-                    value={event.easing ?? 'linear'}
-                    options={SCALAR_EASING_TYPES.map((es) => ({ value: es, label: es }))}
-                    onChange={(v) => onUpdate({ easing: v })}
-                  />
-                </div>
-              </div>
-              <p className="text-[9px] text-white/40 leading-snug">{t('editor.speedTransHint')}</p>
-            </>
-          )}
-          {event.eventType === 'text_display' && (
-            <>
-              <div>
-                <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldText')}</label>
-                <SafeTextInput
-                  type="text"
-                  value={event.text ?? ''}
-                  scene={TEXT_SAFETY_SCENES.eventText}
-                  label={t('editor.fieldText')}
-                  onChange={(v) => onUpdate({ text: v })}
-                  className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 text-xs"
-                />
-              </div>
-              <div>
-                <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldDuration')}</label>
-                <NumField
-                  value={event.textDuration}
-                  placeholder="2"
-                  step="0.5"
-                  min={0}
-                  onCommit={(v) => onUpdate({ textDuration: v ?? undefined })}
-                  className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 text-xs font-mono"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldX')}</label>
-                  <NumField
-                    value={event.x}
-                    placeholder="0"
-                    step="any"
-                    onCommit={(v) => onUpdate({ x: v ?? undefined })}
-                    className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldY')}</label>
-                  <NumField
-                    value={event.y}
-                    placeholder="-0.33"
-                    step="any"
-                    onCommit={(v) => onUpdate({ y: v ?? undefined })}
-                    className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 text-xs font-mono"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldFontSize')}</label>
-                  <NumField
-                    value={event.fontSize}
-                    placeholder="36"
-                    step="2"
-                    min={8}
-                    max={120}
-                    onCommit={(v) => onUpdate({ fontSize: v ?? undefined })}
-                    className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldTextColor')}</label>
-                  <input
-                    type="color"
-                    value={event.color || '#ffffff'}
-                    onChange={(e) => onUpdate({ color: e.target.value })}
-                    className="w-full h-7 bg-transparent cursor-pointer"
-                  />
-                </div>
-              </div>
-            </>
-          )}
-          {event.eventType === 'note_color_change' && (
-            <div>
-              <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldNoteColor')}</label>
-              <input
-                type="color"
-                value={event.noteColor || '#00f0ff'}
-                onChange={(e) => onUpdate({ noteColor: e.target.value })}
-                className="w-full h-7 bg-transparent cursor-pointer"
-              />
-            </div>
-          )}
-          {event.eventType === 'bg_change' && (
-            <>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldBgStart')}</label>
-                  <input
-                    type="color"
-                    value={event.gradientStart || '#050c1e'}
-                    onChange={(e) => onUpdate({ gradientStart: e.target.value })}
-                    className="w-full h-7 bg-transparent cursor-pointer"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldBgEnd')}</label>
-                  <input
-                    type="color"
-                    value={event.gradientEnd || '#1b072c'}
-                    onChange={(e) => onUpdate({ gradientEnd: e.target.value })}
-                    className="w-full h-7 bg-transparent cursor-pointer"
-                  />
-                </div>
-              </div>
-              {/* bg_change 只改渐变色；媒体背景由歌曲目录约定文件提供，事件不再切换。 */}
-            </>
-          )}
-          {event.eventType === 'offset_change' && (
-            <>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldOffsetX')}</label>
-                  <NumField
-                    value={event.offsetX ?? 0}
-                    placeholder="0"
-                    step="any"
-                    onCommit={(v) => onUpdate({ offsetX: v ?? 0 })}
-                    className="w-full glass-input border border-white/12 rounded px-2 py-1 text-pink-200 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldOffsetY')}</label>
-                  <NumField
-                    value={event.offsetY ?? 0}
-                    placeholder="0"
-                    step="any"
-                    onCommit={(v) => onUpdate({ offsetY: v ?? 0 })}
-                    className="w-full glass-input border border-white/12 rounded px-2 py-1 text-pink-200 text-xs font-mono"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldTransDuration')}</label>
-                  <NumField
-                    value={event.duration ?? 0}
-                    placeholder="0"
-                    step="any"
-                    min={0}
-                    onCommit={(v) => onUpdate({ duration: Math.max(0, v ?? 0) })}
-                    className="w-full glass-input border border-white/12 rounded px-2 py-1 text-pink-200 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldEasing')}</label>
-                  {/* offset_change 是 (offsetX, offsetY) 二维过渡，x/y 各自独立曲线，
-                      因此提供全量缓动（含 6 种二维轨迹）；speed_change 才是标量语境。 */}
-                  <GlassDropdown<EasingType>
-                    value={event.easing ?? 'linear'}
-                    options={EASING_TYPES.map((es) => ({ value: es, label: es }))}
-                    onChange={(v) => onUpdate({ easing: v })}
-                  />
-                </div>
-              </div>
-              <p className="text-[9px] text-white/40 leading-snug">{t('editor.offsetHint')}</p>
-            </>
-          )}
-        </div>
-      )}
-    </div>
-  );
-};

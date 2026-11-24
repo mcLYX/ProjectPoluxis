@@ -1,0 +1,259 @@
+import * as THREE from 'three';
+import type { ChartData } from '../../types/game';
+import { JUDGE_Z } from '../../gameplayConstants';
+import { beatToSecondsMultiBpm } from '../../shared/beatTime';
+import { getScrollDistance, secondsToBeatMultiBpm } from '../../utils/beatTime';
+import { layerDistAt, type ChartRuntime, type PreparedNote } from '../../utils/chartRuntime';
+import {
+  beatPlaneColor,
+  collectTimePlaneCandidates,
+  isFreeSnap,
+  normalizePlaceBeat,
+  pickTimePlaneTarget,
+  type TimePlaneCandidate,
+} from '../../utils/editorCoords';
+import { timePlaneStore } from '../../timePlaneStore';
+import { beatGuideStore } from '../../beatGuideStore';
+import { selGizmoGeoFor } from './canvasHelpers';
+
+export const PLANE_HALF_X = 3.8;
+export const PLANE_HALF_Y = 2.5;
+export const TIME_PLANE_MIN_SCALE = 1 / 16;
+export const TIME_PLANE_MAX_STEPS = 512;
+
+export interface TimePlaneFrame {
+  cam: THREE.PerspectiveCamera;
+  el: HTMLCanvasElement;
+  cameraZ: number;
+  curBeat: number;
+  zAt: (beat: number) => number;
+  candidates: TimePlaneCandidate[];
+}
+
+export const TP_RECT_EDGES: ReadonlyArray<readonly [number, number]> = [
+  [-PLANE_HALF_X, -PLANE_HALF_Y], [PLANE_HALF_X, -PLANE_HALF_Y],
+  [PLANE_HALF_X, -PLANE_HALF_Y], [PLANE_HALF_X, PLANE_HALF_Y],
+  [PLANE_HALF_X, PLANE_HALF_Y], [-PLANE_HALF_X, PLANE_HALF_Y],
+  [-PLANE_HALF_X, PLANE_HALF_Y], [-PLANE_HALF_X, -PLANE_HALF_Y],
+];
+
+const _tpProj = new THREE.Vector3();
+const _tpColor = new THREE.Color();
+
+export function drawTimePlaneCandidates(
+  lines: THREE.LineSegments | null,
+  candidates: readonly TimePlaneCandidate[] | null,
+): void {
+  if (!lines) return;
+  if (!candidates || candidates.length === 0) {
+    lines.visible = false;
+    lines.geometry.setDrawRange(0, 0);
+    return;
+  }
+  const geo = lines.geometry;
+  const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
+  const colAttr = geo.getAttribute('color') as THREE.BufferAttribute;
+  const pos = posAttr.array as Float32Array;
+  const col = colAttr.array as Float32Array;
+  const count = Math.min(candidates.length, TIME_PLANE_MAX_STEPS + 1);
+  let o = 0;
+  for (let i = 0; i < count; i++) {
+    const z = candidates[i].z;
+    _tpColor.set(beatPlaneColor(candidates[i].beat));
+    for (let v = 0; v < TP_RECT_EDGES.length; v++) {
+      pos[o] = TP_RECT_EDGES[v][0];
+      pos[o + 1] = TP_RECT_EDGES[v][1];
+      pos[o + 2] = z;
+      col[o] = _tpColor.r;
+      col[o + 1] = _tpColor.g;
+      col[o + 2] = _tpColor.b;
+      o += 3;
+    }
+  }
+  posAttr.needsUpdate = true;
+  colAttr.needsUpdate = true;
+  geo.setDrawRange(0, count * TP_RECT_EDGES.length);
+  lines.visible = true;
+}
+
+export function computeTimePlaneFrame(opts: {
+  cam: THREE.PerspectiveCamera | null;
+  el: HTMLCanvasElement | undefined;
+  rt: ChartRuntime | null;
+  chart: ChartData;
+  snapSubdivision: number;
+  curTime: number;
+  layerCurDist: ArrayLike<number>;
+  unitPerSecond: number;
+}): TimePlaneFrame | null {
+  const { cam, el, rt, chart, snapSubdivision, curTime, layerCurDist, unitPerSecond } = opts;
+  if (!cam || !el || !rt) return null;
+  const cameraZ = cam.position.z;
+  if (!(cameraZ > 0.1)) return null;
+
+  const md = chart.metadata;
+  const snap = Math.max(0.001, snapSubdivision || 0.25);
+  const rawBeat = secondsToBeatMultiBpm(curTime, md.bpm, md.offset || 0, md.bpmlist);
+  const curBeat = Math.round(rawBeat / snap) * snap;
+
+  const timeAt = (b: number): number => beatToSecondsMultiBpm(b, md.bpm, md.offset || 0, md.bpmlist);
+  const zAt = (b: number): number =>
+    JUDGE_Z - (layerDistAt(rt, 0, timeAt(b)) - (layerCurDist[0] ?? 0)) * unitPerSecond;
+  const scaleAt = (planeZ: number): number => {
+    const depth = cameraZ - planeZ;
+    return depth > 0.05 ? cameraZ / depth : 0;
+  };
+  const candidates = collectTimePlaneCandidates(
+    curBeat,
+    snap,
+    zAt,
+    scaleAt,
+    TIME_PLANE_MIN_SCALE,
+    TIME_PLANE_MAX_STEPS,
+  );
+  return { cam, el, cameraZ, curBeat, zAt, candidates };
+}
+
+export function updateBeatGuide(
+  lines: THREE.LineSegments | null,
+  isEditorMode: boolean,
+  snapSubdivision: number,
+  frame: TimePlaneFrame | null,
+): void {
+  const on = isEditorMode && beatGuideStore.getSnapshot().enabled && !isFreeSnap(snapSubdivision);
+  drawTimePlaneCandidates(lines, on ? frame?.candidates ?? null : null);
+}
+
+export function updateTimePlanePreview(opts: {
+  edge: THREE.Line | null;
+  fill: THREE.Mesh | null;
+  isEditorMode: boolean;
+  activeTool: string;
+  frame: TimePlaneFrame | null;
+  pointers: ReadonlyMap<number, { x: number; y: number; down: boolean }>;
+}): void {
+  const { edge, fill, isEditorMode, activeTool, frame, pointers } = opts;
+  if (!edge || !fill) return;
+
+  const st = timePlaneStore.getSnapshot();
+  if (!isEditorMode || !st.enabled || activeTool === 'quick-create' || !frame) {
+    edge.visible = false;
+    fill.visible = false;
+    if (st.previewBeat !== null) timePlaneStore.setPreview(null);
+    return;
+  }
+
+  const { cam, el, cameraZ, curBeat, zAt, candidates } = frame;
+  let targetBeat: number;
+
+  if (st.beat !== null) {
+    targetBeat = st.beat;
+  } else {
+    let ptr: { x: number; y: number } | null = null;
+    for (const p of pointers.values()) {
+      if (p.down) {
+        ptr = p;
+        break;
+      }
+    }
+    if (!ptr) {
+      const first = pointers.values().next();
+      if (!first.done) ptr = first.value;
+    }
+    if (!ptr) {
+      edge.visible = false;
+      fill.visible = false;
+      timePlaneStore.setPreview(null);
+      return;
+    }
+    const t0 = Math.max(Math.abs(ptr.x) / PLANE_HALF_X, Math.abs(ptr.y) / PLANE_HALF_Y);
+    targetBeat = pickTimePlaneTarget(candidates, t0) ?? curBeat;
+  }
+
+  const planeZ = zAt(targetBeat);
+  const color = beatPlaneColor(targetBeat);
+  edge.position.set(0, 0, planeZ);
+  (edge.material as THREE.LineBasicMaterial).color.set(color);
+  edge.visible = true;
+  fill.position.set(0, 0, planeZ);
+  (fill.material as THREE.MeshBasicMaterial).color.set(color);
+  fill.visible = Math.abs(planeZ - JUDGE_Z) > 1e-3;
+
+  const vpW = el.clientWidth;
+  const vpH = el.clientHeight;
+  const pad = 12;
+  const BTN_W = 24;
+  const BTN_H = 24;
+  const GAP = 6;
+  const LABEL_W = 112;
+  const outdated = targetBeat < curBeat - 1e-6;
+  const camDepth = cameraZ - planeZ;
+
+  let anchorX = vpW - pad;
+  let anchorY = pad + BTN_H;
+  if (!outdated && camDepth > 0.05) {
+    _tpProj.set(PLANE_HALF_X, PLANE_HALF_Y, planeZ).project(cam);
+    if (Number.isFinite(_tpProj.x) && Number.isFinite(_tpProj.y)) {
+      anchorX = (_tpProj.x * 0.5 + 0.5) * vpW;
+      anchorY = (1 - (_tpProj.y * 0.5 + 0.5)) * vpH - 6;
+    }
+  }
+  anchorX = Math.min(vpW - pad, Math.max(BTN_W + GAP + LABEL_W + pad, anchorX));
+  anchorY = Math.min(vpH - pad, Math.max(BTN_H + pad, anchorY));
+
+  timePlaneStore.setPreview({
+    beat: targetBeat,
+    refBeat: curBeat,
+    planeZ,
+    labelX: anchorX - BTN_W - GAP,
+    labelY: anchorY,
+    handleX: anchorX,
+    handleY: anchorY,
+  });
+}
+
+export function updatePlaneHintGizmos(opts: {
+  pool: THREE.Line[];
+  isEditorMode: boolean;
+  activeTool: string;
+  rt: ChartRuntime | null;
+  speedPoints: Parameters<typeof getScrollDistance>[1];
+  resolved: PreparedNote[];
+  layerCurDist: ArrayLike<number>;
+  unitPerSecond: number;
+  offOf: (n: PreparedNote) => { x: number; y: number };
+}): void {
+  const { pool, isEditorMode, activeTool, rt, speedPoints, resolved, layerCurDist, unitPerSecond, offOf } = opts;
+  if (pool.length === 0) return;
+  const tp = timePlaneStore.getSnapshot();
+  const selecting =
+    isEditorMode &&
+    tp.enabled &&
+    tp.beat === null &&
+    activeTool !== 'quick-create' &&
+    tp.previewBeat !== null;
+
+  let mi = 0;
+  if (selecting) {
+    const target = tp.previewBeat as number;
+    for (const n of resolved) {
+      if (mi >= pool.length) break;
+      const nodes = n.resolvedNodes ?? [];
+      for (let k = -1; k < nodes.length; k++) {
+        if (mi >= pool.length) break;
+        const unit = k < 0 ? n : nodes[k];
+        if (Math.abs(normalizePlaceBeat(unit.beat) - target) > 1e-9) continue;
+        const dist = rt
+          ? layerDistAt(rt, n.layerIdx, unit.timeSec)
+          : getScrollDistance(unit.timeSec, speedPoints);
+        const gz = JUDGE_Z - (dist - (layerCurDist[n.layerIdx] ?? 0)) * unitPerSecond;
+        const off = offOf(n);
+        const g = pool[mi++];
+        g.geometry = selGizmoGeoFor(n.type);
+        g.position.set(unit.x + off.x, unit.y + off.y, gz + 0.1);
+        g.visible = true;
+      }
+    }
+  }
+  for (; mi < pool.length; mi++) pool[mi].visible = false;
+}

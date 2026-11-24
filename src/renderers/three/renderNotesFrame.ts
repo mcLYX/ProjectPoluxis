@@ -1,0 +1,600 @@
+import type React from 'react';
+import * as THREE from 'three';
+import type { JudgementType, NoteType } from '../../types/game';
+import type { getScrollDistance } from '../../utils/beatTime';
+import { layerDistAt, type ChartRuntime, type PreparedNote } from '../../utils/chartRuntime';
+import { layerColorAt, type LayerTree } from '../../utils/layers';
+import { easingXY } from '../../utils/easing';
+import { HIT_WINDOW_MS, JUDGE_Z, SLIDE_HIT_HALF } from '../../gameplayConstants';
+import {
+  createTouchJudgeState,
+  processTouchCore,
+  tapJudgeDeps,
+  type TouchJudgeEnv,
+  type TouchJudgeState,
+} from '../../systems/tapJudge';
+import type { SceneGroups } from '../../scenes/sceneGroups';
+import { buildSlideTubeGeometry, type SlideNodeSnapshot } from './slideGeometry';
+import {
+  SLIDE_PIPE_HALF,
+  SLIDE_RED,
+  _geoSig,
+  _landingOff,
+  _slideZs,
+  _vConsP,
+  _vCrossPoint,
+  _vNaturalA,
+  _vNaturalB,
+  _vTubeEnd,
+  _visNoteMeshes,
+  _visSlideNodes,
+  _visSlidePipes,
+  cachedColor,
+  q3,
+  q4,
+  type SlideMeshSet,
+  type SlideRt,
+} from './canvasHelpers';
+
+export interface RenderNotesFrameOpts {
+  firstIdx: number;
+  lastIdx: number;
+  winOrder: Int32Array | null;
+  notes: PreparedNote[];
+  layerTree: LayerTree | null;
+  colorHex: string;
+  curTime: number;
+  spawnLimit: number;
+  unitPerSecond: number;
+  vScale: number;
+  playing: boolean;
+  layerCurDist: ArrayLike<number>;
+  negativeWindowed: boolean;
+  negativeCandSet: Set<PreparedNote>;
+  noteIndex: Map<string, PreparedNote>;
+  speedPoints: Parameters<typeof getScrollDistance>[1];
+  runtime: ChartRuntime;
+
+  isEditorModeRef: React.MutableRefObject<boolean>;
+  isPausedRef: React.MutableRefObject<boolean>;
+  autoPlayRef: React.MutableRefObject<boolean>;
+  judgedNotesRef: React.MutableRefObject<Set<string>>;
+  slideMeshesRef: React.MutableRefObject<Map<string, SlideMeshSet>>;
+  noteMeshesRef: React.MutableRefObject<Map<string, { group: THREE.Group; projectionGroup: THREE.Group }>>;
+  slideStateRef: React.MutableRefObject<Map<string, SlideRt>>;
+  touchTrackRef: React.MutableRefObject<Map<string, TouchJudgeState>>;
+  pointersRef: React.MutableRefObject<
+    Map<number, { x: number; y: number; down: boolean; active: boolean; type: string }>
+  >;
+  groupsRef: React.MutableRefObject<SceneGroups | null>;
+  defaultSkinInnerEnabledRef: React.MutableRefObject<boolean>;
+  defaultSkinOuterEnabledRef: React.MutableRefObject<boolean>;
+  defaultSkinOuterColorRef: React.MutableRefObject<string>;
+  defaultSkinOuterAlphaRef: React.MutableRefObject<number>;
+  projectionLeadRef: React.MutableRefObject<number>;
+  effectTogglesRef: React.MutableRefObject<{
+    bloom: boolean;
+    particles: boolean;
+    projection: boolean;
+    gridLines: boolean;
+  }>;
+
+  layerIdxOf: (note: PreparedNote) => number;
+  offOf: (note: PreparedNote) => { x: number; y: number };
+  layerOffAtIdx: (layerIdx: number, t: number) => { x: number; y: number };
+  landingOffOfInto: (note: PreparedNote, out: { x: number; y: number }) => void;
+  getAllNodesEff: (note: PreparedNote) => SlideNodeSnapshot[];
+  processSlide: (note: PreparedNote, curTime: number) => void;
+  ensureSlideMeshes: (note: PreparedNote, colorHex: string) => SlideMeshSet | null;
+  getSlideRt: (id: string, nodeCount: number) => SlideRt;
+  mkTap: (c: string) => THREE.Group;
+  mkTouch: (c: string) => THREE.Group;
+  mkProj: (type: NoteType, c: string) => THREE.Group;
+  commitJudgement: (note: PreparedNote, judgement: JudgementType, dtMs: number) => void;
+  touchEnv: TouchJudgeEnv<PreparedNote>;
+  retireNoteMeshes: (note: PreparedNote) => void;
+}
+
+export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
+  const {
+    firstIdx,
+    lastIdx,
+    winOrder,
+    notes,
+    layerTree,
+    colorHex,
+    curTime,
+    spawnLimit,
+    unitPerSecond,
+    vScale,
+    playing,
+    layerCurDist,
+    negativeWindowed,
+    negativeCandSet,
+    noteIndex,
+    speedPoints,
+    runtime,
+    isEditorModeRef,
+    isPausedRef,
+    autoPlayRef,
+    judgedNotesRef,
+    slideMeshesRef,
+    noteMeshesRef,
+    slideStateRef,
+    touchTrackRef,
+    pointersRef,
+    groupsRef,
+    defaultSkinInnerEnabledRef,
+    defaultSkinOuterEnabledRef,
+    defaultSkinOuterColorRef,
+    defaultSkinOuterAlphaRef,
+    projectionLeadRef,
+    effectTogglesRef,
+    layerIdxOf,
+    offOf,
+    layerOffAtIdx,
+    landingOffOfInto,
+    getAllNodesEff,
+    processSlide,
+    ensureSlideMeshes,
+    getSlideRt,
+    mkTap,
+    mkTouch,
+    mkProj,
+    commitJudgement,
+    touchEnv,
+    retireNoteMeshes,
+  } = opts;
+
+  _visNoteMeshes.length = 0;
+  _visSlideNodes.length = 0;
+  _visSlidePipes.length = 0;
+  const iterTotal = lastIdx - firstIdx;
+
+  for (let q = 0; q < iterTotal; q++) {
+    const note = winOrder === null ? notes[firstIdx + q] : notes[winOrder[firstIdx + q]];
+    const noteEffectiveColor =
+      note.color || (layerTree ? layerColorAt(layerTree, layerIdxOf(note), curTime, colorHex) : colorHex);
+
+    if (note.type === 'slide') {
+      const allNodes = getAllNodesEff(note);
+      if (playing && !isEditorModeRef.current) {
+        processSlide(note, curTime);
+      }
+      const nliPre = note.layerIdx;
+      let anyNodeInBand = false;
+      for (let i = 0; i < allNodes.length; i++) {
+        const nd = (allNodes[i] as { scrollDist?: number }).scrollDist;
+        const nodeDist = nd !== undefined ? nd : layerDistAt(runtime, nliPre, allNodes[i].timeSec);
+        const z = -(nodeDist - layerCurDist[nliPre]) * unitPerSecond;
+        if (z >= spawnLimit && z <= 6) {
+          anyNodeInBand = true;
+          break;
+        }
+      }
+      const sm =
+        anyNodeInBand && (playing || isPausedRef.current || isEditorModeRef.current)
+          ? ensureSlideMeshes(note, noteEffectiveColor)
+          : (slideMeshesRef.current.get(note.id) ?? null);
+      if (!sm) continue;
+      const rt =
+        playing && !isEditorModeRef.current
+          ? getSlideRt(note.id, allNodes.length)
+          : slideStateRef.current.get(note.id);
+
+      _slideZs.length = 0;
+      for (let i = 0; i < allNodes.length; i++) {
+        const nd = (allNodes[i] as { scrollDist?: number }).scrollDist;
+        const nli = note.layerIdx;
+        const nodeScrollDist = nd !== undefined ? nd : layerDistAt(runtime, nli, allNodes[i].timeSec);
+        const z = JUDGE_Z - (nodeScrollDist - layerCurDist[nli]) * unitPerSecond;
+        _slideZs.push(z);
+        const key = sm.nodes[i].key;
+        const judged = judgedNotesRef.current.has(key);
+        const nodeRt = rt?.nodes[i];
+        const isRed = !!nodeRt && nodeRt.missLocked && !judged;
+        const vis =
+          (isEditorModeRef.current
+            ? z >= spawnLimit && z <= 6
+            : z >= spawnLimit && z <= 6 && !judged) &&
+          (playing || isPausedRef.current || isEditorModeRef.current);
+        const nm = sm.nodes[i];
+        nm.group.visible = vis;
+        if (vis) {
+          _visSlideNodes.push(nm);
+          nm.group.position.set(allNodes[i].x, allNodes[i].y, z);
+          nm.group.scale.set(vScale, vScale, 1);
+          nm.group.rotation.z = -(allNodes[i].angle ?? 0);
+          if (nm.proj) nm.proj.rotation.z = -(allNodes[i].angle ?? 0);
+          nm.fill.color.copy(cachedColor(isRed ? SLIDE_RED : noteEffectiveColor));
+          nm.innerWire?.color.copy(cachedColor(isRed ? SLIDE_RED : noteEffectiveColor));
+          nm.outerWire?.color.copy(cachedColor(defaultSkinOuterColorRef.current));
+
+          const fadeZone = 12;
+          const fadeInAlpha = isEditorModeRef.current
+            ? 1
+            : THREE.MathUtils.clamp((z - spawnLimit) / fadeZone, 0, 1);
+          nm.fill.opacity =
+            nm.fill.map && !nm.fill.userData.defaultFill
+              ? fadeInAlpha
+              : (isRed ? 0.4 : i === 0 ? 0.2 : 0.26) * fadeInAlpha;
+          if (nm.innerWire)
+            nm.innerWire.opacity =
+              i === 0 && defaultSkinInnerEnabledRef.current ? 0.85 * fadeInAlpha : 0;
+          if (nm.outerWire)
+            nm.outerWire.opacity =
+              i === 0 && defaultSkinOuterEnabledRef.current
+                ? defaultSkinOuterAlphaRef.current * fadeInAlpha
+                : 0;
+        }
+        if (nm.proj && nm.projMat) {
+          const timeToHitMs = (allNodes[i].timeSec - curTime) * 1000;
+          const leadMs = projectionLeadRef.current;
+          const projEnabled = effectTogglesRef.current.projection !== false;
+          const po =
+            !projEnabled || leadMs <= 0 || timeToHitMs < 0 || judged
+              ? 0
+              : THREE.MathUtils.clamp(1 - timeToHitMs / leadMs, 0, 0.95);
+          nm.proj.visible = vis && po > 0;
+          const headOff = offOf(note);
+          const projLanding = layerOffAtIdx(layerIdxOf(note), allNodes[i].timeSec);
+          nm.proj.position.set(
+            allNodes[i].x - headOff.x + projLanding.x,
+            allNodes[i].y - headOff.y + projLanding.y,
+            JUDGE_Z + 0.01,
+          );
+          nm.proj.scale.set(vScale, vScale, 1);
+          nm.projMat.color.copy(cachedColor(noteEffectiveColor));
+          nm.projMat.opacity = po;
+        }
+      }
+
+      const pipeFrameNow = performance.now();
+      for (let i = 0; i < sm.pipes.length; i++) {
+        const nextKey = sm.nodes[i + 1].key;
+        const nextJudged = judgedNotesRef.current.has(nextKey);
+        const naturalA = _vNaturalA.set(allNodes[i].x, allNodes[i].y, _slideZs[i]);
+        const naturalB = _vNaturalB.set(allNodes[i + 1].x, allNodes[i + 1].y, _slideZs[i + 1]);
+        const pipe = sm.pipes[i];
+        const segPair = easingXY(allNodes[i + 1].easing ?? 'linear');
+
+        if (
+          !isEditorModeRef.current &&
+          (nextJudged || Math.max(naturalA.z, naturalB.z) < spawnLimit)
+        ) {
+          pipe.mesh.visible = false;
+          continue;
+        }
+
+        if (isEditorModeRef.current) {
+          if (naturalA.z < spawnLimit && naturalB.z < spawnLimit) {
+            pipe.mesh.visible = false;
+            continue;
+          }
+          if (naturalA.z < spawnLimit && naturalB.z >= spawnLimit) {
+            const t = THREE.MathUtils.clamp(
+              (spawnLimit - naturalA.z) / (naturalB.z - naturalA.z || 1),
+              0,
+              1,
+            );
+            naturalA.lerp(naturalB, t);
+            naturalA.z = spawnLimit;
+          } else if (naturalB.z < spawnLimit && naturalA.z >= spawnLimit) {
+            const t = THREE.MathUtils.clamp(
+              (spawnLimit - naturalA.z) / (naturalB.z - naturalA.z || 1),
+              0,
+              1,
+            );
+            naturalB.lerpVectors(naturalA, naturalB, t);
+            naturalB.z = spawnLimit;
+          }
+        }
+
+        const crossesPlane =
+          (naturalA.z >= JUDGE_Z && naturalB.z <= JUDGE_Z) ||
+          (naturalA.z <= JUDGE_Z && naturalB.z >= JUDGE_Z);
+
+        let crossPoint: THREE.Vector3 | null = null;
+        if (crossesPlane) {
+          const t = THREE.MathUtils.clamp(
+            (JUDGE_Z - naturalA.z) / (naturalB.z - naturalA.z || 1),
+            0,
+            1,
+          );
+          _vCrossPoint.set(
+            naturalA.x + (naturalB.x - naturalA.x) * segPair.x(t),
+            naturalA.y + (naturalB.y - naturalA.y) * segPair.y(t),
+            JUDGE_Z,
+          );
+          crossPoint = _vCrossPoint;
+        }
+
+        let isHoldingCrossSection = false;
+        if (!isEditorModeRef.current && !autoPlayRef.current && crossPoint && rt) {
+          const candidates =
+            rt.boundPointerIds.size > 0 ? rt.boundPointerIds : pointersRef.current.keys();
+          for (const pid of candidates) {
+            const bp = pointersRef.current.get(pid);
+            if (
+              bp?.down &&
+              Math.abs(bp.x - crossPoint.x) < SLIDE_HIT_HALF &&
+              Math.abs(bp.y - crossPoint.y) < SLIDE_HIT_HALF
+            ) {
+              isHoldingCrossSection = true;
+              break;
+            }
+          }
+        }
+
+        const forceClip = isEditorModeRef.current || autoPlayRef.current;
+        const targetClipped = forceClip || isHoldingCrossSection;
+        const elapsedSec = Math.min(0.05, Math.max(0, (pipeFrameNow - pipe.lastUpdateMs) / 1000));
+        pipe.lastUpdateMs = pipeFrameNow;
+
+        if (targetClipped) {
+          pipe.clipAmount = 1;
+        } else {
+          pipe.clipAmount *= Math.exp(-elapsedSec / 0.22);
+          if (pipe.clipAmount < 0.002) pipe.clipAmount = 0;
+        }
+
+        const ax = allNodes[i].x,
+          ay = allNodes[i].y,
+          az = _slideZs[i];
+        const bx = allNodes[i + 1].x,
+          by = allNodes[i + 1].y,
+          bz = _slideZs[i + 1];
+        const tA = allNodes[i].timeSec,
+          tB = allNodes[i + 1].timeSec;
+        const segDur = Math.max(1e-4, tB - tA);
+        const tau = THREE.MathUtils.clamp((curTime - tA) / segDur, 0, 1);
+        const ex = bx - ax,
+          ey = by - ay;
+        const eX = segPair.x(tau),
+          eY = segPair.y(tau);
+        const nli2 = note.layerIdx;
+        const lpts = (runtime.layerDist[nli2] && runtime.layerDist[nli2].points) || speedPoints;
+        let midSpeed = false;
+        for (const p of lpts) {
+          if (p.timeSec > tA && p.timeSec < tB) {
+            midSpeed = true;
+            break;
+          }
+        }
+        const scrollDistA = midSpeed ? layerDistAt(runtime, nli2, tA) : 0;
+        const zAt = midSpeed
+          ? (tauN: number) =>
+              (scrollDistA - layerDistAt(runtime, nli2, tA + tauN * segDur)) * unitPerSecond
+          : undefined;
+        const localZ = (tauN: number) => (zAt ? zAt(tauN) : (bz - az) * tauN);
+
+        const tLo = Math.max(0, tau - 0.005);
+        const tHi = Math.min(1, tau + 0.005);
+        const eXLo = segPair.x(tLo),
+          eXHi = segPair.x(tHi);
+        const eYLo = segPair.y(tLo),
+          eYHi = segPair.y(tHi);
+        const zNow = az + localZ(tau);
+        const zLo = az + localZ(tLo);
+        const zHi = az + localZ(tHi);
+        _vConsP.set(ax + ex * eX, ay + ey * eY, zNow);
+        pipe.judgePlane.normal
+          .set((ex * (eXHi - eXLo)) / 0.01, (ey * (eYHi - eYLo)) / 0.01, (zHi - zLo) / 0.01)
+          .normalize();
+        pipe.judgePlane.constant = -pipe.judgePlane.normal.dot(_vConsP);
+        pipe.farPlane.constant = isEditorModeRef.current ? -spawnLimit : Number.POSITIVE_INFINITY;
+
+        if (tau >= 0.999) {
+          pipe.mesh.visible = false;
+          continue;
+        }
+        if (forceClip && naturalA.z > JUDGE_Z && naturalB.z > JUDGE_Z) {
+          pipe.mesh.visible = false;
+          continue;
+        }
+        if (!forceClip && naturalA.z > 8 && naturalB.z > 8) {
+          pipe.mesh.visible = false;
+          continue;
+        }
+
+        const angleStart = allNodes[i].angle ?? 0;
+        const angleEnd = allNodes[i + 1].angle ?? 0;
+        const easing = allNodes[i + 1].easing ?? 'linear';
+        const endX = bx - ax,
+          endY = by - ay,
+          endZ = bz - az;
+        const sig = _geoSig;
+        sig.length = 0;
+        sig.push(q4(angleStart), q4(angleEnd), q3(endX), q3(endY), q3(endZ), SLIDE_PIPE_HALF * vScale);
+        if (midSpeed) {
+          for (let s = 1; s <= 4; s++) {
+            sig.push(
+              q3((scrollDistA - layerDistAt(runtime, nli2, tA + (s / 5) * segDur)) * unitPerSecond),
+            );
+          }
+        }
+        let geoChanged =
+          pipe.gEasing !== easing || pipe.gSig === null || pipe.gSig.length !== sig.length;
+        if (!geoChanged) {
+          const g = pipe.gSig!;
+          for (let si = 0; si < sig.length; si++) {
+            if (g[si] !== sig[si]) {
+              geoChanged = true;
+              break;
+            }
+          }
+        }
+        if (geoChanged) {
+          if (pipe.geo) pipe.geo.dispose();
+          pipe.geo = buildSlideTubeGeometry({
+            end: _vTubeEnd.set(endX, endY, endZ),
+            angleStart,
+            angleEnd,
+            easing,
+            half: SLIDE_PIPE_HALF * vScale,
+            zAt,
+          });
+          pipe.mesh.geometry = pipe.geo;
+          pipe.gSig = sig.slice();
+          pipe.gEasing = easing;
+        }
+        pipe.mesh.position.set(ax, ay, az);
+        pipe.mesh.scale.set(1, 1, 1);
+        pipe.mesh.quaternion.identity();
+        pipe.mesh.visible = true;
+        _visSlidePipes.push(pipe);
+        pipe.mid.set((ax + bx) / 2, (ay + by) / 2, (az + bz) / 2);
+
+        const nodeRt = rt?.nodes[i + 1];
+        const isRed = !!nodeRt && nodeRt.missLocked && !nextJudged;
+        pipe.mat.color.copy(cachedColor(isRed ? SLIDE_RED : noteEffectiveColor));
+        const pipeFadeAlpha = isEditorModeRef.current
+          ? 1
+          : THREE.MathUtils.clamp((Math.max(naturalA.z, naturalB.z) - spawnLimit) / 12, 0, 1);
+        const pipeOpacity = isHoldingCrossSection
+          ? isRed
+            ? 0.6
+            : 0.52
+          : isRed
+            ? 0.38
+            : 0.25;
+        pipe.mat.opacity = pipeOpacity * pipeFadeAlpha;
+      }
+
+      continue;
+    }
+
+    const nli = note.layerIdx;
+    const noteScrollDist = note.scrollDist;
+    const nz = JUDGE_Z - (noteScrollDist - layerCurDist[nli]) * unitPerSecond;
+    const judged = judgedNotesRef.current.has(note.id);
+    const vis =
+      (isEditorModeRef.current
+        ? nz >= spawnLimit && nz <= 6
+        : nz >= spawnLimit && nz <= 6 && !judged) &&
+      (playing || isPausedRef.current || isEditorModeRef.current);
+    let entry = noteMeshesRef.current.get(note.id);
+    const noteOff = offOf(note);
+    if (vis) {
+      if (!entry) {
+        const ng = note.type === 'tap' ? mkTap(noteEffectiveColor) : mkTouch(noteEffectiveColor);
+        const pg = mkProj(note.type, noteEffectiveColor);
+        landingOffOfInto(note, _landingOff);
+        pg.position.set(note.x + _landingOff.x, note.y + _landingOff.y, JUDGE_Z + 0.01);
+        groupsRef.current?.gameplay.add(ng);
+        groupsRef.current?.gameplay.add(pg);
+        entry = { group: ng, projectionGroup: pg };
+        noteMeshesRef.current.set(note.id, entry);
+      }
+      entry.group.position.set(note.x + noteOff.x, note.y + noteOff.y, nz);
+      entry.group.scale.set(vScale, vScale, 1);
+      entry.group.rotation.z = -(note.angle ?? 0);
+      entry.group.visible = true;
+      _visNoteMeshes.push(entry);
+
+      const fadeZone = 12;
+      const fadeInAlpha = isEditorModeRef.current
+        ? 1
+        : THREE.MathUtils.clamp((nz - spawnLimit) / fadeZone, 0, 1);
+      entry.group.children.forEach((child) => {
+        if (child.userData.isBorder === 'inner') {
+          if (child instanceof THREE.Mesh || child instanceof THREE.Line) {
+            const m = child.material;
+            if (m instanceof THREE.MeshBasicMaterial || m instanceof THREE.LineBasicMaterial) {
+              m.color.copy(cachedColor(noteEffectiveColor));
+              m.opacity = defaultSkinInnerEnabledRef.current ? 0.85 * fadeInAlpha : 0;
+            }
+          }
+        } else if (child.userData.isBorder === 'outer') {
+          if (child instanceof THREE.Mesh || child instanceof THREE.Line) {
+            const m = child.material;
+            if (m instanceof THREE.MeshBasicMaterial || m instanceof THREE.LineBasicMaterial) {
+              m.color.copy(cachedColor(defaultSkinOuterColorRef.current));
+              m.opacity = defaultSkinOuterEnabledRef.current
+                ? defaultSkinOuterAlphaRef.current * fadeInAlpha
+                : 0;
+            }
+          }
+        } else if (
+          child instanceof THREE.Mesh &&
+          child.material instanceof THREE.MeshBasicMaterial
+        ) {
+          child.material.color.copy(cachedColor(noteEffectiveColor));
+          child.material.opacity =
+            child.material.map && !child.userData.defaultFill
+              ? fadeInAlpha
+              : (note.type === 'tap' ? 0.18 : 0.22) * fadeInAlpha;
+        }
+      });
+
+      const timeToHitMs = (note.timeSec - curTime) * 1000;
+      const leadMs = projectionLeadRef.current;
+      const projEnabled = effectTogglesRef.current.projection !== false;
+      const po =
+        !projEnabled || leadMs <= 0 || timeToHitMs < 0
+          ? 0
+          : THREE.MathUtils.clamp(1 - timeToHitMs / leadMs, 0, 0.95);
+      entry.projectionGroup.visible = po > 0;
+      landingOffOfInto(note, _landingOff);
+      entry.projectionGroup.position.set(
+        note.x + _landingOff.x,
+        note.y + _landingOff.y,
+        JUDGE_Z + 0.01,
+      );
+      entry.projectionGroup.scale.set(vScale, vScale, 1);
+      entry.projectionGroup.rotation.z = -(note.angle ?? 0);
+      entry.projectionGroup.children.forEach((c) => {
+        const material = (c as THREE.Mesh).material as THREE.MeshBasicMaterial | null;
+        if (!material) return;
+        material.color.copy(cachedColor(noteEffectiveColor));
+        material.opacity = po;
+      });
+    } else if (entry) {
+      entry.group.visible = false;
+      entry.projectionGroup.visible = false;
+    }
+
+    if (playing && !judged && !isEditorModeRef.current && !note.fake) {
+      if (autoPlayRef.current && note.type === 'tap') {
+        const dt = (curTime - note.timeSec) * 1000;
+        if (dt >= 0) {
+          commitJudgement(note, 'S-Perfect', dt);
+          continue;
+        }
+      }
+      if (note.type === 'touch') {
+        let track = touchTrackRef.current.get(note.id);
+        if (!track) {
+          track = createTouchJudgeState();
+          touchTrackRef.current.set(note.id, track);
+        }
+        const dec = processTouchCore(
+          note,
+          curTime,
+          autoPlayRef.current,
+          track,
+          touchEnv,
+          tapJudgeDeps,
+        );
+        if (dec) {
+          commitJudgement(note, dec.judgement, dec.dtMs);
+          continue;
+        }
+      } else {
+        const dt = (curTime - note.timeSec) * 1000;
+        if (dt > HIT_WINDOW_MS) commitJudgement(note, 'Miss', dt);
+      }
+    }
+  }
+
+  if (negativeWindowed) {
+    noteMeshesRef.current.forEach((_, id) => {
+      const n = noteIndex.get(id);
+      if (n && !negativeCandSet.has(n)) retireNoteMeshes(n);
+    });
+    slideMeshesRef.current.forEach((_, id) => {
+      const n = noteIndex.get(id);
+      if (n && !negativeCandSet.has(n)) retireNoteMeshes(n);
+    });
+  }
+}
