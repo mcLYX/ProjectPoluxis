@@ -2,6 +2,8 @@ import { unzip } from 'fflate';
 import type { AlbumItem, BeatmapItem, SongItem, DifficultyEntry } from '../types/beatmap';
 import { storeFileDedup, generateId } from './idb';
 import { isAbsoluteRef } from '../utils/refs';
+import { getPlatform } from '../platform';
+import { chartTextFields, checkTextsSafe, TEXT_SAFETY_SCENES, type TextSafetyField } from '../utils/textSafety';
 
 const AUDIO_EXT = ['mp3', 'ogg', 'wav', 'm4a', 'flac', 'webm', 'aac'];
 const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'];
@@ -577,6 +579,26 @@ function collectLeafSongs(nodes: BeatmapItem[]): SongItem[] {
   return out;
 }
 
+/** 非输入框来源（ZIP / 散文件里的 JSON）也走同一个平台文本审核。 */
+async function assertImportedTextsSafe(rawTexts: string[], t?: TranslateFn): Promise<void> {
+  const fields: TextSafetyField[] = [];
+  for (const rawText of rawTexts) {
+    let raw: unknown;
+    try { raw = JSON.parse(rawText); } catch { continue; }
+    fields.push(...chartTextFields(raw));
+    const obj = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+    if (typeof obj.title === 'string') fields.push({ text: obj.title, scene: TEXT_SAFETY_SCENES.songTitle, label: '标题' });
+    if (typeof obj.artist === 'string') fields.push({ text: obj.artist, scene: TEXT_SAFETY_SCENES.artist, label: '作者' });
+    const diffs = Array.isArray(obj.difficulties) ? obj.difficulties : [];
+    for (let i = 0; i < diffs.length; i++) {
+      const d = diffs[i] && typeof diffs[i] === 'object' ? diffs[i] as Record<string, unknown> : {};
+      if (typeof d.name === 'string') fields.push({ text: d.name, scene: TEXT_SAFETY_SCENES.difficulty, label: '难度名' });
+    }
+  }
+  const result = await checkTextsSafe(await getPlatform(), fields);
+  if (!result.safe) throw new Error(result.reason || (t ? t('textSafety.rejected') : '内容安全审核未通过'));
+}
+
 export async function importZip(
   file: File,
   opts?: { targetAlbumId?: string | null; t?: TranslateFn },
@@ -592,6 +614,10 @@ export async function importZip(
   const buffer = new Uint8Array(await file.arrayBuffer());
   const files = await unzipAsync(buffer);
   const entries: ZipEntry[] = Object.entries(files).map(([name, data]) => ({ name, data }));
+  await assertImportedTextsSafe(
+    entries.filter((e) => extOf(e.name) === 'json').map((e) => new TextDecoder().decode(e.data)),
+    t,
+  );
 
   const warnings: string[] = [];
 
@@ -719,7 +745,9 @@ export async function importLooseFiles(
   let accentColor = '#22d3ee';
   let noteCount: number | undefined;
 
-  const meta = parseChartMeta(await chart.text());
+  const chartText = await chart.text();
+  await assertImportedTextsSafe([chartText], t);
+  const meta = parseChartMeta(chartText);
   if (meta) {
     title = meta.title || title;
     artist = meta.artist || '';

@@ -381,9 +381,10 @@ export default {
 
 `api.snapshot` 是**同一对象每帧原地刷新**，读到的永远是最新值，不要持有旧引用。
 
-> 一个现成的例子：`temp/noise-domain-mv/` 是模仿 Phigros「噪域」的故事板 demo（噪域拦截触点并
-> 永久污染、压低音量 + 4kHz 低通、扭曲含 HUD 的后方画面、纯 JSON 驱动多噪域生命周期），
-> 用上面这些接口从零搭起来，可直接 `node temp/noise-domain-mv/scripts/build.mjs` 构建。
+> 仓库里的可运行示例是 `examples/story-demo.js`（零依赖、纯 Canvas 2D）：演示 `bg` / `overlay`
+> 双层挂载、判定涟漪与连角标、`api.onJudge` / `onSeek` / `onPlayState` 订阅，以及 Miss 时通过
+> `api.game.style` 给游戏画面做短暂褪色反馈；初始化结束会调用 `api.markReady()`。使用时把它
+> 复制到歌曲目录并改名为 `story.js`（`update-beatmaps.mjs` 也会自动扫描该文件名）。
 
 ---
 

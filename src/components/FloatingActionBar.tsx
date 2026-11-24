@@ -16,6 +16,8 @@ import {
   FileArchive,
 } from 'lucide-react';
 import type { BeatmapItem } from '../types/beatmap';
+import { SafeTextInput, waitForTextSafety } from './SafeTextInput';
+import { TEXT_SAFETY_SCENES } from '../utils/textSafety';
 import { useI18n } from '../i18n';
 import { GlassDropdown } from './GlassDropdown';
 
@@ -96,8 +98,9 @@ export default function FloatingActionBar(props: FloatingActionBarProps) {
     setPromptValue('');
   };
 
-  const submitPrompt = () => {
-    const name = promptValue.trim() || (promptKind === 'album' ? t('fab.newAlbum') : t('fab.newSong'));
+  const submitPrompt = async (audited?: string) => {
+    await waitForTextSafety();
+    const name = (audited ?? promptValue).trim() || (promptKind === 'album' ? t('fab.newAlbum') : t('fab.newSong'));
     if (promptKind === 'album') onNewAlbum(name);
     else onNewSong(name);
     setPromptKind(null);
@@ -179,11 +182,13 @@ export default function FloatingActionBar(props: FloatingActionBarProps) {
             <div className="text-sm font-bold text-white/90">
               {promptKind === 'album' ? t('fab.nameAlbum') : t('fab.nameSong')}
             </div>
-            <input
+            <SafeTextInput
               autoFocus
               value={promptValue}
-              onChange={(e) => setPromptValue(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') submitPrompt(); }}
+              scene={promptKind === 'album' ? TEXT_SAFETY_SCENES.albumName : TEXT_SAFETY_SCENES.songTitle}
+              label={promptKind === 'album' ? t('fab.nameAlbum') : t('fab.nameSong')}
+              onChange={setPromptValue}
+              onCommit={(v) => submitPrompt(v)}
               placeholder={promptKind === 'album' ? t('fab.newAlbum') : t('fab.newSong')}
               className="glass-input rounded-xl px-3 py-2 text-sm text-white/90 outline-none"
             />
@@ -197,7 +202,7 @@ export default function FloatingActionBar(props: FloatingActionBarProps) {
               </button>
               <button
                 data-ui-click="1"
-                onClick={submitPrompt}
+                onClick={() => submitPrompt()}
                 className="glass-btn px-3 py-1.5 rounded-xl text-xs font-bold text-cyan-200"
               >
                 {t('fab.create')}

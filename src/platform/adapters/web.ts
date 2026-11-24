@@ -15,6 +15,7 @@ import type {
   ContainerModeOptions,
   SubmitScoreRequest,
   GetRankRequest,
+  TextSafetyResult,
 } from '../adapter';
 import { safeStorage } from '../../utils/storage';
 
@@ -54,6 +55,11 @@ export const webPlatform: GamePlatform = {
 
   async setContainerMode(_opts: ContainerModeOptions): Promise<void> {
     // 浏览器无容器概念。
+  },
+
+  async checkTextSafety(_text: string, _scene: string): Promise<TextSafetyResult> {
+    // 公开 Web 构建没有平台内容安全接口；自由文本不进入 Toy 审核链路。
+    return { safe: true };
   },
 };
 

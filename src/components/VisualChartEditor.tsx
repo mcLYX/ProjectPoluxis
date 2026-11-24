@@ -10,6 +10,8 @@ import { buildLayerTree, layerOffsetAt, noteLayerIdx, layerSpeedTimeline } from 
 import { flipBaseAlongScreen, SNAP_FREE_VALUE, isFreeSnap, roundCoord } from '../utils/editorCoords';
 import { isTriggerEventUnsupported } from '../shared/triggers';
 import { runBatchOp, resolveSelectedUnits, type BatchOp, type SelectedUnit } from '../utils/batchOps';
+import { safePrompt, SafeTextArea, SafeTextInput } from './SafeTextInput';
+import { TEXT_SAFETY_SCENES } from '../utils/textSafety';
 import {
   ChevronLeft,
   ChevronRight,
@@ -1672,9 +1674,9 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     if (editorLayerId && doomed.has(editorLayerId)) onEditorLayerChange(null);
   };
 
-  const handleRenameLayer = (id: string) => {
+  const handleRenameLayer = async (id: string) => {
     const cur = layerList.find((l) => l.id === id)?.name ?? '';
-    const name = window.prompt(t('editor.layer.renamePrompt'), cur);
+    const name = await safePrompt(t('editor.layer.renamePrompt'), cur, TEXT_SAFETY_SCENES.layerName, t('editor.layers'));
     if (name === null) return;
     const trimmed = name.trim();
     setLayers(layerList.map((l) => (l.id === id ? { ...l, name: trimmed || l.name } : l)));
@@ -2710,9 +2712,11 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
               {sectionOpen.rules && (
                 <div className="p-3 space-y-2 border-t border-white/10">
                   <p className="text-[10px] text-white/50">{t('editor.rulesHint')}</p>
-                  <textarea
+                  <SafeTextArea
                     value={editorDsl}
-                    onChange={(e) => onEditorDslChange(e.target.value)}
+                    scene={TEXT_SAFETY_SCENES.editorDsl}
+                    label={t('editor.rules')}
+                    onChange={onEditorDslChange}
                     spellCheck={false}
                     rows={8}
                     wrap="off"
@@ -2740,10 +2744,10 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
               </button>
               {sectionOpen.metadata && (
                 <div className="p-3 space-y-2 border-t border-white/10">
-                  <div><label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fTitle')}</label><input type="text" value={chart.metadata.title} onChange={(e) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, title: e.target.value } })} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200" /></div>
-                  <div><label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fArtist')}</label><input type="text" value={chart.metadata.artist} onChange={(e) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, artist: e.target.value } })} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200" /></div>
-                  <div><label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fDifficulty')}</label><input type="text" value={chart.metadata.difficulty} onChange={(e) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, difficulty: e.target.value } })} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200" /></div>
-                  <div><label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fCover')}</label><input type="text" value={chart.metadata.jacket || ''} onChange={(e) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, jacket: e.target.value || undefined } })} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200" /></div>
+                  <div><label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fTitle')}</label><SafeTextInput type="text" value={chart.metadata.title} scene={TEXT_SAFETY_SCENES.chartTitle} label={t('editor.fTitle')} onChange={(v) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, title: v } })} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200" /></div>
+                  <div><label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fArtist')}</label><SafeTextInput type="text" value={chart.metadata.artist} scene={TEXT_SAFETY_SCENES.chartArtist} label={t('editor.fArtist')} onChange={(v) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, artist: v } })} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200" /></div>
+                  <div><label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fDifficulty')}</label><SafeTextInput type="text" value={chart.metadata.difficulty} scene={TEXT_SAFETY_SCENES.chartDifficulty} label={t('editor.fDifficulty')} onChange={(v) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, difficulty: v } })} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200" /></div>
+                  <div><label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fCover')}</label><SafeTextInput type="text" value={chart.metadata.jacket || ''} scene={TEXT_SAFETY_SCENES.chartTitle} label={t('editor.fCover')} onChange={(v) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, jacket: v || undefined } })} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200" /></div>
                   <div className="grid grid-cols-2 gap-2">
                     <label className="text-[10px] text-white/50">{t('editor.fNoteColor')}<input type="color" value={chart.metadata.noteColor || '#00f0ff'} onChange={(e) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, noteColor: e.target.value } })} className="mt-1 w-full h-8 bg-transparent cursor-pointer" /></label>
                     <label className="text-[10px] text-white/50">{t('editor.fAccent')}<input type="color" value={chart.metadata.bgScheme.accentColor || '#00f0ff'} onChange={(e) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, bgScheme: { ...chart.metadata.bgScheme, accentColor: e.target.value } } })} className="mt-1 w-full h-8 bg-transparent cursor-pointer" /></label>
@@ -3174,10 +3178,12 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                     onChange={setType}
                   />
                   {type === 'text_display' && (
-                    <input
+                    <SafeTextInput
                       type="text"
                       value={evt?.text ?? ''}
-                      onChange={(e) => setTriggerEvent(kind, { eventType: 'text_display', text: e.target.value })}
+                      scene={TEXT_SAFETY_SCENES.triggerText}
+                      label={t('editor.fieldText')}
+                      onChange={(v) => setTriggerEvent(kind, { eventType: 'text_display', text: v })}
                       className="flex-1 min-w-0 glass-input border border-white/12 rounded px-1 py-0.5 text-[10px]"
                     />
                   )}
@@ -3703,10 +3709,12 @@ const EventRow: React.FC<EventRowProps> = ({ event, onSeek, onUpdate, onDelete }
             <>
               <div>
                 <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldText')}</label>
-                <input
+                <SafeTextInput
                   type="text"
                   value={event.text ?? ''}
-                  onChange={(e) => onUpdate({ text: e.target.value })}
+                  scene={TEXT_SAFETY_SCENES.eventText}
+                  label={t('editor.fieldText')}
+                  onChange={(v) => onUpdate({ text: v })}
                   className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 text-xs"
                 />
               </div>

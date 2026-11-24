@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "npm run build:lite && vite build",
     "build:lite": "node scripts/build-lite.mjs",
-    "build:lite:toy": "node scripts/build-lite.mjs --no-pwa --no-server",
+    "build:lite:toy": "node scripts/build-lite.mjs --no-pwa --no-server --no-editor",
     "split:lite": "node scripts/split-lite.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",

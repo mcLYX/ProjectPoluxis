@@ -367,6 +367,7 @@ export const translations: AllDicts = {
     'hud.playTestPaused': '试玩已暂停',
     'hud.songEnded': '谱面已结束',
     'hud.end': '结束',
+    'textSafety.rejected': '内容安全审核未通过，请修改后重试',
 
     // --- SettingsModal ---
     'settings.title': '设置',
@@ -380,6 +381,8 @@ export const translations: AllDicts = {
     'settings.tab.account': '账号',
     'settings.account.title': '账号',
     'settings.account.desc': '设置头像与用户名。数据仅保存在本机。',
+    'settings.account.toyHint': '平台版用户资料由当前登录账号提供，不能自行修改头像和用户名。',
+    'settings.account.toyDesc': '未登录时显示“未登录”；登录后可查看平台昵称。',
     'settings.account.avatar': '头像',
     'settings.account.upload': '上传头像',
     'settings.account.remove': '移除头像',
@@ -387,6 +390,7 @@ export const translations: AllDicts = {
     'settings.account.nicknamePlaceholder': '请输入用户名',
     'settings.account.login': '登录平台账号',
     'settings.account.logout': '登出',
+    'settings.account.signedOut': '未登录',
     'settings.account.linkedHint': '已绑定平台账号，登出后可自定义头像与用户名。',
     'settings.account.notLinkedHint': '当前为本地账号，可自由修改头像与用户名。',
     'settings.account.err.notImage': '请选择图片文件。',
@@ -989,6 +993,7 @@ export const translations: AllDicts = {
     'hud.playTestPaused': 'Play Test Paused',
     'hud.songEnded': 'Chart finished',
     'hud.end': 'End',
+    'textSafety.rejected': 'Content review failed. Please revise and try again.',
 
     // --- SettingsModal ---
     'settings.title': 'Settings',
@@ -1002,6 +1007,8 @@ export const translations: AllDicts = {
     'settings.tab.account': 'Account',
     'settings.account.title': 'Account',
     'settings.account.desc': 'Set your avatar and username. Data is stored locally only.',
+    'settings.account.toyHint': 'On the platform build, your profile comes from the signed-in account. Avatar and username cannot be edited here.',
+    'settings.account.toyDesc': 'Shows “Not logged in” until you log in; then your platform nickname is displayed.',
     'settings.account.avatar': 'Avatar',
     'settings.account.upload': 'Upload avatar',
     'settings.account.remove': 'Remove avatar',
@@ -1009,6 +1016,7 @@ export const translations: AllDicts = {
     'settings.account.nicknamePlaceholder': 'Enter a username',
     'settings.account.login': 'Log in with platform account',
     'settings.account.logout': 'Log out',
+    'settings.account.signedOut': 'Not logged in',
     'settings.account.linkedHint': 'Linked to a platform account. Log out to customize your avatar and username.',
     'settings.account.notLinkedHint': 'Local account — you can freely change avatar and username.',
     'settings.account.err.notImage': 'Please choose an image file.',
@@ -1611,6 +1619,7 @@ export const translations: AllDicts = {
     'hud.playTestPaused': '試遊停止中',
     'hud.songEnded': '譜面終了',
     'hud.end': '終了',
+    'textSafety.rejected': '内容確認に合格しませんでした。修正して再度お試しください。',
 
     // --- SettingsModal ---
     'settings.title': '設定',
@@ -1624,6 +1633,8 @@ export const translations: AllDicts = {
     'settings.tab.account': 'アカウント',
     'settings.account.title': 'アカウント',
     'settings.account.desc': 'アバターとユーザー名を設定します。データは端末内のみに保存されます。',
+    'settings.account.toyHint': 'プラットフォーム版のユーザー情報はログイン中のアカウントから取得します。アバターとユーザー名は変更できません。',
+    'settings.account.toyDesc': '未ログイン時は「未ログイン」と表示され、ログイン後はプラットフォームのニックネームが表示されます。',
     'settings.account.avatar': 'アバター',
     'settings.account.upload': 'アバターをアップロード',
     'settings.account.remove': 'アバターを削除',
@@ -1631,6 +1642,7 @@ export const translations: AllDicts = {
     'settings.account.nicknamePlaceholder': 'ユーザー名を入力',
     'settings.account.login': 'プラットフォームアカウントでログイン',
     'settings.account.logout': 'ログアウト',
+    'settings.account.signedOut': '未ログイン',
     'settings.account.linkedHint': 'プラットフォームアカウントと連携済みです。ログアウトするとアバターとユーザー名を自由に設定できます。',
     'settings.account.notLinkedHint': 'ローカルアカウントです。アバターとユーザー名は自由に変更できます。',
     'settings.account.err.notImage': '画像ファイルを選択してください。',

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { BeatmapsManifest, BeatmapItem, AlbumItem, SongItem, DifficultyEntry, EditorLaunchInfo, ChartOrigin } from '../types/beatmap';
 import { SongCard } from './SongCard';
+import { waitForTextSafety } from './SafeTextInput';
 import FloatingActionBar, { ClipboardItem } from './FloatingActionBar';
 import { AccountMenu } from './AccountMenu';
 import { ChartData, GameStats } from '../types/game';
@@ -929,6 +930,7 @@ export const SongSelect: React.FC<SongSelectProps> = ({
   };
 
   const handleSave = async () => {
+    await waitForTextSafety();
     if (!expandedItem || !editDraft) return;
     const it = expandedItem;
     try {

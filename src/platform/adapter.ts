@@ -50,6 +50,13 @@ export interface GetRankRequest {
   limit?: number;
 }
 
+/** 文本安全审核结果（平台适配器负责把宿主返回归一化）。 */
+export interface TextSafetyResult {
+  safe: boolean;
+  /** 不通过 / 调用失败时给用户的简短说明。 */
+  reason?: string;
+}
+
 /**
  * 游戏依赖的统一平台能力。所有方法都应幂等、可失败、不抛未捕获异常
  * （调用方已做兜底，但适配器内部也建议 try/catch 后 resolve）。
@@ -87,4 +94,10 @@ export interface GamePlatform {
 
   /** 设置容器方向 / 沉浸（仅宿主 App 端有效；否则空操作）。 */
   setContainerMode(opts: ContainerModeOptions): Promise<void>;
+
+  /**
+   * 用户自由输入文本的内容安全审核（Toy 构建走宿主 `checkInputSafety`）。
+   * 公开 Web 构建恒返回 safe；失败时适配器应 fail-closed（safe=false）。
+   */
+  checkTextSafety(text: string, scene: string): Promise<TextSafetyResult>;
 }

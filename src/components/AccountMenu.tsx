@@ -46,7 +46,7 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
       options={items.map(({ key, label, icon: Icon }) => ({
         value: key,
         label,
-        icon: <Icon size={15} className="text-cyan-300" />,
+        icon: <Icon size={15} />,
       }))}
       onChange={(key) => items.find((it) => it.key === key)?.action()}
       trigger={

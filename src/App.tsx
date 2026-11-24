@@ -55,6 +55,7 @@ import { accountStore } from './accountStore';
 import { globalAudio } from './audio/AudioManager';
 import { useI18n } from './i18n';
 import { applyDslToNote, loadEditorDsl, saveEditorDsl } from './utils/editorRules';
+import { TEXT_SAFETY_ERROR_EVENT, waitForTextSafety } from './components/SafeTextInput';
 import {
   Play,
   Pause,
@@ -331,6 +332,12 @@ export function App() {
     if (appToastTimer.current) window.clearTimeout(appToastTimer.current);
     appToastTimer.current = window.setTimeout(() => setAppToast(null), 2600);
   }, []);
+
+  useEffect(() => {
+    const onUnsafe = (e: Event) => showAppToast((e as CustomEvent<string>).detail);
+    window.addEventListener(TEXT_SAFETY_ERROR_EVENT, onUnsafe);
+    return () => window.removeEventListener(TEXT_SAFETY_ERROR_EVENT, onUnsafe);
+  }, [showAppToast]);
 
   const askEditorDialog = useCallback((state: EditorDialogState): Promise<string> => {
     dialogResolveRef.current?.('cancel');
@@ -1595,6 +1602,7 @@ export function App() {
    */
   const handleExportEditorZip = useCallback(
     async (chartJson: string) => {
+      await waitForTextSafety();
       const target = editorTarget;
       const chart = currentChart;
       const origin = chartOriginRef.current;
@@ -1661,6 +1669,7 @@ export function App() {
 
   /** 编辑器导出 JSON：下载当前内容，并视作已持久化（清暂存、重置未保存基线）。 */
   const handleExportEditorJson = useCallback(async (json: string) => {
+    await waitForTextSafety();
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1695,6 +1704,7 @@ export function App() {
    * - 本地曲目（含游玩退出后进入编辑器）→ 回写原曲目原难度。
    */
   const handleSaveChartToLocal = useCallback(async (): Promise<boolean> => {
+    await waitForTextSafety();
     if (!currentChart) return false;
     const json = exportChartJson(currentChart);
     const noteCount = countPlayableNotes(currentChart);

@@ -122,7 +122,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const account = useAccount();
   const display = getDisplayAccount(account);
   const avatarUrl = useAvatarUrl(display.avatar);
-  const { platform } = usePlatform();
+  const { platform, platformName } = usePlatform();
+  /** Toy 构建禁止自建昵称/头像，只使用平台身份或“未登录”。 */
+  const isToy = platformName === 'toy';
   /** 当前构建是否支持绑定平台账号（公开版恒为 false）。 */
   const canLink = hasPlatformIdentity();
   /** 已绑定平台身份时，头像/昵称只读，需先登出。 */
@@ -615,74 +617,93 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <User size={16} /> {t('settings.account.title')}
         </div>
 
-        {/* 头像预览 + 上传 / 移除 */}
-        <div className="flex items-center gap-4">
-          <div
-            className="relative h-24 w-24 shrink-0 overflow-hidden rounded-full grid place-items-center
-                       ring-1 ring-white/30 bg-gradient-to-br from-cyan-400/35 via-sky-500/25 to-amber-300/25"
-            style={{ boxShadow: '0 0 18px rgba(34,211,238,0.28), inset 0 1px 0 rgba(255,255,255,0.2)' }}
-          >
-            {avatarUrl ? (
-              <img src={avatarUrl} alt="" className="h-full w-full object-cover" draggable={false} />
-            ) : (
-              <User size={34} className="text-white/80" />
-            )}
+        {isToy ? (
+          /* Toy 禁止自建昵称/头像：未登录显示固定文案，登录后只显示平台昵称。 */
+          <div className="flex items-center gap-3 rounded-xl border border-white/12 bg-white/[0.05] px-3 py-2.5">
+            <User size={22} className="text-cyan-300/80" />
+            <div className="min-w-0">
+              <div className="text-[10px] text-white/45">{t('settings.account.nickname')}</div>
+              <div className="truncate text-sm font-bold text-white/90">
+                {readOnly ? display.nickname : t('settings.account.signedOut')}
+              </div>
+            </div>
           </div>
-          <div className="flex flex-col gap-2">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={handleAvatarFile}
-            />
-            <button
-              type="button"
-              disabled={readOnly || avatarBusy}
-              onClick={handlePickAvatar}
-              className="glass-btn flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold
-                         disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <Upload size={14} /> {t('settings.account.upload')}
-            </button>
-            <button
-              type="button"
-              disabled={readOnly || avatarBusy || !account.custom.avatarRef}
-              onClick={handleRemoveAvatar}
-              className="glass-btn flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold
-                         disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <Trash2 size={14} /> {t('settings.account.remove')}
-            </button>
-          </div>
-        </div>
+        ) : (
+          <>
+            {/* 头像预览 + 上传 / 移除 */}
+            <div className="flex items-center gap-4">
+              <div
+                className="relative h-24 w-24 shrink-0 overflow-hidden rounded-full grid place-items-center
+                           ring-1 ring-white/30 bg-gradient-to-br from-cyan-400/35 via-sky-500/25 to-amber-300/25"
+                style={{ boxShadow: '0 0 18px rgba(34,211,238,0.28), inset 0 1px 0 rgba(255,255,255,0.2)' }}
+              >
+                {avatarUrl ? (
+                  <img src={avatarUrl} alt="" className="h-full w-full object-cover" draggable={false} />
+                ) : (
+                  <User size={34} className="text-white/80" />
+                )}
+              </div>
+              <div className="flex flex-col gap-2">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={handleAvatarFile}
+                />
+                <button
+                  type="button"
+                  disabled={readOnly || avatarBusy}
+                  onClick={handlePickAvatar}
+                  className="glass-btn flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold
+                             disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Upload size={14} /> {t('settings.account.upload')}
+                </button>
+                <button
+                  type="button"
+                  disabled={readOnly || avatarBusy || !account.custom.avatarRef}
+                  onClick={handleRemoveAvatar}
+                  className="glass-btn flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold
+                             disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Trash2 size={14} /> {t('settings.account.remove')}
+                </button>
+              </div>
+            </div>
 
-        {/* 用户名 */}
-        <div className="space-y-1.5">
-          <label className="text-sm font-medium text-white/80">{t('settings.account.nickname')}</label>
-          <input
-            type="text"
-            value={nameDraft}
-            disabled={readOnly}
-            maxLength={MAX_NICKNAME_LENGTH}
-            placeholder={t('settings.account.nicknamePlaceholder')}
-            onChange={(e) => setNameDraft(e.target.value)}
-            onBlur={commitNickname}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-            }}
-            className="w-full rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-sm text-white
-                       outline-none transition-colors placeholder:text-white/30
-                       focus:border-cyan-300/70 focus:bg-white/[0.09]
-                       disabled:opacity-50 disabled:cursor-not-allowed"
-          />
-        </div>
+            {/* 用户名 */}
+            <div className="space-y-1.5">
+              <label className="text-sm font-medium text-white/80">{t('settings.account.nickname')}</label>
+              <input
+                type="text"
+                value={nameDraft}
+                disabled={readOnly}
+                maxLength={MAX_NICKNAME_LENGTH}
+                placeholder={t('settings.account.nicknamePlaceholder')}
+                onChange={(e) => setNameDraft(e.target.value)}
+                onBlur={commitNickname}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                }}
+                className="w-full rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-sm text-white
+                           outline-none transition-colors placeholder:text-white/30
+                           focus:border-cyan-300/70 focus:bg-white/[0.09]
+                           disabled:opacity-50 disabled:cursor-not-allowed"
+              />
+            </div>
+          </>
+        )}
 
         {avatarErrorText && <p className="text-[11px] text-red-400">{avatarErrorText}</p>}
 
         {/* 平台分支：支持平台账号的构建提供登录 / 登出；公开版为纯本地账号 */}
         <p className="text-[11px] text-white/60 leading-relaxed">
-          {canLink && readOnly ? t('settings.account.linkedHint') : t('settings.account.notLinkedHint')}
+          {isToy
+            ? t('settings.account.toyHint')
+            : canLink && readOnly
+              ? t('settings.account.linkedHint')
+              : t('settings.account.notLinkedHint')}
         </p>
         {canLink &&
           (readOnly ? (
@@ -705,7 +726,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
           ))}
 
-        <p className="text-[11px] text-white/50 leading-relaxed">{t('settings.account.desc')}</p>
+        <p className="text-[11px] text-white/50 leading-relaxed">
+          {t(isToy ? 'settings.account.toyDesc' : 'settings.account.desc')}
+        </p>
       </section>
     </div>
   );

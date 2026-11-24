@@ -12,6 +12,8 @@ const EDIT_INPUT_STYLE: React.CSSProperties = {
   WebkitBackdropFilter: 'blur(6px)',
 };
 import { resolveBeatmapUrl, isFallbackSong, countLeafSongs, albumHasPlayableSong } from '../data/beatmapLoader';
+import { SafeTextInput } from './SafeTextInput';
+import { TEXT_SAFETY_SCENES } from '../utils/textSafety';
 import { Play, ChevronRight, Loader2, Music, Award, ArrowLeft, Save, Trash2, RotateCcw } from 'lucide-react';
 import { getHighScore, HighScoreEntry, ClearBadge } from '../utils/scoreStore';
 import { GameStats } from '../types/game';
@@ -420,18 +422,22 @@ export const SongCard: React.FC<SongCardProps> = ({
       {/* Expanded state: horizontal title (top left) — inline-editable in edit mode */}
       {editMode && isExpanded ? (
         <div className="absolute top-5 left-5 flex flex-col gap-2 transition-all duration-400 max-h-[60%] overflow-y-auto pr-1" style={{ width: 'calc(min(85vw, 420px) - 2.5rem)' }}>
-          <input
+          <SafeTextInput
             data-action="edit-field"
             value={editValues?.title ?? item.title}
-            onChange={(e) => onEditFieldChange?.('title', e.target.value)}
+            scene={item.type === 'album' ? TEXT_SAFETY_SCENES.albumName : TEXT_SAFETY_SCENES.songTitle}
+            label={t('fab.nameSong')}
+            onChange={(v) => onEditFieldChange?.('title', v)}
             placeholder={t('fab.nameSong')}
             className="glass-input rounded-lg px-2 py-1 font-bold font-orbitron text-xl text-white outline-none w-full"
             style={EDIT_INPUT_STYLE}
           />
-          <input
+          <SafeTextInput
             data-action="edit-field"
             value={editValues?.artist ?? item.artist ?? ''}
-            onChange={(e) => onEditFieldChange?.('artist', e.target.value)}
+            scene={TEXT_SAFETY_SCENES.artist}
+            label={t('songcard.artist')}
+            onChange={(v) => onEditFieldChange?.('artist', v)}
             placeholder={t('songcard.artist')}
             className="glass-input rounded-lg px-2 py-1 text-sm font-rajdhani text-white/80 outline-none w-full"
             style={EDIT_INPUT_STYLE}
