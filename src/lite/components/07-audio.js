@@ -20,6 +20,8 @@
     this.hitSoundBuffers = {}; this.disabled = false;
     /* HTML5 fallback (IE11): when true, BGM plays via <audio> element. */
     this.useHtml5 = false; this.htmlAudioEl = null;
+    /* 自然播完回调；pause/stop 不触发。 */
+    this.onBgmEnded = null;
   }
   /* decodeAudioData 两代签名：老 WebKit 只走回调，现代引擎返回 Promise，且**两者都会触发**。
    * 用 done 去重，否则 onLoad 会被调用两次。 */
@@ -150,6 +152,8 @@
   };
   LiteAudio.prototype.playHitSound = function (type) {
     if (this.useHtml5) return; /* no hit sounds in HTML5 mode (no Web Audio API) */
+    /* 0% 音效时不要创建 source / 走音频线程。 */
+    if (this.effectVolume <= 0) return;
     if (!this.ctx || !this.sfxGain || this.disabled) return;
     var cleanup = function (node) { try { if (node) node.disconnect(); } catch (e) {} };
     var buf = this.hitSoundBuffers[type];
@@ -198,6 +202,7 @@
    * init() runs here because callers are always inside a click handler, which is
    * the only place AudioContext creation/resume is allowed by autoplay policy. */
   LiteAudio.prototype.playUiSound = function () {
+    if (this.effectVolume <= 0) return;
     this.init();
     if (this.useHtml5) return; /* IE11: no Web Audio API → silent, but no error */
     if (!this.ctx || !this.sfxGain || this.disabled) return;
@@ -501,6 +506,11 @@
       if (this.htmlAudioEl) {
         try { this.htmlAudioEl.currentTime = Math.max(0, audioStartSec); } catch (e) {}
         this.htmlAudioEl.volume = this.musicVolume;
+        this.htmlAudioEl.onended = function () {
+          if (!self.isPlaying) return;
+          self.isPlaying = false;
+          if (self.onBgmEnded) self.onBgmEnded();
+        };
         /* Negative offset: the song is already partway, so start as soon as the
          * (possibly zero) shortened lead-in elapses instead of the full leadIn. */
         if (effLeadIn > 0) {
@@ -527,12 +537,20 @@
     var useBuffer = this.hasUploadedAudio && !this.forceSynth && this.bgmBuffer;
     var baseStart = this.ctx.currentTime + leadInSec - audioStartSec;
     if (useBuffer && this.bgmBuffer && this.bgmGain) {
-      this.bgmSource = this.ctx.createBufferSource(); this.bgmSource.buffer = this.bgmBuffer;
-      this.bgmSource.connect(this.bgmGain);
+      var src = this.ctx.createBufferSource(); src.buffer = this.bgmBuffer;
+      this.bgmSource = src;
+      src.connect(this.bgmGain);
+      src.onended = function () {
+        /* stop() 会先置空 bgmSource，因此这里只在自然播完时通知。 */
+        if (self.bgmSource !== src) return;
+        self.bgmSource = null;
+        self.isPlaying = false;
+        if (self.onBgmEnded) self.onBgmEnded();
+      };
       if (baseStart >= this.ctx.currentTime) {
-        this.bgmSource.start(baseStart, 0);
+        src.start(baseStart, 0);
       } else {
-        this.bgmSource.start(this.ctx.currentTime, audioStartSec);
+        src.start(this.ctx.currentTime, audioStartSec);
       }
     } else {
       this.startSynthesizedMusic(Math.max(0, audioStartSec), effLeadIn);

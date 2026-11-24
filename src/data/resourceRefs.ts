@@ -6,6 +6,7 @@
  * fetch / <img>，表现为 404 与「音频丢失回退合成音」。所有新增调用点都应走这里。
  */
 import { getCachedIdbUrl, getFile, resolveIdbUrl, storeFileDedup } from './idb';
+import { encodeUrlPath } from '../shared/urlPath';
 import type { SongItem, SongMediaOverrides } from '../types/beatmap';
 
 const BASE_URL = import.meta.env.BASE_URL;
@@ -16,8 +17,8 @@ export function refToFetchableUrl(ref?: string): string {
   if (ref.startsWith('idb://')) return getCachedIdbUrl(ref.slice('idb://'.length)) || '';
   // `embedded://` 是打进 JS 的内置谱面，没有可 fetch 的地址
   if (ref.startsWith('embedded://')) return '';
-  if (/^(https?:|blob:|data:)/.test(ref)) return ref;
-  return `${BASE_URL}${ref.replace(/^\//, '')}`;
+  if (/^(https?:|blob:|data:)/.test(ref)) return encodeUrlPath(ref);
+  return `${BASE_URL}${encodeUrlPath(ref.replace(/^\//, ''))}`;
 }
 
 /** 加载用：`idb://` → blob URL（异步读库），其余 → 可直接 fetch 的地址。 */

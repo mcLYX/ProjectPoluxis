@@ -130,13 +130,17 @@ let initialized = false;
 const listeners = new Set<() => void>();
 
 /**
- * capability.js 在检测到无 WebGL 时置位该标记（WebGL 已不再阻断进入完整版）。
- * 此时必须走 'lite'（2D Canvas 渲染器、不加载 three），否则 three.js 场景创建
- * 失败、游戏进不去——完整版在无 WebGL 设备上是可用的，只是渲染器不同。
+ * capability.js 在检测到无 WebGL2 时置位该标记（WebGL1-only 不阻断进入，但必须 Lite）。
+ * Three.js r163+ 只支持 WebGL2；Mali-400 这类 GLES2 设备若进 3D 会黑屏。
  */
-function hasNoWebGL(): boolean {
+function hasNoWebGL2(): boolean {
   if (typeof window === 'undefined') return false;
   return !!(window as unknown as { __POLUXIS_NO_WEBGL__?: boolean }).__POLUXIS_NO_WEBGL__;
+}
+
+/** UI 用：当前设备是否因缺少 WebGL2 被锁定在 Lite。 */
+export function isQualityLockedLite(): boolean {
+  return hasNoWebGL2();
 }
 
 function emit(): void {
@@ -155,9 +159,10 @@ export const qualityStore = {
     initialized = true;
     const persisted = readPersisted();
     const next: QualityState = { ...DEFAULT_QUALITY, ...persisted };
-    // 无 WebGL 时强制 2D 渲染器：覆盖持久化设置里的 3D 档位（该档位在此设备上
-    // 根本无法工作）。有 WebGL 时完全不改动用户设置。
-    if (hasNoWebGL()) next.qualityMode = 'lite';
+    // 无 WebGL2 时强制 2D 渲染器：覆盖持久化设置里的 3D 档位（该档位在此设备上
+    // 根本无法工作）。有 WebGL2 时完全不改动用户设置。
+    const lockedLite = hasNoWebGL2();
+    if (lockedLite) next.qualityMode = 'lite';
     // 已选预设（非「自定义」）的有效值回填到 custom*，使常驻展示与真实渲染一致；
     // 选定「自定义」时保留用户已存的 custom* 不变。
     if (next.qualityMode !== 'custom') {
@@ -168,11 +173,13 @@ export const qualityStore = {
         next.customParticles = p.customParticles;
         next.customDynamicLighting = p.customDynamicLighting;
         next.customHitEffects = p.customHitEffects;
-        next.customRenderScale = p.customRenderScale;
+        /* 渲染倍率对 Lite 的 2D canvas 同样有效：Lite 启动时保留持久化值，
+         * 不能被预设的 1.0 覆盖（否则刷新必回 100%）。其它画质仍按预设回填。 */
+        if (next.qualityMode !== 'lite') next.customRenderScale = p.customRenderScale;
       }
     }
     state = next;
-    // 回填（预设有效值）或强制覆盖（无 WebGL → lite）可能让实际状态偏离持久化值；
+    // 回填（预设有效值）或强制覆盖（无 WebGL2 → lite）可能让实际状态偏离持久化值；
     // 此时立即落盘，保持「常驻展示 = 真实渲染 = 下次启动」三者一致。
     for (const k of QUALITY_KEYS) {
       if (next[k] !== persisted[k]) {
@@ -191,16 +198,29 @@ export const qualityStore = {
   },
   /** 逐字段去重更新：无字段变化则不 emit（订阅组件不重渲染）。 */
   set: (patch: Partial<QualityState>): void => {
+    /* WebGL1-only 设备不允许切回 3D 档或打开 3D-only 自定义项；maxFps 仍可调整。
+     * 渲染倍率不是 3D-only：它同样作用于 Lite 的 2D canvas，所以必须在 Lite 预设
+     * 展开之后保留 patch / 当前值，否则滑杆会被强制弹回 100%。 */
+    const effective = hasNoWebGL2()
+      ? {
+          ...patch,
+          qualityMode: 'lite' as QualityMode,
+          ...PRESET_VALUES.lite,
+          customRenderScale: typeof patch.customRenderScale === 'number'
+            ? patch.customRenderScale
+            : state.customRenderScale,
+        }
+      : patch;
     let changed = false;
-    const keys = Object.keys(patch) as (keyof QualityState)[];
+    const keys = Object.keys(effective) as (keyof QualityState)[];
     for (const k of keys) {
-      if (state[k] !== patch[k]) {
+      if (state[k] !== effective[k]) {
         changed = true;
         break;
       }
     }
     if (!changed) return;
-    state = { ...state, ...patch };
+    state = { ...state, ...effective };
     writePersisted(state);
     emit();
   },

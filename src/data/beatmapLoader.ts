@@ -17,6 +17,7 @@ import {
 import { getLibraryVersion } from './libraryStore';
 import { readBodyWithProgress, type BodyProgress } from '../utils/bodyProgress';
 import { isAbsoluteRef } from '../utils/refs';
+import { encodeUrlPath } from '../shared/urlPath';
 import { getCurrentServer, type OnlineServer } from './onlineServers';
 
 // Local fallbacks (previously imported from removed modules)
@@ -131,9 +132,9 @@ export function resolveBeatmapUrl(url?: string): string {
     const id = url.slice('idb://'.length);
     return getCachedIdbUrl(id) || '';
   }
-  if (/^https?:\/\//.test(url) || url.startsWith('blob:')) return url;
+  if (/^https?:\/\//.test(url) || url.startsWith('blob:')) return encodeUrlPath(url);
   if (url.startsWith('embedded://')) return '';
-  return `${BASE_URL}${url.replace(/^\//, '')}`;
+  return `${BASE_URL}${encodeUrlPath(url.replace(/^\//, ''))}`;
 }
 
 /**
@@ -249,8 +250,8 @@ export async function resolveStoryboardUrl(
 function normalizeManifest(raw: unknown, baseUrl: string): BeatmapsManifest {
   const abs = (p?: unknown): string => {
     if (typeof p !== 'string' || !p) return '';
-    if (isAbsoluteRef(p)) return p;
-    return `${baseUrl}/${p.replace(/^\//, '')}`;
+    if (isAbsoluteRef(p)) return encodeUrlPath(p);
+    return `${baseUrl}/${encodeUrlPath(p.replace(/^\//, ''))}`;
   };
   const asStr = (v: unknown): string => (typeof v === 'string' ? v : '');
 

@@ -3,10 +3,10 @@ import { createPortal } from 'react-dom';
 import { cssVars } from '../utils/style';
 import { GlassDropdown } from './GlassDropdown';
 import { ChartData, NoteData, EventData, EventType, BpmPoint, EasingType, NoteType, SlideNodeData, NOTE_X_RANGE, NOTE_Y_RANGE, LayerData, NoteTrigger, TriggerAction } from '../types/game';
-import { exportChartJson, parseAndValidateChart } from '../utils/chartParser';
-import { countPlayableNotes, getMaxBeat, beatToSecondsMultiBpm } from '../utils/beatTime';
+import { exportChartJson } from '../utils/chartParser';
+import { countPlayableNotes, getMaxBeat, beatToSecondsMultiBpm, extractSpeedPoints } from '../utils/beatTime';
 import { EASING_TYPES, SCALAR_EASING_TYPES } from '../utils/easing';
-import { buildLayerTree, layerOffsetAt, noteLayerIdx } from '../utils/layers';
+import { buildLayerTree, layerOffsetAt, noteLayerIdx, layerSpeedTimeline } from '../utils/layers';
 import { flipBaseAlongScreen, SNAP_FREE_VALUE, isFreeSnap, roundCoord } from '../utils/editorCoords';
 import { isTriggerEventUnsupported } from '../shared/triggers';
 import { runBatchOp, resolveSelectedUnits, type BatchOp, type SelectedUnit } from '../utils/batchOps';
@@ -169,10 +169,9 @@ interface VisualChartEditorProps {
    */
   noteSpeed: number;
   onSetNoteSpeed: (n: number) => void;
-  onUploadAudioFile: (file: File) => Promise<void>;
+  /** 统一导入入口：音频 / JSON / zip 的类型识别与后续弹窗由 App 负责。 */
+  onImportFile: (file: File) => Promise<void>;
   onExitEditor: () => void;
-  /** 导入 JSON 前的未保存检查；返回 false 时取消导入。 */
-  onBeforeImportJson?: () => Promise<boolean> | boolean;
   /** 保存到本地：将当前谱面写入本地库（覆盖原谱面或存入 Editor 专辑）。 */
   onSaveToLocal?: () => void;
   /**
@@ -241,25 +240,40 @@ function NumField({
       setText(value == null ? '' : String(value));
     }
   }, [value]);
+  /* HTML number input 在部分 WebView 里会把 `1.` / `.` 这类中间态吞掉，
+   * 导致想输入 1.2 时变成 12。改用 text + inputMode：本地只接受数字草稿，
+   * 有效值即时提交，非法中间态保留在输入框里等用户继续输入。 */
+  const isNumericDraft = (s: string): boolean => s === '' || /^-?\d*\.?\d*$/.test(s);
+  const parseDraft = (s: string): number | null => {
+    if (!isNumericDraft(s) || s === '' || s === '-' || s === '.' || s === '-.') return null;
+    const n = Number(s);
+    return Number.isFinite(n) ? n : null;
+  };
+  const inputMode: 'decimal' | 'numeric' = step === 'any'
+    || (typeof step === 'number' && step < 1)
+    || (typeof step === 'string' && step.indexOf('.') >= 0)
+    ? 'decimal' : 'numeric';
+
   return (
     <input
       ref={ref}
-      type="number"
-      step={step}
-      min={min}
-      max={max}
+      type="text"
+      inputMode={inputMode}
+      autoComplete="off"
+      spellCheck={false}
       value={text}
       placeholder={placeholder}
       onChange={(e) => {
-        const raw = e.target.value;
+        const raw = e.target.value.replace(',', '.');
+        if (!isNumericDraft(raw)) return;
         setText(raw);
-        if (raw === '') { onCommit(null); return; }
-        const n = parseFloat(raw);
-        if (!Number.isNaN(n)) onCommit(n);
+        const n = parseDraft(raw);
+        /* 空串交给调用方表示“缺省/回退”；`1.` / `-` 这类中间态只留草稿，不提交。 */
+        if (raw === '') onCommit(null);
+        else if (n !== null) onCommit(n);
       }}
       onBlur={() => {
-        const n = parseFloat(text);
-        let v = Number.isNaN(n) ? null : n;
+        let v = parseDraft(text);
         /* 离开输入框时把越界值夹回 [min, max]：输入过程中允许逐字符提交（便于重打），
          * 但失焦后字段必须落在合法区间，不能把 999 这种值留在界面上。 */
         if (v !== null) {
@@ -277,6 +291,7 @@ function NumField({
           }
         }, 0);
       }}
+      onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
       className={className}
     />
   );
@@ -1052,6 +1067,33 @@ const LiveBeatGate: React.FC<{ children: (beat: number) => React.ReactNode }> = 
   return <>{children(beat)}</>;
 };
 
+/** 图层水印单独订阅播放头，避免全编辑器随预览每帧重渲染。 */
+const LayerWatermark: React.FC<{
+  name: string;
+  tree: ReturnType<typeof buildLayerTree>;
+  layerIdx: number;
+  speedPoints: Array<{ timeSec: number; speed: number }>;
+}> = ({ name, tree, layerIdx, speedPoints }) => {
+  const { timeSec } = usePlayhead();
+  const off = layerOffsetAt(tree, layerIdx, timeSec);
+  let speed = 1;
+  for (const p of speedPoints) {
+    if (p.timeSec <= timeSec) speed = p.speed;
+    else break;
+  }
+  return (
+    <div className="text-right">
+      <div className="whitespace-nowrap overflow-hidden text-ellipsis max-w-[70vw] font-black leading-[1.25] tracking-tight text-white/[0.08]"
+        style={{ fontSize: 'clamp(2.2rem, 6vw, 4.5rem)' }}>
+        {name}
+      </div>
+      <div className="mt-0.5 font-mono font-bold leading-tight text-white/[0.13] text-[clamp(0.8rem,1.7vw,1.3rem)]">
+        ({off.x.toFixed(1)}, {off.y.toFixed(1)}) {speed.toFixed(1)}x
+      </div>
+    </div>
+  );
+};
+
 /* 时间轴拖拽条已由 EditorHeatScrubber（热力直方图）取代。 */
 
 export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
@@ -1087,9 +1129,8 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
   onSetPxPerBeat,
   noteSpeed,
   onSetNoteSpeed,
-  onUploadAudioFile,
+  onImportFile,
   onExitEditor,
-  onBeforeImportJson,
   onSaveToLocal,
   onAttachMedia,
   onExportZip,
@@ -2063,31 +2104,14 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     );
   };
 
-  const handleAudioUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      try {
-        await onUploadAudioFile(e.target.files[0]);
-        setFileError(null);
-      } catch (err) {
-        setFileError(err instanceof Error ? err.message : t('editor.audioDecodeError'));
-      }
-    }
-  };
-
-  const handleChartUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    // 允许再次选同一个文件；未保存提示取消时也不会卡住 input 状态。
+    // 允许再次选同一个文件；弹窗取消后 input 也不会卡住。
     e.target.value = '';
     if (!file) return;
     try {
-      if (onBeforeImportJson && !(await onBeforeImportJson())) return;
-      const res = parseAndValidateChart(await file.text());
-      if (res.valid && res.chart) {
-        onUpdateChart(res.chart, { reset: true, labelKey: 'editor.historyImport' });
-        setFileError(null);
-      } else {
-        setFileError(res.error || t('editor.fileParseError'));
-      }
+      await onImportFile(file);
+      setFileError(null);
     } catch (err) {
       setFileError(err instanceof Error ? err.message : t('editor.fileParseError'));
     }
@@ -2275,18 +2299,26 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
         ? t('editor.layer.defaultRoot')
         : layerList.find((l) => l.id === editorLayerId)?.name || editorLayerId;
 
+  const layerWatermarkData = useMemo(() => {
+    if (editorLayerId === null) return null;
+    const idx = noteLayerIdx(layerTreeNow, { layerId: editorLayerId || undefined });
+    return { idx, speedPoints: layerSpeedTimeline(layerTreeNow, idx, extractSpeedPoints(chart)) };
+  }, [chart, editorLayerId, layerTreeNow]);
+
   return (
     <div className="absolute inset-0 pointer-events-none z-20 font-rajdhani select-none">
       {/* 当前隔离图层水印：右上角高透明大字，3D / 2D 视图共用（属于编辑器 UI 层，
           与具体画布无关）。不拦截任何指针事件。 */}
       {/* leading 必须 ≥ 1：本元素带 overflow-hidden（ellipsis 需要），行高小于字号
           时中文字形上下会被裁掉——之前水印顶部缺一块就是这个原因。 */}
-      {isolatedLayerName && (
-        <div
-          className="absolute top-3 right-5 z-0 pointer-events-none select-none whitespace-nowrap overflow-hidden text-ellipsis max-w-[70vw] font-black leading-[1.25] tracking-tight text-white/[0.08]"
-          style={{ fontSize: 'clamp(2.2rem, 6vw, 4.5rem)' }}
-        >
-          {isolatedLayerName}
+      {isolatedLayerName && layerWatermarkData && (
+        <div className="absolute top-3 right-5 z-0 pointer-events-none select-none">
+          <LayerWatermark
+            name={isolatedLayerName}
+            tree={layerTreeNow}
+            layerIdx={layerWatermarkData.idx}
+            speedPoints={layerWatermarkData.speedPoints}
+          />
         </div>
       )}
       {/* 1. Collapsible Left Sidebar */}
@@ -2820,7 +2852,31 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                 <span className="flex items-center gap-1.5"><FileDown size={12} /> {t('editor.importExport')}</span>
                 <span className="text-cyan-300/80">{sectionOpen.importExport ? '−' : '+'}</span>
               </button>
-              {sectionOpen.importExport && <div className="p-3 space-y-1.5 border-t border-white/10">{fileError && <div className="text-red-400 text-[10px]">{fileError}</div>}<label className="block w-full text-center py-1.5 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 cursor-pointer font-bold"><Upload size={12} className="inline mr-1" /> {t('editor.importAudio')}<input type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac" onChange={handleAudioUpload} className="hidden" /></label><label className="block w-full text-center py-1.5 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 cursor-pointer font-bold"><Upload size={12} className="inline mr-1" /> {t('editor.importChartJson')}<input type="file" accept=".json,application/json" onChange={handleChartUpload} className="hidden" /></label><button onClick={handleDownloadJson} className="w-full py-1.5 rounded glass-btn-primary glass-btn-primary-soft font-bold transition cursor-pointer"><Download size={12} className="inline mr-1" /> {t('editor.exportJson')}</button>{onExportZip && <><button onClick={handleExportZip} disabled={exportingZip} className="w-full py-1.5 rounded glass-btn-primary glass-btn-primary-soft font-bold transition cursor-pointer disabled:opacity-50 disabled:cursor-wait"><Download size={12} className="inline mr-1" /> {exportingZip ? t('songcard.loading') : t('editor.exportZip')}</button><p className="text-[10px] text-white/40 leading-snug">{t('editor.exportZipHint')}</p></>}</div>}
+              {sectionOpen.importExport && (
+                <div className="p-3 space-y-1.5 border-t border-white/10">
+                  {fileError && <div className="text-red-400 text-[10px]">{fileError}</div>}
+                  <label className="block w-full text-center py-1.5 rounded glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 cursor-pointer font-bold">
+                    <Upload size={12} className="inline mr-1" /> {t('editor.importFile')}
+                    <input
+                      type="file"
+                      accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac,.webm,.json,application/json,.zip,application/zip"
+                      onChange={handleImportFile}
+                      className="hidden"
+                    />
+                  </label>
+                  <button onClick={handleDownloadJson} className="w-full py-1.5 rounded glass-btn-primary glass-btn-primary-soft font-bold transition cursor-pointer">
+                    <Download size={12} className="inline mr-1" /> {t('editor.exportJson')}
+                  </button>
+                  {onExportZip && (
+                    <>
+                      <button onClick={handleExportZip} disabled={exportingZip} className="w-full py-1.5 rounded glass-btn-primary glass-btn-primary-soft font-bold transition cursor-pointer disabled:opacity-50 disabled:cursor-wait">
+                        <Download size={12} className="inline mr-1" /> {exportingZip ? t('songcard.loading') : t('editor.exportZip')}
+                      </button>
+                      <p className="text-[10px] text-white/40 leading-snug">{t('editor.exportZipHint')}</p>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* === 附加内容（图片 / 视频 / 故事板挂载，原属「导入与导出」） === */}

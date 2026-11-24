@@ -237,37 +237,33 @@ export default defineConfig({
   },
   base: "./",
   // 颜色回退：oklch()/color-mix() → rgb()/rgba()（见上方两个 PostCSS 插件注释）。
-  // 目标浏览器（如 Chrome 99，不支持 oklch/color-mix）会命中前面的 sRGB 回退值。
+  // 目标浏览器（Chromium 99 / Safari 15.4，不支持 oklch/color-mix）会命中前面的 sRGB 回退值。
   css: {
     postcss: {
       plugins: [oklchFallbackPlugin(), colorMixFallbackPlugin()],
     },
   },
-  // 产物语法目标：es2019（≈ Chrome 73）。
-  // 之前未设置 → 用默认的 'modules'（chrome87 基线），产物里保留 ES2020 语法
-  // （可选链 ?. / 空值合并 ?? 等），老 Chrome 直接解析失败、整个 module 一行都
-  // 跑不了，于是"支持 ES6+WebGL 却打不开完整版"。Vite 8 改用 Rolldown/Oxc 转译，
-  // 由 build.target 与 optimizeDeps 的 target 共同控制降级到 es2019，失败模式从
-  // "无法检测的解析错误"变成"可以检测的 API 缺失"。
-  // optimizeDeps 改用 Rolldown 预打包依赖，目标同样降到 es2019（dev 旧浏览器兼容）。
+  // 产物语法目标：Chromium 99+ / Safari 15.4+（iOS 15.4+）。
+  // 这两个版本是同代基线，均原生支持可选链 / 空值合并等 ES2020 语法；
+  // 显式声明 target 避免 Vite 默认 'modules' 基线随版本漂移。
+  // capability.js 的 canary 与这里保持一致。
+  // optimizeDeps 用 Rolldown 预打包依赖，dev 也按 es2020 输出。
   // 注：Vite 8 废弃 optimizeDeps.esbuildOptions，改用 optimizeDeps.rolldownOptions。
   // rolldown 1.2.11 起 `output.target` 从类型中移除，代码降级改走顶层
   // `transform.target`（oxc transformer，最低 es2015）。
   optimizeDeps: {
     rolldownOptions: {
-      transform: { target: "es2019" },
+      transform: { target: "es2020" },
     },
   },
   build: {
-    target: "es2019",
+    target: ["chrome99", "safari15.4", "ios15.4"],
     // CSS 目标浏览器（Lightning CSS 据此补前缀 / 降级）。
-    // ⚠️ 不能只写 chrome73：iOS Safari 直到 18 才支持**无前缀**的 backdrop-filter，
-    // 老 iOS 只认 -webkit-backdrop-filter；而单独写 chrome73 时 Lightning CSS 判定
-    // 目标浏览器都支持无前缀版本 → 产物里一个 -webkit- 都没有 → iOS 玻璃 UI 不磨砂
-    // （历史上的反向坑：手写 -webkit- 而不带目标时会被折叠，退化成安卓不磨砂）。
-    // 加上 safari/ios 目标后，Lightning CSS 会同时输出 `-webkit-backdrop-filter`
-    // 与标准 `backdrop-filter` 两条声明，iOS 与桌面/安卓都正确。
-    cssTarget: ["chrome73", "edge100", "firefox103", "safari13", "ios13"],
+    // ⚠️ 不能只写 chrome99：iOS Safari 直到 18 才支持**无前缀**的 backdrop-filter，
+    // Safari 15.4 只认 -webkit-backdrop-filter；单独写 chrome99 时 Lightning CSS
+    // 会判定目标都支持无前缀版本 → 产物里没有 -webkit- → iOS 玻璃 UI 不磨砂。
+    // 保留 safari/ios 15.4 目标，并由 src/index.css 手写前缀兜底。
+    cssTarget: ["chrome99", "edge99", "firefox100", "safari15.4", "ios15.4"],
     assetsDir: "assets",
     chunkSizeWarningLimit: 1500,
     rolldownOptions: {

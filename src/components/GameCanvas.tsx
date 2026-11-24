@@ -5,7 +5,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ChartData, ResolvedEvent, JudgementFeedback, JudgementType, NoteType, EasingType, SkinTextureSet } from '../types/game';
 import type { JudgeProjector, StoryboardPointerBridge, StoryboardRawPointer } from '../types/storyboard';
 import { getScrollDistance, secondsToBeatMultiBpm } from '../utils/beatTime';
-import { getChartRuntime, speedAt, updateLayerCurDist, layerDistAt, type PreparedNote } from '../utils/chartRuntime';
+import { getChartRuntime, speedAt, updateLayerCurDist, layerDistAt, appendVisibleLayerCandidates, type PreparedNote } from '../utils/chartRuntime';
 import { buildLayerTree, layerOffsetAt, layerOffsetAtInto, layerColorAt, noteLayerIdx, type LayerTree } from '../utils/layers';
 import { resolveTriggerEvents, isTriggerEventUnsupported } from '../shared/triggers';
 import { createFrameGate } from '../utils/frameLimiter';
@@ -1029,6 +1029,11 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
    *  frame's window. The notes array identity is stored so a chart change
    *  (which clears meshes via resetPlayState) invalidates the stale window. */
   const lastWindowRef = useRef<{ firstIdx: number; lastIdx: number; notes: PreparedNote[] | null }>({ firstIdx: 0, lastIdx: 0, notes: null });
+  /** 负速单层快速窗口：候选下标缓冲、去重戳与候选集合（原地复用，零逐帧分配）。 */
+  const negativeStampRef = useRef<Int32Array | null>(null);
+  const negativeCandRef = useRef<Int32Array | null>(null);
+  const negativeCandSetRef = useRef<Set<PreparedNote>>(new Set());
+  const negativeFrameRef = useRef(0);
   const touchTrackRef = useRef<Map<string, TouchJudgeState>>(new Map());
   const slideStateRef = useRef<Map<string, SlideRt>>(new Map());
 
@@ -1392,26 +1397,34 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     });
   };
 
-  /** Force-hide every mesh owned by a note (tap/touch group + projection, or
-   *  all slide node groups + their projections + all pipes). Used by the
-   *  window-cleanup pass to retire notes that have fallen outside the current
-   *  frame's sliding window — otherwise the windowed render loop never visits
-   *  them and they'd keep their last-frame `visible = true`. */
-  const hideNoteMeshes = (note: PreparedNote) => {
+  /** 音符离开当前窗口后彻底退役其网格，而不是只设 `visible=false`。
+   *  隐藏对象仍留在 `scene.children` 里，Three 每帧仍会遍历到；长谱后期会累积成
+   *  O(总音符数) 的固定开销（Bloom 还要再走一遍）。窗口清理阶段每帧只退役少量
+   *  离窗音符，后续若 seek 回该区间，渲染循环会按需重建。 */
+  const retireNoteMeshes = (note: PreparedNote) => {
     if (note.type === 'slide') {
       const sm = slideMeshesRef.current.get(note.id);
       if (!sm) return;
       for (const nd of sm.nodes) {
-        nd.group.visible = false;
-        if (nd.proj) nd.proj.visible = false;
+        nd.group.removeFromParent();
+        if (nd.proj) nd.proj.removeFromParent();
+        disposeGroup(nd.group);
+        if (nd.proj) disposeGroup(nd.proj);
       }
-      for (const p of sm.pipes) p.mesh.visible = false;
+      for (const p of sm.pipes) {
+        p.mesh.removeFromParent();
+        if (!isSharedGeo(p.geo)) p.geo.dispose();
+        p.mat.dispose();
+      }
+      slideMeshesRef.current.delete(note.id);
     } else {
       const entry = noteMeshesRef.current.get(note.id);
-      if (entry) {
-        entry.group.visible = false;
-        entry.projectionGroup.visible = false;
-      }
+      if (!entry) return;
+      entry.group.removeFromParent();
+      entry.projectionGroup.removeFromParent();
+      disposeGroup(entry.group);
+      disposeGroup(entry.projectionGroup);
+      noteMeshesRef.current.delete(note.id);
     }
   };
 
@@ -1619,6 +1632,8 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   // 长任务），正是"每次点击停顿 + 音频/谱面连动停"的根因。此处仅在 ResizeObserver
   // 触发时低频更新（一次 layout 读），触摸路径零同步 layout。
   const containerRectRef = useRef<DOMRect | null>(null);
+  /** 由 3D setup effect 注入：按当前容器尺寸重算 renderer/camera/composer。 */
+  const resizeRendererRef = useRef<() => void>(() => {});
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -1632,6 +1647,9 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
         scheduled = false;
         const visible = el.clientWidth > 0 && el.clientHeight > 0;
         containerRectRef.current = el.getBoundingClientRect();
+        /* 尺寸变化也要重测（旋屏/宿主容器变化不一定是 hidden→visible 边沿）；
+         * 0 尺寸时由 resizeRenderer 自己 guard，不会把 canvas 钉成小块。 */
+        resizeRendererRef.current();
         if (visible && !wasVisible) setVpKey((k) => k + 1);
         wasVisible = visible;
       });
@@ -1695,12 +1713,16 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     // Per-material clipping planes drive the slide-pipe "clip at the judgement
     // plane" behaviour (and the editor far-plane trim) without rebuilding geometry.
     renderer.localClippingEnabled = true;
-    renderer.setSize(w, h);
+    // CSS 尺寸交给容器（100%），Three 只管 drawing buffer；避免 resize 时把内联
+    // width/height 写成转屏瞬间读到的旧值/0，导致画布只剩一小块。
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
     // 渲染倍率（分辨率缩放）：>1 超采样更清晰但更耗 GPU，<1 降分辨率换帧率。
     // 上限 1.5→1.25：HarmonyOS 平板（Kirin 9000wm，dpr≥2）上 2x 屏原先会渲染到
     // 1.5× 像素，约 30% 像素量用于超采样。降至 1.25 在弱 GPU 上显著减轻 fill-rate
     // 压力，视觉清晰度仍足够；renderScale（低画质 0.75）继续叠加。
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25) * renderScaleRef.current);
+    renderer.setSize(w, h, false);
     // Remove any previous canvas without touching other DOM children (text overlays, etc.)
     const existingCanvas = container.querySelector('canvas');
     if (existingCanvas) existingCanvas.remove();
@@ -2063,28 +2085,44 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       ultraLightPoolRef.current = [];
     }
 
-    const onResize = () => {
-      if (!containerRef.current || !rendererRef.current || !cameraRef.current) return;
+    let resizeDisposed = false;
+    const applyViewportSize = () => {
+      if (resizeDisposed || !containerRef.current || !rendererRef.current || !cameraRef.current) return;
       const ww = containerRef.current.clientWidth; const hh = containerRef.current.clientHeight;
-      cameraRef.current.aspect = ww / hh;
-      const dd = fitCameraDistance(ww / hh);
+      /* 旋屏/回前台瞬间容器可能暂时是 0×0；此时保留上一份正确尺寸，等下一次重测。
+       * 绝不把 0 喂给 setSize —— Three 默认会同步写内联 CSS，把画布钉成小块。 */
+      if (ww <= 0 || hh <= 0) return;
+      containerRectRef.current = containerRef.current.getBoundingClientRect();
+      const aspect = ww / hh;
+      cameraRef.current.aspect = aspect;
+      const dd = fitCameraDistance(aspect);
       cameraRef.current.position.set(0, CAMERA_AXIS_Y, dd);
       cameraRef.current.lookAt(0, CAMERA_AXIS_Y, 0);
-      cameraRef.current.updateProjectionMatrix(); rendererRef.current.setSize(ww, hh);
-      if (composerRef.current) {
-        composerRef.current.setSize(ww, hh);
-      }
+      cameraRef.current.updateProjectionMatrix();
+      rendererRef.current.setPixelRatio(Math.min(window.devicePixelRatio, 1.25) * renderScaleRef.current);
+      rendererRef.current.setSize(ww, hh, false);
+      if (composerRef.current) composerRef.current.setSize(ww, hh);
       // SelectiveBloom resources must track canvas size too.
       if (bloomComposerRef.current) {
         const bc = bloomComposerRef.current;
         bc.bloomRT.setSize(ww, hh);
         bc.bloomPass.setSize(ww, hh);
-        // Keep bloom camera in sync with main camera (aspect / fov).
-        bc.bloomCam.aspect = ww / hh;
+        bc.bloomCam.aspect = aspect;
         bc.bloomCam.updateProjectionMatrix();
       }
     };
-    window.addEventListener('resize', onResize);
+    resizeRendererRef.current = applyViewportSize;
+    /* 转屏/回前台时 resize 可能早于最终布局，也可能根本不发；延迟再测两次兜底。 */
+    const onViewportChanged = () => {
+      applyViewportSize();
+      requestAnimationFrame(() => { if (!resizeDisposed) applyViewportSize(); });
+      window.setTimeout(() => { if (!resizeDisposed) applyViewportSize(); }, 80);
+    };
+    window.addEventListener('resize', onViewportChanged);
+    window.addEventListener('orientationchange', onViewportChanged);
+    window.addEventListener('pageshow', onViewportChanged);
+    window.addEventListener('focus', onViewportChanged);
+    document.addEventListener('visibilitychange', onViewportChanged);
     // Single-chain render loop guarded by a `runningRef` token. The loop only
     // keeps scheduling itself while the token is true AND the viewport is
     // active; flipping the token false makes any live chain self-terminate on
@@ -2135,10 +2173,16 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       }
     }, 400);
     return () => {
+      resizeDisposed = true;
+      resizeRendererRef.current = () => {};
       cancelAnimationFrame(animIdRef.current);
       clearInterval(watchdog);
       runningRef.current = false;
-      window.removeEventListener('resize', onResize);
+      window.removeEventListener('resize', onViewportChanged);
+      window.removeEventListener('orientationchange', onViewportChanged);
+      window.removeEventListener('pageshow', onViewportChanged);
+      window.removeEventListener('focus', onViewportChanged);
+      document.removeEventListener('visibilitychange', onViewportChanged);
       if (projectorRef) projectorRef.current = null;
       // 同理清画布回写：否则渲染器卸载后宿主仍会抓一个已脱离文档的旧画布
       if (gameCanvasRef) gameCanvasRef.current = null;
@@ -2764,19 +2808,24 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     return JUDGE_Z - (noteDist - (d.layerCurDist[li] ?? 0)) * d.unitPerSecond;
   };
 
+  /** 合成位置：图层偏移后的音符坐标。抽成具名函数供 judgeCtx 与 touchEnv 共用，
+   *  避免从 `JudgeSystemContext`（该字段可选）读回时被 TS 推成 `| undefined`。 */
+  const effectivePos = (n: PreparedNote): { x: number; y: number } => {
+    const off = offOf(n);
+    return off.x === 0 && off.y === 0 ? n : { x: n.x + off.x, y: n.y + off.y };
+  };
+
   const judgeCtx: JudgeSystemContext = {
     sceneRef, groupsRef, sizeScaleRef, defaultSkinJudgeWidthRef, activeBurstsRef,
     allowHitEffectsRef, speedRef, particleSpriteRef, shatterSystemsRef,
-    isEditorModeRef, judgedNotesRef, judgedCountRef, chartRef,
+    isEditorModeRef, judgedNotesRef, judgedCountRef, totalNotesRef, chartRef,
+    currentNoteColorRef,
     onJudgementRef, slideStateRef, playStartTimeRef, pointersRef, autoPlayRef,
     resolvedRef, isPlayingRef, isPausedRef, gameTimeRef, activeToolRef,
     onPlaceEditorNoteRef, onSelectEditorNoteRef, isDraggingRef,
     isMultiSelectRef, multiDragUnitsRef, multiDragGrabIdRef, clickSelectedRef,
     getAllNodes: getAllNodesEff,
-    getEffectivePos: (n: PreparedNote) => {
-      const off = offOf(n);
-      return off.x === 0 && off.y === 0 ? n : { x: n.x + off.x, y: n.y + off.y };
-    },
+    getEffectivePos: effectivePos,
     pointerAtDepth,
     noteDepthAt,
     dispatchNoteTrigger,
@@ -2815,7 +2864,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
 
   /** touch 逐帧判定（processTouchCore）的环境面：合成位置 + 活跃指针查询（悬停触发）。 */
   const touchEnv: TouchJudgeEnv<PreparedNote> = {
-    getEffectivePos: judgeCtx.getEffectivePos,
+    getEffectivePos: effectivePos,
     isAnyPointerInside,
   };
 
@@ -2939,7 +2988,8 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   };
 
   const tick = () => {
-    lastTickPerfRef.current = performance.now();
+    const tickStart = performance.now();
+    lastTickPerfRef.current = tickStart;
     const scene = sceneRef.current; const camera = cameraRef.current; const renderer = rendererRef.current;
     if (!scene || !camera || !renderer) return;
     // 音频时钟**真正在走**才算在播：开局 App 会先把 gameState 置为 'playing'、等首帧
@@ -3310,16 +3360,17 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     const spawnLimit = -renderDistRef.current;
     const vScale = sizeScaleRef.current;
 
-    // Determine the note index range to process this frame.
-    // - Normal case (all speeds >= 0): use a time-based sliding window for O(log N)
-    //   lookup + O(visible) processing — the standard optimisation for rhythm games.
-    // - 含非正流速（负/零，含图层自身）：时间序不再等于空间序，时间窗/距离窗都可能
-    //   漏掉倒流或冻结在可见区的音符，直接退化为全谱遍历。
+    // Determine the note set to process this frame.
+    // - Normal case (all speeds >= 0): time-based sliding window, O(log N) lookup.
+    // - 非正流速且单层：时间窗（判定）∪ 距离窗（渲染）两个有序区间；用戳去重后
+    //   只遍历并集，避免整谱扫描。
+    // - 多图层自身负速：各层距离空间不同源，仍保守全谱遍历。
     const hasNegativeSpeed = runtimeRef.current.hasNegativeSpeed;
 
-    // 正流速走时间窗连续区间 [firstIdx, lastIdx)；非正流速走全谱 [0, notes.length)。
     let firstIdx = 0;
     let lastIdx = notes.length;
+    let winOrder: Int32Array | null = null;
+    let negativeWindowed = false;
 
     if (!hasNegativeSpeed) {
       // Sliding window: only iterate notes whose time falls within
@@ -3361,18 +3412,77 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       }
       lastIdx = lo;
     } else {
-      /* 非正流速（含图层自身）下，时间序与空间序不再一致，且各图层有各自的
-       * 距离曲线：统一的时间窗/距离窗都可能漏掉倒流或冻结在可见区的音符。
-       * 这里保守地全谱遍历，逐帧 vis 只按 Z 带（游玩再加 !judged）决定显示。 */
-      firstIdx = 0;
-      lastIdx = notes.length;
+      const rt = runtimeRef.current;
+      /* 负速时按图层各自的 scrollDist 索引二分；多图层不再整谱扫描。 */
+      if (rt.notesByLayerDist && unitPerSecond > 0) {
+        let stamp = negativeStampRef.current;
+        if (!stamp || stamp.length !== notes.length) {
+          stamp = new Int32Array(notes.length);
+          negativeStampRef.current = stamp;
+        }
+        let cand = negativeCandRef.current;
+        if (!cand || cand.length < notes.length) {
+          cand = new Int32Array(notes.length);
+          negativeCandRef.current = cand;
+        }
+        const candSet = negativeCandSetRef.current;
+        candSet.clear();
+        const frame = ++negativeFrameRef.current;
+        let count = 0;
+        const push = (idx: number): void => {
+          if (stamp![idx] === frame) return;
+          stamp![idx] = frame;
+          cand![count++] = idx;
+          candSet.add(notes[idx]);
+        };
+
+        // 判定候选：时间窗（负速不影响判定语义）。未来侧 0.5s 足够覆盖提前扫。
+        const pastThreshold = curTime - (0.3 + maxSlideSpanRef.current);
+        const futureThreshold = curTime + 0.5;
+        let lo = 0;
+        let hi = notes.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (notes[mid].timeSec < pastThreshold) lo = mid + 1;
+          else hi = mid;
+        }
+        const judgeFirst = lo;
+        lo = judgeFirst;
+        hi = notes.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (notes[mid].timeSec <= futureThreshold) lo = mid + 1;
+          else hi = mid;
+        }
+        for (let i = judgeFirst; i < lo; i++) push(i);
+
+        const beforeRender = count;
+        const next = appendVisibleLayerCandidates(
+          rt, layerCurDist, unitPerSecond, spawnLimit, 6, cand, stamp, frame, count,
+        );
+        if (next >= 0) {
+          count = next;
+          for (let k = beforeRender; k < count; k++) candSet.add(notes[cand[k]]);
+          firstIdx = 0;
+          lastIdx = count;
+          winOrder = cand;
+          negativeWindowed = true;
+        } else {
+          firstIdx = 0;
+          lastIdx = notes.length;
+        }
+      } else {
+        firstIdx = 0;
+        lastIdx = notes.length;
+      }
     }
 
-    // ---- Window cleanup: hide notes that were visible last frame but have
+    // ---- Window cleanup: retire notes that were visible last frame but have
     // fallen outside this frame's window. The windowed loop below only visits
     // [firstIdx, lastIdx), so without this pass a note that leaves the window
     // (e.g. after a big seek by dragging the editor progress bar) keeps its
-    // last-frame `visible = true` and lingers on screen as a ghost note.
+    // last-frame meshes in the scene. Retiring (remove + dispose) instead of
+    // merely hiding keeps the scene graph at O(visible window), not O(all notes).
     // Leftover = old_window \ new_window = two contiguous index runs:
     //   left run  [lw.firstIdx, min(lw.lastIdx, firstIdx))  when lw.firstIdx < firstIdx
     //   right run [max(lw.firstIdx, lastIdx), lw.lastIdx)   when lastIdx < lw.lastIdx
@@ -3386,11 +3496,11 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       if (lw.notes === notes && lw.lastIdx > lw.firstIdx) {
         if (lw.firstIdx < firstIdx) {
           const end = lw.lastIdx < firstIdx ? lw.lastIdx : firstIdx;
-          for (let i = lw.firstIdx; i < end; i++) hideNoteMeshes(notes[i]);
+          for (let i = lw.firstIdx; i < end; i++) retireNoteMeshes(notes[i]);
         }
         if (lastIdx < lw.lastIdx) {
           const start = lw.firstIdx > lastIdx ? lw.firstIdx : lastIdx;
-          for (let i = start; i < lw.lastIdx; i++) hideNoteMeshes(notes[i]);
+          for (let i = start; i < lw.lastIdx; i++) retireNoteMeshes(notes[i]);
         }
       }
       // 原地改字段：原实现每帧 new 一个对象（120fps 下 GC 压力放大约 2.4×）。
@@ -3406,7 +3516,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     _visSlidePipes.length = 0;
     const iterTotal = lastIdx - firstIdx;
     for (let q = 0; q < iterTotal; q++) {
-      const note = notes[firstIdx + q];
+      const note = winOrder === null ? notes[firstIdx + q] : notes[winOrder[firstIdx + q]];
       /* 有效音符色：note.color → 图层色（就近继承 / 图层内 note_color_change）→ 全局 */
       const noteEffectiveColor = note.color || (layerTree ? layerColorAt(layerTree, layerIdxOf(note), curTime, colorHex) : colorHex);
 
@@ -3418,10 +3528,22 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
         if (playing && !isEditorModeRef.current) {
           processSlide(note, curTime);
         }
+        // 只有至少一个节点落在渲染深度带内才建网格。负速候选是“时间窗 ∪ 距离窗”，
+        // 时间窗里未进画面的 slide 若也 ensure，会每帧创建又退役，造成明显抖动。
+        const nliPre = note.layerIdx;
+        let anyNodeInBand = false;
+        for (let i = 0; i < allNodes.length; i++) {
+          const nd = (allNodes[i] as { scrollDist?: number }).scrollDist;
+          const nodeDist = nd !== undefined
+            ? nd
+            : layerDistAt(runtimeRef.current, nliPre, allNodes[i].timeSec);
+          const z = -(nodeDist - layerCurDist[nliPre]) * unitPerSecond;
+          if (z >= spawnLimit && z <= 6) { anyNodeInBand = true; break; }
+        }
         // 非激活态（已退出菜单/结算，非 播放/暂停/编辑器）时绝不重建 slide 网格：
         // resetPlayState 已移除旧网格，这里若再次 ensure 会每帧 scene.add 新对象，
         // 既泄漏又让投影在 tick 残帧中被重新点亮（皮肤投影尤其明显）。
-        const sm = (playing || isPausedRef.current || isEditorModeRef.current)
+        const sm = (anyNodeInBand && (playing || isPausedRef.current || isEditorModeRef.current))
           ? ensureSlideMeshes(note, noteEffectiveColor)
           : slideMeshesRef.current.get(note.id) ?? null;
         if (!sm) continue;
@@ -3851,6 +3973,23 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
           if (dt > HIT_WINDOW_MS) commitJudgement(note, 'Miss', dt);
         }
       }
+    }
+
+    /* 负速快速窗口不会访问窗口外对象；若仍按旧帧的 visible 保留，就会留下幽灵
+     * 音符。这里按候选集合扫一遍活跃网格：不在候选内的直接退役。
+     * 候选内的隐藏网格（刚判定/暂时不在深度带）保留到离开候选，避免逐帧重建。
+     * 活跃网格数量本身已由窗口清理限制在 O(可见窗口)，因此这次扫描是 O(可见)。 */
+    if (negativeWindowed) {
+      const candSet = negativeCandSetRef.current;
+      const notesById = noteIndexRef.current;
+      noteMeshesRef.current.forEach((_, id) => {
+        const n = notesById.get(id);
+        if (n && !candSet.has(n)) retireNoteMeshes(n);
+      });
+      slideMeshesRef.current.forEach((_, id) => {
+        const n = notesById.get(id);
+        if (n && !candSet.has(n)) retireNoteMeshes(n);
+      });
     }
 
     // 300ms judgement feedback bursts

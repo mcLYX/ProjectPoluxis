@@ -5,8 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#0b1120">
   <!-- Browser capability classes — replaces IE conditional comments.
-       IE exposes a numeric documentMode; tag <html> with `ie` (any IE, used for
-       the gradient-text fallback, since no IE supports background-clip:text) and
+       IE exposes a numeric documentMode; tag <html> with `ie` (any IE) and
        `ieN` (version-specific layout fallbacks, e.g. `.ie9` has no flexbox).
        Modern browsers get no class, so every browser-specific rule stays ordinary
        and scoped CSS. Must run before the stylesheets are parsed. -->
@@ -17,13 +16,13 @@
       if (!root) return;
       var cls = root.className || '';
       if (dm) {
-        /* .ie = 任何 IE（渐变文字回退）；.ieN = 版本相关的布局兜底 */
+        /* .ie = 任何 IE；.ieN = 版本相关的布局兜底 */
         root.className = cls + (cls ? ' ' : '') + 'ie ie' + dm;
         return;
       }
-      /* Android 2.x/3.x 画不出渐变文字（字被涂透明），且需要 JS 层降级。 */
+      /* Android 2.x/3.x 需要 JS 层降级（range 控件、overflow 拖拽补丁）。 */
       if (/Android\s+[0-3]\./i.test(navigator.userAgent || '')) {
-        root.className = cls + (cls ? ' ' : '') + 'no-gradtext legacy';
+        root.className = cls + (cls ? ' ' : '') + 'legacy';
       }
     })();
   </script>
@@ -91,6 +90,7 @@
       <button class="pause-btn" id="btn-pause" data-i18n="pause">暂停</button>
     </div>
     <div class="hud-progress"><div class="hud-progress-fill" id="hud-progress-fill"></div></div>
+    <button class="btn-tool end-song-btn" id="end-song-btn" data-i18n="endSong">结束</button>
   </div>
   <div class="overlay">
     <!-- Menu -->
@@ -152,63 +152,92 @@
         <button type="button" class="modal-close" id="btn-settings-close" data-i18n-title="setClose">&#215;</button>
       </div>
       <div class="modal-body">
-      <div class="modal-row">
-        <label data-i18n="setSpeed">下落速度</label>
-        <input type="range" id="set-speed" min="0.5" max="4" step="0.1">
-        <span class="val" id="val-speed">1.0x</span>
+      <div class="settings-tabs">
+        <button type="button" class="settings-tab active" data-tab="game" data-i18n="setTabGame">游戏</button>
+        <button type="button" class="settings-tab" data-tab="graphics" data-i18n="setTabGraphics">图形</button>
+        <button type="button" class="settings-tab" data-tab="audio" data-i18n="setTabAudio">音频</button>
+        <button type="button" class="settings-tab" data-tab="about" data-i18n="setTabAbout">关于</button>
       </div>
-      <div class="modal-row">
-        <label data-i18n="setSize">音符缩放</label>
-        <input type="range" id="set-size" min="0.6" max="1" step="0.05">
-        <span class="val" id="val-size">1.0x</span>
-      </div>
-      <div class="modal-row">
-        <label data-i18n="setRender">渲染距离</label>
-        <input type="range" id="set-render" min="20" max="120" step="5">
-        <span class="val" id="val-render">70</span>
-      </div>
-      <div class="modal-row">
-        <label data-i18n="setMaxFps">帧率上限</label>
-        <input type="range" id="set-maxfps" min="0" max="120" step="30">
-        <span class="val" id="val-maxfps">60 fps</span>
-      </div>
-      <div class="modal-row">
-        <label data-i18n="setOffset">音频偏移</label>
-        <input type="range" id="set-offset" min="-600" max="400" step="5">
-        <span class="val" id="val-offset">0ms</span>
-      </div>
-      <div class="modal-row">
-        <label data-i18n="setProj">判定框浮现</label>
-        <input type="range" id="set-proj" min="0" max="2000" step="50">
-        <span class="val" id="val-proj">500ms</span>
-      </div>
-      <div class="modal-row">
-        <label data-i18n="setMusic">音乐音量</label>
-        <input type="range" id="set-music" min="0" max="1" step="0.01">
-        <span class="val" id="val-music">80%</span>
-      </div>
-      <div class="modal-row">
-        <label data-i18n="setSfx">音效音量</label>
-        <input type="range" id="set-sfx" min="0" max="1" step="0.01">
-        <span class="val" id="val-sfx">90%</span>
-      </div>
-      <div class="modal-row" style="-webkit-box-align:center;-webkit-align-items:center;align-items:center;">
-        <label data-i18n="setCompat" style="margin-right:8px;">兼容模式（谱面独立时钟）</label>
-        <input type="checkbox" id="set-compat" style="width:18px;height:18px;accent-color:#22d3ee;">
-      </div>
-      <div class="modal-row" style="-webkit-box-align:center;-webkit-align-items:center;align-items:center;">
-        <label data-i18n="setNoExtra" style="margin-right:8px;">禁用附加内容（背景图）</label>
-        <input type="checkbox" id="set-noextra" style="width:18px;height:18px;accent-color:#22d3ee;">
-      </div>
-      <div class="modal-row" style="-webkit-box-align:center;-webkit-align-items:center;align-items:center;">
-        <label data-i18n="lang" style="margin-right:8px;">语言</label>
-        <div id="lang-switch" style="display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-orient:horizontal;gap:6px;">
-          <button type="button" data-lang="zh">中文</button>
-          <button type="button" data-lang="en">English</button>
-          <button type="button" data-lang="ja">日本語</button>
+
+      <div class="settings-pane active" data-pane="game">
+        <div class="modal-row">
+          <label data-i18n="setSpeed">下落速度</label>
+          <input type="range" id="set-speed" min="0.5" max="4" step="0.1">
+          <span class="val" id="val-speed">1.0x</span>
+        </div>
+        <div class="modal-row">
+          <label data-i18n="setSize">音符大小</label>
+          <input type="range" id="set-size" min="0.6" max="1" step="0.05">
+          <span class="val" id="val-size">1.0x</span>
+        </div>
+        <div class="modal-row">
+          <label data-i18n="setRender">渲染距离</label>
+          <input type="range" id="set-render" min="20" max="120" step="5">
+          <span class="val" id="val-render">70</span>
+        </div>
+        <div class="modal-row">
+          <label data-i18n="setOffset">音频偏移</label>
+          <input type="range" id="set-offset" min="-600" max="400" step="5">
+          <span class="val" id="val-offset">0ms</span>
+        </div>
+        <div class="modal-row">
+          <label data-i18n="setProj">判定框浮现</label>
+          <input type="range" id="set-proj" min="0" max="2000" step="50">
+          <span class="val" id="val-proj">500ms</span>
+        </div>
+        <div class="modal-row" style="-webkit-box-align:center;-webkit-align-items:center;align-items:center;">
+          <label data-i18n="setNoExtra" style="margin-right:8px;">禁用背景图</label>
+          <input type="checkbox" id="set-noextra" style="width:18px;height:18px;accent-color:#22d3ee;">
         </div>
       </div>
-      <!--LITE_SERVER-->
+
+      <div class="settings-pane" data-pane="graphics">
+        <div class="modal-row">
+          <label data-i18n="setRenderScale">渲染倍率</label>
+          <input type="range" id="set-renderscale" min="0.25" max="2" step="0.05">
+          <span class="val" id="val-renderscale">100%</span>
+        </div>
+        <div class="modal-row">
+          <label data-i18n="setMaxFps">帧率上限</label>
+          <input type="range" id="set-maxfps" min="0" max="120" step="30">
+          <span class="val" id="val-maxfps">60 fps</span>
+        </div>
+      </div>
+
+      <div class="settings-pane" data-pane="audio">
+        <div class="modal-row">
+          <label data-i18n="setMusic">音乐音量</label>
+          <input type="range" id="set-music" min="0" max="1" step="0.01">
+          <span class="val" id="val-music">80%</span>
+        </div>
+        <div class="modal-row">
+          <label data-i18n="setSfx">音效音量</label>
+          <input type="range" id="set-sfx" min="0" max="1" step="0.01">
+          <span class="val" id="val-sfx">90%</span>
+        </div>
+        <div class="modal-row">
+          <label data-i18n="setOffset">音频偏移</label>
+          <input type="range" id="set-offset-audio" min="-600" max="400" step="5">
+          <span class="val" id="val-offset-audio">0ms</span>
+        </div>
+        <div class="modal-row" style="-webkit-box-align:center;-webkit-align-items:center;align-items:center;">
+          <label data-i18n="setCompat" style="margin-right:8px;">兼容模式（谱面独立时钟）</label>
+          <input type="checkbox" id="set-compat" style="width:18px;height:18px;accent-color:#22d3ee;">
+        </div>
+      </div>
+
+      <div class="settings-pane" data-pane="about">
+        <p class="modal-hint about-intro" data-i18n="aboutIntro">Poluxis Lite 是一个可离线运行的单文件音乐节奏游戏，支持谱面导入与 Auto-Play。</p>
+        <div class="modal-row" style="-webkit-box-align:center;-webkit-align-items:center;align-items:center;">
+          <label data-i18n="lang" style="margin-right:8px;">语言</label>
+          <div id="lang-switch" style="display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-orient:horizontal;gap:6px;">
+            <button type="button" data-lang="zh">中文</button>
+            <button type="button" data-lang="en">English</button>
+            <button type="button" data-lang="ja">日本語</button>
+          </div>
+        </div>
+        <!--LITE_SERVER-->
+      </div>
       </div>
     </div>
   </div>

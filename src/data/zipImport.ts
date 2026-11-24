@@ -97,6 +97,91 @@ export function parseChartMeta(text: string): ChartMeta | null {
   }
 }
 
+/** 编辑器导入用的只读 zip 候选项：不写 idb，由调用方决定加载哪一个。 */
+export interface ZipImportCandidate {
+  chartPath: string;
+  label: string;
+  meta: ChartMeta | null;
+  chartData: Uint8Array;
+  audioPath?: string;
+  audioName?: string;
+  audioData?: Uint8Array;
+}
+
+export interface ZipInspection {
+  candidates: ZipImportCandidate[];
+  entryNames: string[];
+}
+
+function relativeZipPath(group: GroupedSong, ref: unknown): string | undefined {
+  if (typeof ref !== 'string' || !ref || isAbsoluteRef(ref)) return undefined;
+  const clean = ref.replace(/^\.\//, '');
+  return group.folder ? `${group.folder}/${clean}` : clean;
+}
+
+/** 只读列出 zip 内可导入的谱面/音频候选，供编辑器弹窗选择。 */
+export async function inspectZip(file: File): Promise<ZipInspection> {
+  const files = await unzipAsync(new Uint8Array(await file.arrayBuffer()));
+  const entryNames = Object.keys(files);
+  const entries: ZipEntry[] = entryNames.map((name) => ({ name, data: files[name] }));
+  const groups = groupBySong(entries);
+  const candidates: ZipImportCandidate[] = [];
+
+  const findAudio = (group: GroupedSong, infoAudio: unknown): ZipEntry | undefined => {
+    const explicit = relativeZipPath(group, infoAudio);
+    if (explicit && files[explicit]) return { name: explicit, data: files[explicit] };
+    const audio = group.entries
+      .filter((e) => AUDIO_EXT.includes(extOf(tailName(group, e.name))))
+      .sort((a, b) => {
+        const ar = tailName(group, a.name).toLowerCase() === CONV_AUDIO ? 0 : 1;
+        const br = tailName(group, b.name).toLowerCase() === CONV_AUDIO ? 0 : 1;
+        return ar - br || a.name.localeCompare(b.name);
+      });
+    return audio[0];
+  };
+
+  for (const group of groups) {
+    const infoEntry = findByName(group, 'info.json');
+    const info = infoEntry ? JSON.parse(new TextDecoder().decode(infoEntry.data)) : null;
+    const pairs: Array<{ chartPath: string; diffName?: string; level?: number }> = [];
+    if (Array.isArray(info?.difficulties)) {
+      for (const d of info.difficulties) {
+        const chartPath = relativeZipPath(group, d?.chartFile);
+        if (chartPath && files[chartPath]) {
+          const diff = resolveDifficulty(d?.name);
+          pairs.push({ chartPath, diffName: diff.name, level: diff.level ?? d?.level });
+        }
+      }
+    }
+    if (pairs.length === 0) {
+      for (const e of group.entries) {
+        const tail = tailName(group, e.name);
+        if (CONV_CHART_RE.test(tail)) pairs.push({ chartPath: e.name });
+      }
+      pairs.sort((a, b) => a.chartPath.localeCompare(b.chartPath, undefined, { numeric: true }));
+    }
+
+    for (const pair of pairs) {
+      const chartData = files[pair.chartPath];
+      const meta = parseChartMeta(new TextDecoder().decode(chartData));
+      const audio = findAudio(group, info?.audio);
+      const diffLabel = pair.diffName || resolveDifficulty(meta?.difficulty).name;
+      const level = pair.level ?? resolveDifficulty(meta?.difficulty).level;
+      candidates.push({
+        chartPath: pair.chartPath,
+        label: [group.folder && groups.length > 1 ? group.folder : '', `${meta?.title || 'Untitled'} · ${diffLabel}${level != null ? ` Lv.${level}` : ''}`]
+          .filter(Boolean).join(' / '),
+        meta,
+        chartData,
+        audioPath: audio?.name,
+        audioName: audio?.name.split('/').pop(),
+        audioData: audio?.data,
+      });
+    }
+  }
+  return { candidates, entryNames };
+}
+
 interface GroupedSong {
   folder: string;
   entries: ZipEntry[];

@@ -9,6 +9,7 @@
  * 纯函数（便于单测）：`resolveAssetPath(rel, base)` 只做字符串层面的校验与拼接，
  * 不碰网络 / DOM。
  */
+import { encodeUrlPath } from '../shared/urlPath';
 
 /**
  * 判断歌曲目录基址能否用于 fetch（故事板 `api.assets` 的前置校验，纯函数便于单测）。
@@ -85,5 +86,5 @@ export function resolveAssetPath(relPath: string, base: string): string {
         '打包时不会收录约定外的额外文件），该资源不可用',
     );
   }
-  return `${b.replace(/\/+$/, '')}/${rel.replace(/^\.?\/+/, '')}`;
+  return encodeUrlPath(`${b.replace(/\/+$/, '')}/${rel.replace(/^\.?\/+/, '')}`);
 }

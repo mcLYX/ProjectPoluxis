@@ -221,6 +221,8 @@ export const SongCard: React.FC<SongCardProps> = ({
   const [coverError, setCoverError] = useState(false);
   const [showDiffMenu, setShowDiffMenu] = useState(false);
   const [editDiffIdx, setEditDiffIdx] = useState(0);
+  /* BPM 也用文本草稿：number input 在部分 WebView 里会吞掉 `1.` 这类中间态。 */
+  const [bpmDraft, setBpmDraft] = useState<string | null>(null);
   // 结算卡片：点击 PERFECT/GOOD 在「数量」与「early/late 拆分」间切换。
   const [split, setSplit] = useState<'perfect' | 'good' | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -268,6 +270,8 @@ export const SongCard: React.FC<SongCardProps> = ({
     // 仅在进入/退出编辑态时重置选中难度
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editMode]);
+
+  useEffect(() => { setBpmDraft(null); }, [editMode, item.id]);
 
   // 编辑模式下，难度显示/选中以草稿(draft)为准，删除后界面即时更新。
   const draftActive = editMode && item.type === 'song' && !!editValues;
@@ -435,9 +439,24 @@ export const SongCard: React.FC<SongCardProps> = ({
           {item.type === 'song' && (
             <input
               data-action="edit-field"
-              type="number"
-              value={editValues?.bpm ?? item.bpm}
-              onChange={(e) => onEditFieldChange?.('bpm', Number(e.target.value))}
+              type="text"
+              inputMode="decimal"
+              autoComplete="off"
+              spellCheck={false}
+              value={bpmDraft ?? String(editValues?.bpm ?? item.bpm)}
+              onChange={(e) => {
+                const raw = e.target.value.replace(',', '.');
+                if (!/^\d*\.?\d*$/.test(raw)) return;
+                setBpmDraft(raw);
+                const n = raw === '' ? null : Number(raw);
+                if (n !== null && Number.isFinite(n)) onEditFieldChange?.('bpm', n);
+              }}
+              onBlur={() => {
+                const n = Number(bpmDraft);
+                if (bpmDraft && Number.isFinite(n) && n > 0) onEditFieldChange?.('bpm', n);
+                setBpmDraft(null);
+              }}
+              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
               placeholder="BPM"
               className="glass-input rounded-lg px-2 py-1 text-xs font-mono text-white/70 outline-none w-24"
               style={EDIT_INPUT_STYLE}

@@ -24,11 +24,33 @@ const OUT = path.join(root, 'public', 'lite', 'index.html');
 
 const minify = process.env.LITE_MINIFY !== 'false';
 
+/* esbuild's CSS minifier emits two constructs that break older Chromium/WebKit
+ * (regression seen on Chrome 57 result card fully transparent, Chrome 74 cards):
+ *   - rgba(r,g,b,a) is folded to 8-digit hex #RRGGBBAA  (Chrome 62+ only;
+ *     52-61 default-off; Chrome 57 drops the whole declaration → transparent)
+ *   - top:0;right:0;bottom:0;left:0 is merged to `inset:0` (Chrome 87+ only;
+ *     older engines lose positioning of .overlay/.screen/#hud/.modal-backdrop)
+ * Undo both after minification — keep the size win, restore the compatibility. */
+function legacyCssFixups(css) {
+  /* #RRGGBBAA → rgba(r,g,b,a). Keep decimal alpha (a/255) so the value is exact.
+   * Match a word boundary after so #RRGGBB (6-digit) is never touched. */
+  css = css.replace(/#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})\b/g,
+    function (_, r, g, b, a) {
+      /* round to 2 decimals: 0xf2/255 → 0.95, not 0.9490196078431372 */
+      var alpha = Math.round(parseInt(a, 16) / 255 * 100) / 100;
+      return 'rgba(' + parseInt(r, 16) + ',' + parseInt(g, 16) + ',' + parseInt(b, 16)
+        + ',' + alpha + ')';
+    });
+  /* inset:0 → the four longhands. esbuild always emits exactly `inset:0`. */
+  css = css.replace(/\binset:0(?=[;}])/g, 'top:0;right:0;bottom:0;left:0');
+  return css;
+}
+
 /* Strip comments / whitespace from CSS via esbuild (keeps -webkit- prefixed
  * declarations, drops the explanatory /* *\/ blocks). */
 async function minifyCss(src) {
   if (!minify) return src;
-  return (await transform(src, { loader: 'css', minify: true })).code;
+  return legacyCssFixups((await transform(src, { loader: 'css', minify: true })).code);
 }
 
 /* Minify the template's inline <script> blocks (head UA detection + boot
@@ -89,6 +111,7 @@ const SHARED_FILES = [
   'triggers.ts',
   'slideJudge.ts',
   'tapJudge.ts',
+  'urlPath.ts',
 ];
 let sharedFragment = '';
 for (const f of SHARED_FILES) {

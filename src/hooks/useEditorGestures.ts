@@ -34,6 +34,9 @@ const PLANE_HALF_Y = 2.5;
  *   **不是**「播放时间 vs 音符时间」—— 后者要求音符正好在判定面，实际几乎不成立。
  */
 export const useEditorGestures = (ctx: JudgeSystemContext, commitJudgement: CommitJudgementFn) => {
+  /* getEffectivePos 在 JudgeSystemContext 上是可选的（2D/Lite 无图层）；这里补旧行为兜底。 */
+  const effectivePos = (n: PreparedNote): { x: number; y: number } =>
+    ctx.getEffectivePos ? ctx.getEffectivePos(n) : { x: n.x, y: n.y };
   /**
    * 编辑器命中：返回最近的音符/子节点 id，没有则 null。
    * `placeBeat !== null` = 放置工具，只接受与待放置拍相同的候选；
@@ -47,7 +50,7 @@ export const useEditorGestures = (ctx: JudgeSystemContext, commitJudgement: Comm
 
     for (const n of notes) {
       // 图层偏移：编辑器选择同样针对「合成后」位置（slide 子节点沿用头节点图层）。
-      const ep = ctx.getEffectivePos(n);
+      const ep = effectivePos(n);
       const dx = ep.x - n.x;
       const dy = ep.y - n.y;
       const candidates: Array<{
@@ -198,7 +201,7 @@ export const useEditorGestures = (ctx: JudgeSystemContext, commitJudgement: Comm
     if (!ctx.isPlayingRef.current || ctx.isPausedRef.current) return;
     /* 故事板判定拦截（§3.7 v3）：被拦截的指针不产生任何 tap 判定。
        放在这里（而非调用处）是为了让"判定入口"只有这一处收口。 */
-    if (pointerId !== undefined && ctx.isPointerBlocked(pointerId)) return;
+    if (pointerId !== undefined && ctx.isPointerBlocked?.(pointerId)) return;
     // Read audio time directly from the audio clock. Must NOT use gameTimeRef
     // here because React.memo skips gameTime prop updates during playback →
     // ref stays at initial value → all notes appear outside the hit window →
@@ -215,7 +218,7 @@ export const useEditorGestures = (ctx: JudgeSystemContext, commitJudgement: Comm
       py,
       curTime,
       {
-        getEffectivePos: (n: PreparedNote) => ctx.getEffectivePos(n),
+        getEffectivePos: effectivePos,
         isJudged: (n: PreparedNote) => ctx.judgedNotesRef.current.has(n.id),
       },
       tapJudgeDeps,

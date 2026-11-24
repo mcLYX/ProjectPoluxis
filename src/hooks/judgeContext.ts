@@ -77,6 +77,8 @@ export interface JudgeSystemContext {
   isEditorModeRef: MutableRefObject<boolean | undefined>;
   judgedNotesRef: MutableRefObject<Set<string>>;
   judgedCountRef: MutableRefObject<number>;
+  /** 本局可判定音符总数（预计算，判定计分时直接读，禁止在热路径重扫全谱）。 */
+  totalNotesRef: MutableRefObject<number>;
   chartRef: MutableRefObject<ChartData>;
   currentNoteColorRef: MutableRefObject<string | null>;
   onJudgementRef: MutableRefObject<((f: JudgementFeedback) => void) | undefined>;
@@ -91,9 +93,14 @@ export interface JudgeSystemContext {
   isPausedRef: MutableRefObject<boolean>;
   gameTimeRef: MutableRefObject<number>;
   activeToolRef: MutableRefObject<string | undefined>;
-  onPlaceEditorNoteRef: MutableRefObject<((x: number, y: number) => void) | undefined>;
+  onPlaceEditorNoteRef: MutableRefObject<((x: number, y: number, beat?: number) => void) | undefined>;
   onSelectEditorNoteRef: MutableRefObject<((id: string | null) => void) | undefined>;
   isDraggingRef: MutableRefObject<boolean>;
+  /** 编辑器多选 / 批量拖拽运行态，由 3D 渲染器注入给 useEditorGestures。 */
+  isMultiSelectRef: MutableRefObject<boolean>;
+  multiDragUnitsRef: MutableRefObject<Array<{ id: string; x: number; y: number; beat: number }> | null>;
+  multiDragGrabIdRef: MutableRefObject<string | null>;
+  clickSelectedRef: MutableRefObject<boolean>;
 
   // —— 模块级 helper（值引用）——
   getAllNodes: (note: PreparedNote) => Array<{
@@ -103,6 +110,9 @@ export interface JudgeSystemContext {
     angle: number;
     easing: EasingType;
   }>;
+  /** 3D 编辑器专用：屏幕点投影到指定深度平面 / 音符在指定时刻的深度。 */
+  pointerAtDepth: (x: number, y: number, z: number) => { x: number; y: number };
+  noteDepthAt: (note: PreparedNote, timeSec: number) => number;
   /**
    * 图层（Layer）偏移后的音符位置。未提供 = 无图层概念，按原坐标判定（旧行为，
    * 2D / Lite 目前不提供）。slide 子节点由调用方按头节点图层换算。

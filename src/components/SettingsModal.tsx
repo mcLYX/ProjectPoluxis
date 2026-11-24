@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Sliders, Volume2, Focus, Eye, Maximize2, X, Zap, Languages, Globe, Info, Palette,
+  Sliders, Volume2, Focus, Eye, Maximize2, X, Zap, Languages, Globe, Info, Palette, Brush,
   User, Upload, Trash2, LogIn, LogOut, Gauge, Gamepad2, Monitor,
 } from 'lucide-react';
 import type { QualityMode } from '../types/game';
@@ -9,7 +9,7 @@ import { NetworkSettings } from './NetworkSettings';
 import { DocContent } from './DocModal';
 import SkinManager from './SkinManager';
 // R4-6: quality 渲染设置改由模块级 qualityStore 承载（不再经 App props 传递）。
-import { qualityStore, useQuality, type QualityState, PRESET_VALUES } from '../qualityStore';
+import { qualityStore, useQuality, isQualityLockedLite, type QualityState, PRESET_VALUES } from '../qualityStore';
 // 账号切片：模块级 accountStore（与 qualityStore 同范式），避免经 App props 透传。
 import { accountStore, getDisplayAccount, normalizeNickname, MAX_NICKNAME_LENGTH, useAccount } from '../accountStore';
 import { storeAvatar, validateAvatarFile, type AvatarReject } from '../utils/avatar';
@@ -173,6 +173,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   // 「画面预设」切换：选中某个具体预设时，把该预设的自定义项有效值同步写入
   // （帧率上限除外），实现下方自定义滑块的展示联动；选中「自定义」则保持现有值不变。
   const applyPreset = (mode: QualityMode): void => {
+    if (isQualityLockedLite()) return;
     if (mode === 'custom') { qualityStore.set({ qualityMode: 'custom' }); return; }
     const p = PRESET_VALUES[mode];
     qualityStore.set({
@@ -189,9 +190,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const editCustom = (patch: Partial<QualityState>): void => {
     qualityStore.set({ ...patch, qualityMode: 'custom' });
   };
-  // Lite 预设下，除帧率上限外的所有自定义项置灰不可用。
+  /* 渲染倍率对 2D/Lite 同样有效：Lite 下只改倍率，不切走 Lite 预设（切到 custom
+   * 会重新挂 3D 渲染器）。其它画质下沿用原行为：改倍率 → 自定义。 */
+  const editRenderScale = (value: number): void => {
+    qualityStore.set(
+      quality.qualityMode === 'lite'
+        ? { customRenderScale: value }
+        : { customRenderScale: value, qualityMode: 'custom' as const },
+    );
+  };
+  // Lite 预设下，除帧率上限和渲染倍率外的自定义项置灰不可用。
+  const qualityLocked = isQualityLockedLite();
   const isLitePreset = quality.qualityMode === 'lite';
-  const customOptDisabled = isLitePreset;
+  const customOptDisabled = isLitePreset || qualityLocked;
 
   const graphicsContent = (
     <div className="space-y-5">
@@ -205,12 +216,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           min="0" max="5" step="1"
           value={qualityIdx[quality.qualityMode]}
           onChange={(e) => applyPreset(qualityOrder[Number(e.target.value)])}
-          className={sliderClass}
+          disabled={qualityLocked}
+          className={`${sliderClass} disabled:opacity-40 disabled:cursor-not-allowed`}
         />
         <div className="flex justify-between text-[11px] text-white/40 font-mono">
           <span>{qualityLabel('lite')}</span><span>{qualityLabel('low')}</span><span>{qualityLabel('standard')}</span><span>{qualityLabel('high')}</span><span>{qualityLabel('ultra')}</span><span>{qualityLabel('custom')}</span>
         </div>
         <p className="text-[11px] text-white/50 leading-relaxed">{qualityDesc(quality.qualityMode)}</p>
+        {qualityLocked && <p className="text-[11px] text-amber-300/80 leading-relaxed">{t('settings.quality.lockedLite')}</p>}
       </section>
 
       <section className="space-y-1.5">
@@ -231,10 +244,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <p className="text-[11px] text-white/50 leading-relaxed">{t('settings.maxFpsHint')}</p>
       </section>
 
-      {/* 自定义项：始终展示（不再限定为「自定义」预设），作为常规区域；
-          修改其中任意一项（帧率除外）→ 画面预设立即跳回「自定义」；
-          Lite 预设下整体置灰不可用。 */}
-      <section className={`space-y-1.5 transition-opacity ${customOptDisabled ? 'opacity-40 pointer-events-none' : ''}`}>
+      {/* 渲染倍率：Lite 下同样有效（2D canvas backing store），因此不跟自定义特效
+          一起置灰；修改时 Lite 保持 Lite，其它画质沿用「切到自定义」的行为。 */}
+      <section className="space-y-1.5">
         <div className="flex items-center justify-between gap-3">
           {/* 图标 + 蓝色标题，与同页其它滑杆项（渲染距离 / 音符缩放 / 帧率上限）保持一致；
               原本是白字且无图标，在这一排里显得像个附属说明而不是一个设置项。 */}
@@ -247,8 +259,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           max="2"
           step="0.05"
           value={quality.customRenderScale}
-          disabled={customOptDisabled}
-          onChange={(e) => editCustom({ customRenderScale: Number(e.target.value) })}
+          onChange={(e) => editRenderScale(Number(e.target.value))}
           className={sliderClass}
         />
         <div className="flex justify-between text-[11px] text-white/40 font-mono">
@@ -409,121 +420,121 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const skinContent = (
     <div className="space-y-5">
-      <section className="space-y-3 rounded-xl border border-white/10 bg-white/[0.03] p-4">
-        <div className="flex items-center gap-2">
-          <Palette size={18} className="text-cyan-300" />
-          <h3 className="text-base font-semibold text-white">{t('skin.title')}</h3>
+      <section className="space-y-1.5">
+        <div className="flex items-center gap-2 text-sm font-bold text-cyan-300">
+          <Palette size={16} /> {t('skin.title')}
         </div>
-        <p className="text-[11px] text-white/50 leading-relaxed">{t('skin.tabHint')}</p>
         <SkinManager selectedSkinId={selectedSkinId} onSelect={setSelectedSkinId} />
+        <p className="text-[11px] text-white/50 leading-relaxed">{t('skin.tabHint')}</p>
       </section>
 
       {/* 默认皮肤自定义面板：仅当未选择皮肤包（即正在使用默认皮肤）时显示。 */}
       {!selectedSkinId && (
-      <section className="space-y-4 rounded-xl border border-cyan-400/20 bg-white/[0.03] p-4">
-        <div className="flex items-center justify-between gap-3">
-          <h3 className="text-base font-semibold text-white">{t('settings.defaultSkin.title')}</h3>
-          <button
-            type="button"
-            onClick={() => {
-              setDefaultSkinInnerEnabled(true);
-              setDefaultSkinOuterEnabled(false);
-              setDefaultSkinOuterWidth(0.05);
-              setDefaultSkinOuterColor('#22d3ee');
-              setDefaultSkinOuterAlpha(1);
-              setDefaultSkinJudgeWidth(0.01);
-            }}
-            className="px-3 py-1.5 rounded-lg text-xs font-bold bg-white/5 text-white/60 border border-white/10 hover:bg-white/10 hover:text-white/80 transition cursor-pointer"
-          >
-            {t('settings.defaultSkin.reset')}
-          </button>
-        </div>
-        <p className="text-[11px] text-white/50 leading-relaxed">{t('settings.defaultSkin.desc')}</p>
-
-        {/* 内框：颜色恒等于音符色，1px 描边，仅可开关 */}
-        <QualityToggle
-          label={t('settings.defaultSkin.innerEnabled')}
-          checked={defaultSkinInnerEnabled}
-          onChange={setDefaultSkinInnerEnabled}
-        />
-        <p className="text-[11px] text-white/50 leading-relaxed -mt-1">{t('settings.defaultSkin.innerEnabledHint')}</p>
-
-        {/* 外框：软边纹理描边，可自定义颜色/粗细/透明度，由开关启用 */}
-        <QualityToggle
-          label={t('settings.defaultSkin.outerEnabled')}
-          checked={defaultSkinOuterEnabled}
-          onChange={setDefaultSkinOuterEnabled}
-        />
-        <p className="text-[11px] text-white/50 leading-relaxed -mt-1">{t('settings.defaultSkin.outerEnabledHint')}</p>
-
-        <div className={`space-y-1.5 transition-opacity ${defaultSkinOuterEnabled ? 'opacity-100' : 'opacity-40 pointer-events-none'}`}>
+        <section className="space-y-1.5">
           <div className="flex items-center justify-between gap-3">
-            <label className="text-sm font-medium text-white/80">{t('settings.defaultSkin.outerWidth')}</label>
-            <span className={valueClass}>{(defaultSkinOuterWidth * 100).toFixed(1)}%</span>
+            <div className="flex items-center gap-2 text-sm font-bold text-cyan-300">
+              <Brush size={16} /> {t('settings.defaultSkin.title')}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setDefaultSkinInnerEnabled(true);
+                setDefaultSkinOuterEnabled(false);
+                setDefaultSkinOuterWidth(0.05);
+                setDefaultSkinOuterColor('#22d3ee');
+                setDefaultSkinOuterAlpha(1);
+                setDefaultSkinJudgeWidth(0.01);
+              }}
+              className="px-3 py-1.5 rounded-lg text-xs font-bold bg-white/5 text-white/60 border border-white/10 hover:bg-white/10 hover:text-white/80 transition cursor-pointer"
+            >
+              {t('settings.defaultSkin.reset')}
+            </button>
           </div>
-          <input
-            type="range"
-            min="0.01"
-            max="0.20"
-            step="0.005"
-            value={defaultSkinOuterWidth}
-            onChange={(e) => setDefaultSkinOuterWidth(Number(e.target.value))}
-            className={sliderClass}
-            disabled={!defaultSkinOuterEnabled}
-          />
-          <p className="text-[11px] text-white/50 leading-relaxed">{t('settings.defaultSkin.outerWidthHint')}</p>
-        </div>
 
-        <div className={`flex items-center justify-between gap-3 transition-opacity ${defaultSkinOuterEnabled ? 'opacity-100' : 'opacity-40 pointer-events-none'}`}>
-          <label className="text-sm font-medium text-white/80">{t('settings.defaultSkin.outerColor')}</label>
-          <input
-            type="color"
-            value={defaultSkinOuterColor}
-            onChange={(e) => setDefaultSkinOuterColor(e.target.value)}
-            className="h-9 w-14 rounded-lg bg-transparent border border-white/15 cursor-pointer"
-            disabled={!defaultSkinOuterEnabled}
+          {/* 内框：颜色恒等于音符色，1px 描边，仅可开关 */}
+          <QualityToggle
+            label={t('settings.defaultSkin.innerEnabled')}
+            checked={defaultSkinInnerEnabled}
+            onChange={setDefaultSkinInnerEnabled}
           />
-        </div>
+          <p className="text-[11px] text-white/50 leading-relaxed -mt-1">{t('settings.defaultSkin.innerEnabledHint')}</p>
 
-        <div className={`space-y-1.5 transition-opacity ${defaultSkinOuterEnabled ? 'opacity-100' : 'opacity-40 pointer-events-none'}`}>
-          <div className="flex items-center justify-between gap-3">
-            <label className="text-sm font-medium text-white/80">{t('settings.defaultSkin.outerAlpha')}</label>
-            <span className={valueClass}>{(defaultSkinOuterAlpha * 100).toFixed(0)}%</span>
+          {/* 外框：软边纹理描边，可自定义颜色/粗细/透明度，由开关启用 */}
+          <QualityToggle
+            label={t('settings.defaultSkin.outerEnabled')}
+            checked={defaultSkinOuterEnabled}
+            onChange={setDefaultSkinOuterEnabled}
+          />
+          <p className="text-[11px] text-white/50 leading-relaxed -mt-1">{t('settings.defaultSkin.outerEnabledHint')}</p>
+
+          <div className={`space-y-1.5 transition-opacity ${defaultSkinOuterEnabled ? 'opacity-100' : 'opacity-40 pointer-events-none'}`}>
+            <div className="flex items-center justify-between gap-3">
+              <label className="text-sm font-medium text-white/80">{t('settings.defaultSkin.outerWidth')}</label>
+              <span className={valueClass}>{(defaultSkinOuterWidth * 100).toFixed(1)}%</span>
+            </div>
+            <input
+              type="range"
+              min="0.01"
+              max="0.20"
+              step="0.005"
+              value={defaultSkinOuterWidth}
+              onChange={(e) => setDefaultSkinOuterWidth(Number(e.target.value))}
+              className={sliderClass}
+              disabled={!defaultSkinOuterEnabled}
+            />
+            <p className="text-[11px] text-white/50 leading-relaxed">{t('settings.defaultSkin.outerWidthHint')}</p>
           </div>
-          <input
-            type="range"
-            min="0"
-            max="1"
-            step="0.05"
-            value={defaultSkinOuterAlpha}
-            onChange={(e) => setDefaultSkinOuterAlpha(Number(e.target.value))}
-            className={sliderClass}
-            disabled={!defaultSkinOuterEnabled}
-          />
-        </div>
 
-        {/* 判定框：颜色恒等于音符色，仅可调粗细 */}
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between gap-3">
-            <label className="text-sm font-medium text-white/80">{t('settings.defaultSkin.judgeWidth')}</label>
-            <span className={valueClass}>{(defaultSkinJudgeWidth * 100).toFixed(1)}%</span>
+          <div className={`flex items-center justify-between gap-3 transition-opacity ${defaultSkinOuterEnabled ? 'opacity-100' : 'opacity-40 pointer-events-none'}`}>
+            <label className="text-sm font-medium text-white/80">{t('settings.defaultSkin.outerColor')}</label>
+            <input
+              type="color"
+              value={defaultSkinOuterColor}
+              onChange={(e) => setDefaultSkinOuterColor(e.target.value)}
+              className="h-9 w-14 rounded-lg bg-transparent border border-white/15 cursor-pointer"
+              disabled={!defaultSkinOuterEnabled}
+            />
           </div>
-          <input
-            type="range"
-            min="0.005"
-            max="0.20"
-            step="0.005"
-            value={defaultSkinJudgeWidth}
-            onChange={(e) => setDefaultSkinJudgeWidth(Number(e.target.value))}
-            className={sliderClass}
-          />
-          <p className="text-[11px] text-white/50 leading-relaxed">{t('settings.defaultSkin.judgeWidthHint')}</p>
-        </div>
-      </section>
+
+          <div className={`space-y-1.5 transition-opacity ${defaultSkinOuterEnabled ? 'opacity-100' : 'opacity-40 pointer-events-none'}`}>
+            <div className="flex items-center justify-between gap-3">
+              <label className="text-sm font-medium text-white/80">{t('settings.defaultSkin.outerAlpha')}</label>
+              <span className={valueClass}>{(defaultSkinOuterAlpha * 100).toFixed(0)}%</span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              value={defaultSkinOuterAlpha}
+              onChange={(e) => setDefaultSkinOuterAlpha(Number(e.target.value))}
+              className={sliderClass}
+              disabled={!defaultSkinOuterEnabled}
+            />
+          </div>
+
+          {/* 判定框：颜色恒等于音符色，仅可调粗细 */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-3">
+              <label className="text-sm font-medium text-white/80">{t('settings.defaultSkin.judgeWidth')}</label>
+              <span className={valueClass}>{(defaultSkinJudgeWidth * 100).toFixed(1)}%</span>
+            </div>
+            <input
+              type="range"
+              min="0.005"
+              max="0.20"
+              step="0.005"
+              value={defaultSkinJudgeWidth}
+              onChange={(e) => setDefaultSkinJudgeWidth(Number(e.target.value))}
+              className={sliderClass}
+            />
+            <p className="text-[11px] text-white/50 leading-relaxed">{t('settings.defaultSkin.judgeWidthHint')}</p>
+          </div>
+          <p className="text-[11px] text-white/50 leading-relaxed">{t('settings.defaultSkin.desc')}</p>
+        </section>
       )}
     </div>
   );
-
   /* ---- 账号板块的操作 ---- */
   const handlePickAvatar = (): void => fileInputRef.current?.click();
 
@@ -599,12 +610,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const accountContent = (
     <div className="space-y-5">
-      <section className="space-y-4 rounded-xl border border-white/10 bg-white/[0.03] p-4">
-        <div>
-          <div className="flex items-center gap-2 text-sm font-bold text-cyan-300">
-            <User size={16} /> {t('settings.account.title')}
-          </div>
-          <p className="mt-1 text-[11px] text-white/50 leading-relaxed">{t('settings.account.desc')}</p>
+      <section className="space-y-1.5">
+        <div className="flex items-center gap-2 text-sm font-bold text-cyan-300">
+          <User size={16} /> {t('settings.account.title')}
         </div>
 
         {/* 头像预览 + 上传 / 移除 */}
@@ -673,35 +681,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {avatarErrorText && <p className="text-[11px] text-red-400">{avatarErrorText}</p>}
 
         {/* 平台分支：支持平台账号的构建提供登录 / 登出；公开版为纯本地账号 */}
-        <div className="space-y-2 rounded-xl border border-white/10 bg-white/[0.03] p-3">
-          <p className="text-[11px] text-white/60 leading-relaxed">
-            {canLink && readOnly ? t('settings.account.linkedHint') : t('settings.account.notLinkedHint')}
-          </p>
-          {canLink &&
-            (readOnly ? (
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="glass-btn flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold"
-              >
-                <LogOut size={14} /> {t('settings.account.logout')}
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={avatarBusy || !platform}
-                onClick={handleLogin}
-                className="glass-btn flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold
-                           disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                <LogIn size={14} /> {t('settings.account.login')}
-              </button>
-            ))}
-        </div>
+        <p className="text-[11px] text-white/60 leading-relaxed">
+          {canLink && readOnly ? t('settings.account.linkedHint') : t('settings.account.notLinkedHint')}
+        </p>
+        {canLink &&
+          (readOnly ? (
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="glass-btn flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold"
+            >
+              <LogOut size={14} /> {t('settings.account.logout')}
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={avatarBusy || !platform}
+              onClick={handleLogin}
+              className="glass-btn flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold
+                         disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <LogIn size={14} /> {t('settings.account.login')}
+            </button>
+          ))}
+
+        <p className="text-[11px] text-white/50 leading-relaxed">{t('settings.account.desc')}</p>
       </section>
     </div>
   );
-
   const soundContent = (
     <div className="space-y-6">
       <section className="space-y-1.5">
@@ -734,24 +741,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   );
 
   const languageContent = (
-    <div className="space-y-4">
-      <div className="text-sm font-bold text-cyan-300">{t('settings.language')}</div>
-      <div className="flex flex-wrap gap-2">
-        {LANGS.map((l) => (
-          <button
-            key={l.code}
-            onClick={() => setLang(l.code)}
-            className={`px-4 py-2 rounded-xl text-sm font-bold transition cursor-pointer ${
-              lang === l.code ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50' : 'bg-white/5 text-white/60 border border-white/10 hover:bg-white/10'
-            }`}
-          >
-            {l.label}
-          </button>
-        ))}
-      </div>
-      <p className="text-[11px] text-white/45 leading-relaxed">
-        {t('settings.languageHint')}
-      </p>
+    <div className="space-y-5">
+      <section className="space-y-1.5">
+        <div className="flex items-center gap-2 text-sm font-bold text-cyan-300">
+          <Languages size={16} /> {t('settings.language')}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {LANGS.map((l) => (
+            <button
+              key={l.code}
+              onClick={() => setLang(l.code)}
+              className={`px-4 py-2 rounded-xl text-sm font-bold transition cursor-pointer ${
+                lang === l.code ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50' : 'bg-white/5 text-white/60 border border-white/10 hover:bg-white/10'
+              }`}
+            >
+              {l.label}
+            </button>
+          ))}
+        </div>
+        <p className="text-[11px] text-white/50 leading-relaxed">
+          {t('settings.languageHint')}
+        </p>
+      </section>
     </div>
   );
 

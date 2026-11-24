@@ -75,7 +75,7 @@
     || function (cb) { return window.setTimeout(cb, 16); };
   var now = (window.performance && performance.now)
     ? function () { return performance.now(); }
-    : function () { return new Date().getTime(); };
+    : function () { return Date.now(); };
 
   /* --- Integer thousands-separator formatter.
   *   Why not Number.prototype.toLocaleString()?

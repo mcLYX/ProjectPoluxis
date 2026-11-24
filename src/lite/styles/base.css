@@ -2,9 +2,9 @@
      * All modern-only properties have IE11 fallbacks:
      *   inset:0 → top:0;right:0;bottom:0;left:0  (+ width/height:100%)
      *   gap → margin/padding workarounds
-     *   -webkit-text-fill-color:transparent → solid color fallback (IE11 ignores this)
      *   flex column centering → explicit heights + box-sizing
-     *   vh units are OK in IE11 */
+     *   vh units are OK in IE11
+     * Wordmarks use solid colors (no background-clip:text) for old-engine support. */
     /* 老 WebKit 只认带前缀的 box-sizing，否则容器会比视口宽出 padding（右边被裁） */
     * { -webkit-box-sizing: border-box; -moz-box-sizing: border-box; box-sizing: border-box; }
    /* 长按 / 拖选：整个 UI 都不允许被选中复制。
@@ -82,6 +82,10 @@
       -webkit-align-self: flex-start; -ms-flex-item-align: start; -ms-align-self: flex-start; align-self: flex-start;
     }
     .menu-brand {
+      /* 作为 PROJECT/LITE 角标（position:absolute）的定位基准，必须相对定位。
+       * 放在基础规则而非 UA hack：老 WebKit 缺 align-self 会拉满 .menu-top，
+       * 没有这个基准角标就飞到视口最右。对所有浏览器都正确。 */
+      position: relative;
       display: inline-block; padding: 0 78px 8px 0;
       opacity: 1; visibility: visible;
       transition: opacity 200ms ease, visibility 0s linear 0s;
@@ -118,15 +122,10 @@
     .menu-nav-title { color: #fff; font-size: 20px; font-weight: 800; letter-spacing: 1px; margin-left: 4px; }
     .menu-title {
       font-size: 36px; font-weight: 900; letter-spacing: 6px; margin: 0; line-height: 1;
-      /* 兜底色：引擎忽略 text-fill-color 时标题仍是实色而非隐形 */
-      color: #67e8f9;
-      background: -webkit-linear-gradient(left, #06b6d4, #2563eb);
-      background: linear-gradient(90deg, #06b6d4, #2563eb);
-      -webkit-background-clip: text; background-clip: text;
-      -webkit-text-fill-color: transparent;
+      /* 实色：渐变文字依赖 background-clip:text，老内核（Safari 4 / Android 2.x）
+       * 会把字涂透明却画不出渐变，导致标题整个消失。设计上实色足够。 */
+      color: #06b6d4;
     }
-    /* IE fallback for gradient text lives at the end of the stylesheet
-     * (scoped to `.ie`, must come after these rules so it can override them). */
     .menu-badge {
       position: absolute; right: 0; font-size: 10px; font-weight: 700;
       letter-spacing: 3px; text-transform: uppercase; color: #94a3b8; white-space: nowrap;
@@ -402,6 +401,14 @@
     .hud-acc { position: absolute; top: 50px; right: 20px; font-size: 14px; color: #38bdf8; font-weight: 700; text-align: right; }
     .hud-rank { position: absolute; top: 70px; right: 20px; font-size: 18px; color: #38bdf8; font-weight: 900; text-align: right; letter-spacing: 1px; }
     .hud-pause-btn { position: absolute; bottom: 24px; left: 20px; pointer-events: auto; }
+    /* 谱面结束但音频未结束：中下方“结束”按钮。 */
+    .end-song-btn {
+      position: absolute; left: 50%; bottom: 14%;
+      -webkit-transform: translateX(-50%); transform: translateX(-50%);
+      z-index: 7; display: none; pointer-events: auto;
+      padding: 10px 30px; font-size: 15px; letter-spacing: 2px;
+    }
+    .end-song-btn.active { display: block; }
     /* Chart info badge (top-left) — mirrors full version's chart label */
     .hud-chart-info { position: absolute; top: 16px; left: 20px; font-size: 11px; color: #94a3b8; width: 220px; line-height: 1.4; }
     .hud-chart-info .ci-title { color: #e2e8f0; font-weight: 700; font-size: 13px; }
@@ -430,10 +437,7 @@
     .result-line { overflow: hidden; } /* 清浮动：等级靠左、分数靠右 */
     .result-rank {
       float: left; font-size: 44px; font-weight: 900; line-height: 1; letter-spacing: 2px;
-      background: -webkit-linear-gradient(left, #fbbf24, #f97316);
-      background: linear-gradient(90deg, #fbbf24, #f97316);
-      -webkit-background-clip: text; background-clip: text;
-      -webkit-text-fill-color: transparent;
+      color: #fbbf24;
     }
     .result-score-wrap { float: right; text-align: right; }
     .result-score-k { font-size: 10px; color: #94a3b8; letter-spacing: 4px; }
@@ -552,23 +556,64 @@
      *
      * sticky 在 IE9/10/11 均不受支持，会被忽略并退化为普通流（顶栏随内容滚走），
      * 但**滚动本身在任何浏览器都可用**。仅作用于 #settings-modal，编辑器弹窗行为不变。 */
-    #settings-modal .modal-card { padding: 0; }
+    #settings-modal .modal-card { padding: 0; max-width: 640px; }
     #settings-modal .modal-head {
       position: -webkit-sticky; position: sticky; top: 0; z-index: 2;
       display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex; -webkit-box-align: center; -webkit-align-items: center; -ms-flex-align: center; align-items: center;
       -webkit-box-pack: justify; -webkit-justify-content: space-between; -ms-flex-pack: justify; justify-content: space-between;
-      padding: 18px 22px 12px;
+      /* 横屏小屏优先压缩纵向：标题栏从 52px 收到约 37px。 */
+      padding: 10px 18px 8px;
       /* 必须不透明：滚过的设置行不能从顶栏后面透出来。 */
       background: #0e1b38;
       border-bottom: 1px solid rgba(6, 182, 212, 0.18);
       border-radius: 18px 18px 0 0;
     }
-    #settings-modal .modal-body { padding: 8px 22px 22px; box-sizing: border-box; }
-    /* 顶栏里的标题只去掉默认下边距；`padding-right: 40px`（base）保留，避免与右上关闭按钮重叠。 */
-    #settings-modal .modal-title { margin: 0; }
-    /* 关闭按钮钉在顶栏右上（head 为 sticky 时同时充当绝对定位参照）。
-     * 顶栏高 = 18 + 22 + 12 = 52px，按钮 30px → top 11px 即垂直居中；right 对齐顶栏 22px 内边距。 */
-    #settings-modal .modal-close { position: absolute; top: 11px; right: 22px; }
+    #settings-modal .modal-body { padding: 10px 18px 18px; box-sizing: border-box; }
+    /* 设置标签放到左侧：float + block，避免依赖 flexbox，IE9/旧 Android 也可用。 */
+    .settings-tabs {
+      float: left; width: 104px; margin: 0; padding: 2px 0 0 0;
+      white-space: normal; overflow: visible;
+      border-right: 1px solid rgba(6, 182, 212, 0.18);
+      box-sizing: border-box;
+    }
+    .settings-tab {
+      display: block; width: 100%; margin: 0; padding: 9px 10px;
+      background: transparent; border: 0; border-left: 2px solid transparent;
+      color: #94a3b8; font-family: inherit; font-size: 13px; font-weight: 600;
+      text-align: left; cursor: pointer; box-sizing: border-box;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .settings-tab.active { color: #67e8f9; border-left-color: #22d3ee; }
+    .settings-pane { display: none; margin-left: 116px; }
+    .settings-pane.active { display: block; }
+    #settings-modal .modal-body:after { content: ''; display: block; clear: both; }
+    .about-intro { margin: 4px 0 16px 0; }
+    /* 顶栏里的标题只去掉默认下边距；右侧留出关闭按钮空间。 */
+    #settings-modal .modal-title { margin: 0; font-size: 16px; padding-right: 32px; }
+    /* 关闭按钮：完全扁平化，去掉基础按钮的底色/边框/过渡/焦点环/移动端 tap 高亮。 */
+    #settings-modal .modal-close {
+      position: absolute; top: 3px; right: 12px;
+      width: 30px; height: 30px; line-height: 30px; padding: 0;
+      background: transparent; border: 0; border-radius: 0;
+      box-shadow: none; text-shadow: none; outline: none; filter: none;
+      -webkit-appearance: none; appearance: none;
+      -webkit-tap-highlight-color: transparent;
+      color: #64748b; font-family: inherit; font-size: 18px; font-weight: 400;
+      transition: color 120ms ease; opacity: 0.8;
+    }
+    #settings-modal .modal-close:hover,
+    #settings-modal .modal-close:focus,
+    #settings-modal .modal-close:active {
+      background: transparent; border: 0; border-radius: 0;
+      box-shadow: none; text-shadow: none; outline: none; filter: none;
+      color: #cbd5e1; opacity: 1;
+    }
+    @media (max-width: 520px) {
+      .settings-tabs { width: 82px; }
+      .settings-pane { margin-left: 94px; }
+      .modal-row label { min-width: 92px; margin-right: 8px; }
+      .modal-row .val { min-width: 42px; margin-left: 8px; }
+    }
     /* Explanatory line under a settings row (e.g. the frame-rate cap tradeoff). */
     .modal-hint { font-size: 11px; color: #94a3b8; line-height: 1.5; margin: -2px 0 10px 0; }
     .modal-row { display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex; -webkit-box-align: center; -webkit-align-items: center; -ms-flex-align: center; align-items: center; -webkit-box-pack: justify; -webkit-justify-content: space-between; -ms-flex-pack: justify; justify-content: space-between; margin: 10px 0; font-size: 13px; color: #cbd5e1; }
@@ -676,33 +721,3 @@
       /* No card width override here: both card states are already viewport-
        * relative (`max-width: 36vw` collapsed / `54vw` selected). */
     }
-
-    /* === IE fallbacks ===
-     * Scoped to the `.ie` class that the head script in index.template.html puts
-     * on <html> for ANY IE (9/10/11) — the old `@media (-ms-high-contrast)`
-     * sniffing is gone, so these are ordinary CSS rules that must come AFTER the
-     * base rules to override them.
-     * No IE supports background-clip:text, so the gradient wordmarks fall back to
-     * a solid accent colour. Everything else (rgba fills, box-shadow, -ms-flexbox)
-     * already works in IE11, so the glass look survives untouched. */
-    .ie .menu-title {
-      background: transparent; background-image: none;
-      color: #06b6d4; -webkit-text-fill-color: #06b6d4;
-    }
-    .ie .result-rank {
-      background: transparent; background-image: none;
-      color: #fbbf24; -webkit-text-fill-color: #fbbf24;
-    }
-
-    /* 老 WebKit 画不出渐变文字（字被 text-fill-color 涂透明），回退实色 */
-    .no-gradtext .menu-title,
-    .no-gradtext .result-rank {
-      background: transparent; background-image: none;
-      -webkit-text-fill-color: currentColor;
-    }
-    .no-gradtext .menu-title { color: #06b6d4; }
-    .no-gradtext .result-rank { color: #fbbf24; }
-    /* 老 WebKit 没有 align-self，.menu-top 会被拉满整行，角标被推到最右 */
-    .no-gradtext .menu-brand { position: relative; }
-    /* 上面那条会覆盖专辑态的绝对定位（字标虽透明仍占宽，把导航挤到右边），压回去 */
-    .no-gradtext .menu-top--album .menu-brand { position: absolute; }

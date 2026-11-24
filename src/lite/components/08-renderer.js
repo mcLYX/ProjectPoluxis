@@ -13,7 +13,11 @@
   function resize() {
     var w = canvas.clientWidth || window.innerWidth;
     var h = canvas.clientHeight || window.innerHeight;
-    view.dpr = 1;
+    /* 渲染倍率：CSS 尺寸不变，只缩放 canvas 背板。默认 1.0 保持旧行为；
+     * 低倍率减少像素填充，高倍率超采样。0.25~2.0 与完整版一致。 */
+    var rs = (typeof settings !== 'undefined' && settings) ? parseFloat(settings.renderScale) : 1;
+    if (!isFinite(rs) || rs <= 0) rs = 1;
+    view.dpr = Math.max(0.25, Math.min(2, rs));
     view.w = w; view.h = h; view.aspect = w / h;
     view.cd = fitCameraDistance(view.aspect);
     view.pxPerUnit = h / (2 * TAN_HALF_FOV * view.cd); /* world→px at z=0 */
@@ -34,7 +38,19 @@
       ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
     }
   }
-  window.addEventListener('resize', resize);
+  /* 转屏/切后台回来时 resize 可能早于最终布局或干脆不发；事件后测一次，再延迟补测。 */
+  var resizeTimer = 0;
+  function scheduleResize() {
+    resize();
+    if (window.requestAnimationFrame) window.requestAnimationFrame(resize);
+    if (resizeTimer) window.clearTimeout(resizeTimer);
+    resizeTimer = window.setTimeout(resize, 80);
+  }
+  window.addEventListener('resize', scheduleResize);
+  window.addEventListener('orientationchange', scheduleResize);
+  window.addEventListener('pageshow', scheduleResize);
+  window.addEventListener('focus', scheduleResize);
+  document.addEventListener('visibilitychange', scheduleResize);
 
   /* 复用 P2 缓冲（projectInto 的写入口，消除每帧数百个临时投影对象）。
    * 与完整版 GameCanvas2D 的 _p2a/_p2b 同构；本渲染器内部即用即弃，顺序消费 —— 复用安全。 */
@@ -141,6 +157,14 @@
    * 2D canvas. This is the 2D equivalent of the full version's curved tube
    * centreline (GameCanvas.buildSlideTubeGeometry: x/y follow ease(τ) while z
    * advances linearly with τ). */
+  /* 管道边界复用缓冲：Lite 原实现每段每帧 new hw/left/right 和点对象，
+   * 密集 slide 谱面会把 GC/分配压力放大。 */
+  var _pipeHw = [];
+  var _pipeLX = [];
+  var _pipeLY = [];
+  var _pipeRX = [];
+  var _pipeRY = [];
+
   function drawPipeCurve(samples, color, brightness, vScale) {
     if (!samples || samples.length < 2) return;
     brightness = brightness || 1.0;
@@ -148,18 +172,25 @@
     var cg = parseInt(color.substr(3, 2), 16);
     var cb = parseInt(color.substr(5, 2), 16);
     var n = samples.length;
-    var hw = [];
+    _pipeHw.length = n;
+    _pipeLX.length = n;
+    _pipeLY.length = n;
+    _pipeRX.length = n;
+    _pipeRY.length = n;
+    var baseHW = SLIDE_PIPE_HALF * view.pxPerUnit * vScale;
     for (var i = 0; i < n; i++) {
-      hw.push(Math.max(1.5, SLIDE_PIPE_HALF * view.pxPerUnit * samples[i].scale * vScale));
+      _pipeHw[i] = Math.max(1.5, baseHW * samples[i].scale);
     }
-    var left = [], right = [];
     for (var i = 0; i < n; i++) {
       var pa = samples[Math.max(0, i - 1)], pb = samples[Math.min(n - 1, i + 1)];
       var tx = pb.x - pa.x, ty = pb.y - pa.y;
       var tl = Math.sqrt(tx * tx + ty * ty) || 1;
       var nx = -ty / tl, ny = tx / tl;
-      left.push({ x: samples[i].x + nx * hw[i], y: samples[i].y + ny * hw[i] });
-      right.push({ x: samples[i].x - nx * hw[i], y: samples[i].y - ny * hw[i] });
+      var hw = _pipeHw[i];
+      _pipeLX[i] = samples[i].x + nx * hw;
+      _pipeLY[i] = samples[i].y + ny * hw;
+      _pipeRX[i] = samples[i].x - nx * hw;
+      _pipeRY[i] = samples[i].y - ny * hw;
     }
     ctx.save();
     /* When the ribbon collapses to a near-zero-length (pipe nearly consumed),
@@ -168,43 +199,44 @@
      * or fully opaque and flip between frames → the whole pipe "twinkles". Guard
      * by falling back to a solid fill/stroke in that case. */
     var gDegenerate = (Math.abs(samples[n - 1].x - samples[0].x) < 0.5 &&
-                       Math.abs(samples[n - 1].y - samples[0].y) < 0.5);
-    /* Filled ribbon body (per-vertex alpha gradient along the polyline). */
+                      Math.abs(samples[n - 1].y - samples[0].y) < 0.5);
+    var stopCount = Math.min(4, n - 1);
+    /* 一个渐变同时用于填充和描边：描边 0.6α，填充 globalAlpha=0.75 → 0.45α。
+     * 每段少一个 gradient / 一组 color stop；几何与渐变位置不变。 */
+    var pipeStyle;
     if (gDegenerate) {
-      ctx.fillStyle = 'rgba(' + cr + ',' + cg + ',' + cb + ',' +
-        Math.min(1, samples[Math.floor(n / 2)].alpha * 0.45 * brightness) + ')';
+      var midA = Math.min(1, samples[Math.floor(n / 2)].alpha * 0.6 * brightness);
+      pipeStyle = 'rgba(' + cr + ',' + cg + ',' + cb + ',' + midA + ')';
     } else {
-      var fillGrad = ctx.createLinearGradient(samples[0].x, samples[0].y, samples[n - 1].x, samples[n - 1].y);
-      for (var k = 0; k < n; k++) {
-        var fa = Math.min(1, samples[k].alpha * 0.45 * brightness);
-        fillGrad.addColorStop(k / (n - 1), 'rgba(' + cr + ',' + cg + ',' + cb + ',' + fa + ')');
+      var grad = ctx.createLinearGradient(samples[0].x, samples[0].y, samples[n - 1].x, samples[n - 1].y);
+      for (var s = 0; s <= stopCount; s++) {
+        var k = Math.round((s / stopCount) * (n - 1));
+        var sa = Math.min(1, samples[k].alpha * 0.6 * brightness);
+        grad.addColorStop(s / stopCount, 'rgba(' + cr + ',' + cg + ',' + cb + ',' + sa + ')');
       }
-      ctx.fillStyle = fillGrad;
+      pipeStyle = grad;
     }
+    ctx.fillStyle = pipeStyle;
+    ctx.globalAlpha = 0.75;
     ctx.beginPath();
-    ctx.moveTo(left[0].x, left[0].y);
-    for (var i = 1; i < n; i++) ctx.lineTo(left[i].x, left[i].y);
-    for (var i = n - 1; i >= 0; i--) ctx.lineTo(right[i].x, right[i].y);
+    ctx.moveTo(_pipeLX[0], _pipeLY[0]);
+    for (var i = 1; i < n; i++) ctx.lineTo(_pipeLX[i], _pipeLY[i]);
+    for (var i = n - 1; i >= 0; i--) ctx.lineTo(_pipeRX[i], _pipeRY[i]);
     ctx.closePath();
     ctx.fill();
-    /* Edge outlines (brighter, separate gradient). */
-    if (gDegenerate) {
-      ctx.strokeStyle = 'rgba(' + cr + ',' + cg + ',' + cb + ',' +
-        Math.min(1, samples[Math.floor(n / 2)].alpha * 0.6 * brightness) + ')';
-    } else {
-      var strGrad = ctx.createLinearGradient(samples[0].x, samples[0].y, samples[n - 1].x, samples[n - 1].y);
-      for (var k = 0; k < n; k++) {
-        var sa = Math.min(1, samples[k].alpha * 0.6 * brightness);
-        strGrad.addColorStop(k / (n - 1), 'rgba(' + cr + ',' + cg + ',' + cb + ',' + sa + ')');
-      }
-      ctx.strokeStyle = strGrad;
-    }
+    ctx.globalAlpha = 1;
+    /* 左右两条边合并成一次 stroke。 */
+    ctx.strokeStyle = pipeStyle;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    for (var i = 0; i < n; i++) { if (i === 0) ctx.moveTo(left[i].x, left[i].y); else ctx.lineTo(left[i].x, left[i].y); }
-    ctx.stroke();
-    ctx.beginPath();
-    for (var i = 0; i < n; i++) { if (i === 0) ctx.moveTo(right[i].x, right[i].y); else ctx.lineTo(right[i].x, right[i].y); }
+    for (var i = 0; i < n; i++) {
+      if (i === 0) ctx.moveTo(_pipeLX[i], _pipeLY[i]);
+      else ctx.lineTo(_pipeLX[i], _pipeLY[i]);
+    }
+    for (var i = 0; i < n; i++) {
+      if (i === 0) ctx.moveTo(_pipeRX[i], _pipeRY[i]);
+      else ctx.lineTo(_pipeRX[i], _pipeRY[i]);
+    }
     ctx.stroke();
     ctx.restore();
   }
@@ -266,6 +298,9 @@
    * 使 bg_change 事件能在游戏过程中实时切换渐变（与完整版行为一致）。
    * 背景媒体层（§3.6）：Lite 按「只做图片」的决策实现，经 drawImage 叠在渐变上。 */
   var bgImgCacheLite = {};
+  /* 背景渐变对象缓存：颜色/高度不变时复用，避免每帧 createLinearGradient。 */
+  var _bgGradLite = null;
+  var _bgGradKeyLite = '';
   function setBgImageLite(src) {
     if (!src) { game.bgImage = null; game.bgImgEl = null; return; }
     game.bgImage = src;
@@ -274,10 +309,15 @@
     game.bgImgEl = img;
   }
   function drawBackground(chart) {
-    var g = ctx.createLinearGradient(0, 0, 0, view.h);
-    g.addColorStop(0, game.bgStart);
-    g.addColorStop(1, game.bgEnd);
-    ctx.fillStyle = g;
+    var bgKey = view.h + '|' + game.bgStart + '|' + game.bgEnd;
+    if (!_bgGradLite || _bgGradKeyLite !== bgKey) {
+      var g = ctx.createLinearGradient(0, 0, 0, view.h);
+      g.addColorStop(0, game.bgStart);
+      g.addColorStop(1, game.bgEnd);
+      _bgGradLite = g;
+      _bgGradKeyLite = bgKey;
+    }
+    ctx.fillStyle = _bgGradLite;
     ctx.fillRect(0, 0, view.w, view.h);
     var img = game.bgImgEl;
     if (img && img.complete && img.naturalWidth > 0) {

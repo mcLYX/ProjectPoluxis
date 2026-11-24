@@ -2,7 +2,6 @@ import type { JudgementType, NoteType } from '../types/game';
 import type { PreparedNote } from '../utils/chartRuntime';
 import { noteHitZ } from '../systems/judge';
 import { calculateNoteScore } from '../utils/scoring';
-import { countPlayableNotes } from '../utils/beatTime';
 import { globalAudio } from '../audio/AudioManager';
 // 游戏常数统一收敛在 gameplayConstants（单一来源）；SlideRt 类型随 GameCanvas 定义。
 import type { SlideRt } from '../components/GameCanvas';
@@ -59,7 +58,7 @@ export const useJudgeSystem = (ctx: JudgeSystemContext, spawnBurst: SpawnBurstFn
     // 不计分音符：参与判定，但不计分、不计数量（judgedCount）、不计连击（App 侧整条跳过）。
     const noScore = note.noScore === true;
     if (!noScore) ctx.judgedCountRef.current++;
-    const sc = noScore ? 0 : calculateNoteScore(j, countPlayableNotes(ctx.chartRef.current));
+    const sc = noScore ? 0 : calculateNoteScore(j, ctx.totalNotesRef.current);
     if (j !== 'Miss') globalAudio.playHitSound(note.type);
     // Note color = per-note override, then layer color (inherit / layer events), then chart default.
     const noteColor = ctx.getNoteColor
@@ -99,7 +98,7 @@ export const useJudgeSystem = (ctx: JudgeSystemContext, spawnBurst: SpawnBurstFn
     ctx.judgedNotesRef.current.add(key);
     const noScore = slide.noScore === true;
     if (!noScore) ctx.judgedCountRef.current++;
-    const sc = noScore ? 0 : calculateNoteScore(j, countPlayableNotes(ctx.chartRef.current));
+    const sc = noScore ? 0 : calculateNoteScore(j, ctx.totalNotesRef.current);
     if (j !== 'Miss') globalAudio.playHitSound('slide');
     const noteColor = ctx.getNoteColor
       ? ctx.getNoteColor(slide)

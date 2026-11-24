@@ -6,6 +6,8 @@
     events: [], speedPoints: [], nextEventIdx: 0,
     /* 图层（Layer）：树 + 每帧偏移 + 各图层滚动距离时间轴 / 当前距离。 */
     layerTree: null, layerOffs: [], layerDist: [], layerCurDist: [], minLayerSpeed: 1,
+    /* 负速逐层距离索引 + 每帧候选缓冲（resetGame 建；渲染时原地复用）。 */
+    notesByLayerDist: null, negStamp: null, negCand: [], negFrame: 0,
     currentSpeedMul: 1.0, currentNoteColor: null, currentText: null, currentTextTimeout: 0,
     /* 背景媒体层（§3.6，仅图片）。 */
     bgImage: null, bgImgEl: null, bgFit: 'cover', bgOpacity: 1,
@@ -16,7 +18,7 @@
     speed: 36, speedMul: 1.0, renderDist: 70, sizeScale: 1.0, autoPlay: false,
     curTime: 0, judged: {}, judgedCount: 0,
     score: 0, combo: 0, maxCombo: 0, counts: { 'S-Perfect': 0, 'Perfect': 0, 'Good': 0, 'Miss': 0 },
-    bursts: [], songEnded: false,
+    bursts: [], songEnded: false, waitingForAudio: false,
     /* Pointer tracking (mirrors GameCanvas pointersRef). pid → {x,y,down,active}.
      * Used by per-frame processSlide/processTouchNote to detect hover-style hits. */
     pointers: {},
@@ -48,7 +50,9 @@
     /* Render frame-rate cap (0 = unlimited). Mirrors the full version's
      * qualityStore.maxFps default: on 90/120/144Hz screens this drops the drawn
      * frame count (and with it power draw) with almost no visual difference. */
-    maxFps: 60
+    maxFps: 60,
+    /* Canvas backing-store multiplier, mirroring the full app's 0.25~2.0. */
+    renderScale: 1.0
   };
   try {
     var saved = window.localStorage && localStorage.getItem('poluxis-lite-settings');
@@ -72,8 +76,8 @@
     /* ---- 谱面预处理（一次性，镜像完整版 utils/chartRuntime）----
      *  - 预计算每个音符 / slide 子节点的滚动距离（timeSec 一局内恒定）；
      *  - 预计算 hasNegativeSpeed / minSpeed，省掉每帧对变速点的两遍全扫；
-     *  - 按滚动距离排序的音符索引 notesByDist + maxSlideScrollSpan，供负流速下
-     *    的「距离窗口」二分（时间窗口在负流速下不再连续）。 */
+     *  - 负流速时按图层建立 scrollDist 索引 + maxSlideScrollSpan，供「距离窗口」
+     *    二分（时间窗口在负流速下不再连续；各图层距离空间不同源，不能共用一份）。 */
     var _sp = game.speedPoints;
     /* 变速点前缀表：使「任意时刻的滚动距离」可 O(log N)（原为每帧 / 每图层线性扫描）。
      * 与完整版 utils/chartRuntime 共用同一份实现（共享 beatTime.ts，Lite 侧内联）。 */
@@ -138,11 +142,27 @@
       }
     }
     game.maxSlideScrollSpan = _maxSlideScrollSpan;
-    var _order = [];
-    for (var _oi = 0; _oi < game.notes.length; _oi++) _order.push(_oi);
-    /* 各图层距离尺度不同，排序统一走 globalDist（窗口另按 minLayerSpeed 扩宽）。 */
-    _order.sort(function (a, b) { return game.notes[a].globalDist - game.notes[b].globalDist; });
-    game.notesByDist = _order;
+    /* 负速专用：按图层各自按 scrollDist 排序。图层数通常 1~4，只在进谱时做一次；
+     * 正速谱面不需要，避免无谓的全谱排序开销。 */
+    game.notesByLayerDist = null;
+    if (game.hasNegativeSpeed) {
+      var _layerOrders = [];
+      for (var _lo = 0; _lo < game.layerDist.length; _lo++) _layerOrders.push([]);
+      for (var _li2 = 0; _li2 < game.notes.length; _li2++) {
+        _layerOrders[game.notes[_li2].layerIdx].push(_li2);
+      }
+      for (var _lo2 = 0; _lo2 < _layerOrders.length; _lo2++) {
+        (function (order) {
+          order.sort(function (a, b) {
+            return game.notes[a].scrollDist - game.notes[b].scrollDist;
+          });
+        })(_layerOrders[_lo2]);
+      }
+      game.notesByLayerDist = _layerOrders;
+    }
+    game.negStamp = null;
+    game.negCand = [];
+    game.negFrame = 0;
     game.nextEventIdx = 0;
     game.currentSpeedMul = 1.0;
     game.currentNoteColor = null;
@@ -194,7 +214,7 @@
     game.judged = {}; game.judgedCount = 0;
     game.score = 0; game.combo = 0; game.maxCombo = 0;
     game.counts = { 'S-Perfect': 0, 'Perfect': 0, 'Good': 0, 'Miss': 0 };
-    game.bursts = []; game.songEnded = false; game.curTime = 0;
+    game.bursts = []; game.songEnded = false; game.waitingForAudio = false; game.curTime = 0;
     game.pointers = {}; game.slideStates = {}; game.touchStates = {};
     /* Clear per-game visual feedback so markers/bursts don't bleed across songs. */
     timingMarkers = []; comboBursts = [];
@@ -402,6 +422,9 @@
   var timingMarkers = [];
   var timingBarCache = null;
   var timingBarCacheW = 0;
+  var _timingRimCache = null;
+  var _timingRimW = 0;
+  var timingMarkSprites = {};
   var TIMING_BAR_STOPS = [
     [0,    '#ef4444'], [8,  '#ef4444'],
     [16.7, '#38bdf8'], [26, '#38bdf8'],
@@ -482,6 +505,31 @@
     timingBarCacheW = c.width;
     return c;
   }
+  /** 命中光点预渲染精灵：按判定色缓存，避免每帧每 marker 重建径向渐变。 */
+  function getTimingMarkSprite(color) {
+    var cached = timingMarkSprites[color];
+    if (cached) return cached;
+    var R = 48;
+    var c = document.createElement('canvas');
+    c.width = R * 2;
+    c.height = R * 2;
+    var g = c.getContext('2d');
+    if (!g) return null;
+    /* 圆心在顶边中点：只画下半圈，和原 fillRect(-R, 0, ...) 同形。 */
+    var rg = g.createRadialGradient(R, 0, 0, R, 0, R);
+    rg.addColorStop(0, 'rgba(255,255,255,1)');
+    rg.addColorStop(0.2, 'rgba(255,255,255,1)');
+    rg.addColorStop(0.4, timingMixWhite(color, 0.55, 0.9));
+    rg.addColorStop(0.56, timingMixWhite(color, 0.85, 0.67));
+    rg.addColorStop(0.7, timingRgba(color, 0.3));
+    rg.addColorStop(0.86, timingRgba(color, 0.05));
+    rg.addColorStop(1, timingRgba(color, 0));
+    g.fillStyle = rg;
+    g.fillRect(0, 0, c.width, c.height);
+    timingMarkSprites[color] = c;
+    return c;
+  }
+
   function drawTimingBar() {
     var w = view.w;
     if (w <= 0) return;
@@ -493,16 +541,20 @@
       ctx.drawImage(cache, 0, 0);
       ctx.globalAlpha = 1;
     }
-    /* 顶边亮脊：加法提亮，不盖成纯白 */
-    var rim = ctx.createLinearGradient(0, 0, w, 0);
-    rim.addColorStop(0, 'rgba(255,255,255,0)');
-    rim.addColorStop(0.24, 'rgba(255,255,255,0.24)');
-    rim.addColorStop(0.5, 'rgba(255,255,255,0.32)');
-    rim.addColorStop(0.76, 'rgba(255,255,255,0.24)');
-    rim.addColorStop(1, 'rgba(255,255,255,0)');
+    /* 顶边亮脊：加法提亮，不盖成纯白；按宽度缓存渐变对象。 */
+    if (!_timingRimCache || _timingRimW !== w) {
+      var rim = ctx.createLinearGradient(0, 0, w, 0);
+      rim.addColorStop(0, 'rgba(255,255,255,0)');
+      rim.addColorStop(0.24, 'rgba(255,255,255,0.24)');
+      rim.addColorStop(0.5, 'rgba(255,255,255,0.32)');
+      rim.addColorStop(0.76, 'rgba(255,255,255,0.24)');
+      rim.addColorStop(1, 'rgba(255,255,255,0)');
+      _timingRimCache = rim;
+      _timingRimW = w;
+    }
     ctx.globalCompositeOperation = 'lighter';
     ctx.globalAlpha = 0.5;
-    ctx.fillStyle = rim;
+    ctx.fillStyle = _timingRimCache;
     ctx.fillRect(0, 0, w, 1);
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
@@ -521,21 +573,14 @@
         var R = 48;
         var sy = 0.74;
         var CY = -12;
+        var sprite = getTimingMarkSprite(mk.color);
+        if (!sprite) continue;
         ctx.save();
         ctx.translate(cx, CY);
         ctx.scale(1, sy);
-        var rg = ctx.createRadialGradient(0, 0, 0, 0, 0, R);
-        rg.addColorStop(0, 'rgba(255,255,255,1)');
-        rg.addColorStop(0.2, 'rgba(255,255,255,1)');
-        rg.addColorStop(0.4, timingMixWhite(mk.color, 0.55, 0.9));
-        rg.addColorStop(0.56, timingMixWhite(mk.color, 0.85, 0.67));
-        rg.addColorStop(0.7, timingRgba(mk.color, 0.3));
-        rg.addColorStop(0.86, timingRgba(mk.color, 0.05));
-        rg.addColorStop(1, timingRgba(mk.color, 0));
         ctx.globalAlpha = alpha;
-        ctx.fillStyle = rg;
-        /* 覆盖到色带下方 24px（超出部分已透明，不会切边）。 */
-        ctx.fillRect(-R, 0, R * 2, (TIMING_BAR_H + 24 - CY) / sy);
+        /* 预渲染精灵只含下半圈，高度按原 fillRect 的覆盖范围缩放。 */
+        ctx.drawImage(sprite, -R, 0, R * 2, (TIMING_BAR_H + 24 - CY) / sy);
         ctx.restore();
       }
       ctx.globalAlpha = 1;
@@ -628,17 +673,63 @@
   /* Render window. Without negative speed events it is just the time window
    * (order = null → iterate game.notes by index). With negative speed, S(t) is
    * non-monotonic so the visible set is NOT a time interval; but z depends only
-   * on S(noteTime) - S(curTime), hence the visible set IS a contiguous interval
-   * in **scroll-distance** space → binary search the precomputed notesByDist.
-   * maxSlideScrollSpan widens the band so a slide whose head is outside but whose
-   * child is inside is still visited. Returns `order` (notesByDist) in that case. */
-  function renderWindow(curTime, spawnLimit) {
+   * on S(noteTime) - S(curTime), hence the visible set IS a union of contiguous
+   * intervals in each layer's scroll-distance space → binary search each layer's
+   * notesByLayerDist and merge. maxSlideScrollSpan widens the band so a slide
+   * whose head is outside but whose child is inside is still visited.
+   * Judgment remains on the time window (processAllNotes), so no note misses. */
+  function renderWindow(curTime, spawnLimit, baseSpeed) {
     if (!game.hasNegativeSpeed) {
       var w0 = findWindow(curTime, spawnLimit);
       return { first: w0.first, last: w0.last, order: null };
     }
-    /* 负流速（含图层自身负速）下时间窗/统一距离窗都可能漏掉倒流音符，
-     * 退化为全谱遍历，由 project() 做最终 Z 裁剪。 */
+    var tables = game.notesByLayerDist;
+    var u = baseSpeed;
+    if (tables && u > 0) {
+      var n = game.notes.length;
+      var stamp = game.negStamp;
+      if (!stamp || stamp.length !== n) {
+        stamp = [];
+        for (var si = 0; si < n; si++) stamp.push(0);
+        game.negStamp = stamp;
+      }
+      var cand = game.negCand;
+      cand.length = 0;
+      var frame = (game.negFrame || 0) + 1;
+      if (frame > 2147483000) frame = 1;
+      game.negFrame = frame;
+      var span = game.maxSlideScrollSpan + 0.5;
+      var dLo = -6 / u - span;
+      var dHi = -spawnLimit / u + span;
+
+      for (var li = 0; li < tables.length; li++) {
+        var order = tables[li];
+        var cur = game.layerCurDist[li] || 0;
+        var loDist = cur + dLo;
+        var hiDist = cur + dHi;
+        var a = 0, b = order.length, mid;
+        while (a < b) {
+          mid = (a + b) >> 1;
+          if (game.notes[order[mid]].scrollDist < loDist) a = mid + 1;
+          else b = mid;
+        }
+        var first = a;
+        b = order.length;
+        while (a < b) {
+          mid = (a + b) >> 1;
+          if (game.notes[order[mid]].scrollDist <= hiDist) a = mid + 1;
+          else b = mid;
+        }
+        for (var k = first; k < a; k++) {
+          var idx = order[k];
+          if (stamp[idx] === frame) continue;
+          stamp[idx] = frame;
+          cand.push(idx);
+        }
+      }
+      return { first: 0, last: cand.length, order: cand };
+    }
+    /* 理论兜底：索引未建立或流速尺度非法时才回全谱。 */
     return { first: 0, last: game.notes.length, order: null };
   }
 
@@ -779,7 +870,7 @@
     /* Combo number BEHIND everything (mirrors full version z-[1] layer). */
     drawCombo();
 
-    var win = renderWindow(curTime, spawnLimit);
+    var win = renderWindow(curTime, spawnLimit, baseSpeed);
     var _ord = win.order;
 
     /* Two-pass: pipes + projections first (behind), then notes (front). */
@@ -886,8 +977,15 @@
           var visHi = Math.min(1, tauBandHi);
           if (visLo >= visHi) continue;
 
-          /* Sample the eased curve within the visible band. */
+          /* Sample the eased curve within the visible band. Adaptive: short
+           * on-screen segments need fewer samples; long segments keep 16. */
           var SEGS = 16;
+          if (projectInto(_p2a, nodeA.x, nodeA.y, zA, spawnLimit)
+            && projectInto(_p2b, nodeB.x, nodeB.y, zB, spawnLimit)) {
+            var sdx = _p2b.x - _p2a.x;
+            var sdy = _p2b.y - _p2a.y;
+            SEGS = Math.max(6, Math.min(16, Math.round(Math.sqrt(sdx * sdx + sdy * sdy) / 14)));
+          }
           /* 采样点复用缓冲（每段重置；drawPipeCurve 即时消费，可跨段复用）。 */
           var samples = _samples;
           samples.length = 0;

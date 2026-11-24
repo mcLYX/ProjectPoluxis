@@ -26,8 +26,9 @@ import { storeFile, storeFileDedup, getFile, generateId } from './data/idb';
 import { ensureAlbumById, upsertSongInAlbum, findSongById, findAlbumTitleForSong, addDifficultyToSong, updateDifficultyOfSong, updateSongById } from './data/libraryStore';
 import { resolveBeatmapUrl, parseDifficultyMeta, resolveStoryboardUrl, resolveCoverUrl, resolveSongBgMedia, resolveSongRefsForRuntime, loadChartForDifficulty } from './data/beatmapLoader';
 import { specFromChart, downloadSongZip, audioExtOf } from './data/zipExport';
+import { inspectZip } from './data/zipImport';
 import { materializeSong, readRefBlob, resolveRefForUse } from './data/resourceRefs';
-import { clearEditorDraft, loadEditorDraft, saveEditorDraft } from './data/editorDraft';
+import { clearEditorDraft, loadEditorDraft, saveEditorDraft, type EditorDraft } from './data/editorDraft';
 import type { SkinTextureSet, SkinImageSet } from './types/game';
 import { qualityStore, useQuality } from './qualityStore';
 import { playheadStore } from './playheadStore';
@@ -61,11 +62,8 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 
-/**
- * 判定回传节流间隔（ms）：HUD / stats 的刷新频率上限（~30Hz）。
- * 只影响 UI 刷新时机，不影响判定与计分（缓冲按原顺序批量应用）。
- */
-const JUDGEMENT_FLUSH_MS = 33;
+/** 进度条 rAF 的 DOM 刷新间隔（ms）：约 60Hz；实际仍受 maxFps 门控与设备帧率限制。 */
+const PROGRESS_REFRESH_MS = 16;
 
 interface EditorDialogState {
   title: string;
@@ -101,6 +99,30 @@ function editorOriginKey(origin: ChartOrigin): string {
 }
 
 const AUTOSAVE_INTERVAL_MS = 5 * 60 * 1000;
+
+const IMPORT_AUDIO_EXT = ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'webm'];
+
+function isAudioImportFile(file: File): boolean {
+  const ext = file.name.includes('.') ? file.name.split('.').pop()!.toLowerCase() : '';
+  return file.type.startsWith('audio/') || IMPORT_AUDIO_EXT.includes(ext);
+}
+
+/** 自由编辑器入口会写一个 unbound local origin；只有真正绑定到曲目/文件才算“有来源”。 */
+function hasBoundChartOrigin(origin: ChartOrigin | null): boolean {
+  return !!origin && (!(
+    origin.selectedDiffIndex < 0
+    && !origin.songId
+    && !origin.chartFile
+    && !origin.saveTarget
+    && origin.source === 'local'
+  ));
+}
+
+async function looksLikeZip(file: File): Promise<boolean> {
+  if (/\.zip$/i.test(file.name) || file.type === 'application/zip') return true;
+  const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+  return head[0] === 0x50 && head[1] === 0x4b && [3, 5, 7].includes(head[2]);
+}
 
 // =============== HUD color helpers (driven by per-chart bgScheme) ===============
 function hexToRgb(hex: string): { r: number; g: number; b: number } {
@@ -466,22 +488,26 @@ export function App() {
   // useCallback 依赖——否则每次判定 setStats 都会让 onSongEnd 换新身份，穿透
   // GameCanvas 的 React.memo，导致每次判定整体重渲染。镜像 ref 解耦此问题。
   const statsRef = useRef(stats);
+  /** stats 被重置（开局/重开）时置位：让 HUD 在下一帧补写一次初始值。 */
+  const hudDirtyRef = useRef(false);
   useEffect(() => {
     statsRef.current = stats;
+    hudDirtyRef.current = true;
   }, [stats]);
 
   // 判定精度条 marker 现由 TimingBar 组件内部维护（经 ref 的命令式接口 push），
   // 不再经过 App 的 React state —— 否则每 ~33ms 一次 setTimingMarkers 仍会让
-  // App 全树重渲染（见下方 P0 说明）。comboBurst 每 10 连击才变一次，频率极低，
-  // 继续留在 React state。
-  const [comboBurst, setComboBurst] = useState<{ key: number; value: number } | null>(null);
-  // 判定回传节流：判定结果先进缓冲，再按固定间隔（~30Hz）批量提交。
-  // 原实现「每个音符判定 → 一次 setStats + setTimingMarkers」≈60 次/秒全树重渲染
-  // （Lite 版 0 次 React 渲染，这是完整版 2D 比 Lite 卡的主因）。节流只改变
-  // HUD 的刷新时机，不改变判定与计分：缓冲按原顺序逐条应用，最终状态逐位一致。
+  // App 全树重渲染（见下方 P0 说明）。comboBurst 同样改为常驻 DOM + 命令式动画：
+  // 密集段每 10 连击一次 setState 仍会整树重渲染，并反复挂载 10rem 描边文字。
+  const comboBurstRef = useRef<HTMLDivElement | null>(null);
+  const comboBurstNumRef = useRef<HTMLDivElement | null>(null);
+  const comboBurstAnimRef = useRef<Animation | null>(null);
+  const lastComboBurstRef = useRef(0);
+  // 判定回传：同一任务内的多条判定先入缓冲，再用 microtask 在当前帧绘制前
+  // 批量应用并写 HUD。既避免每条判定触发 React 重渲染，也不额外等一个 rAF。
+  // 计分语义不变：缓冲按到达顺序逐条应用，最终状态逐位一致。
   const judgementQueueRef = useRef<JudgementFeedback[]>([]);
-  const judgementFlushRafRef = useRef<number | null>(null);
-  const lastJudgementFlushRef = useRef(0);
+  const judgementFlushScheduledRef = useRef(false);
   // Ambient background is a STATIC radial gradient applied imperatively (set
   // once per chart, see the effect below) — never via React state and never per
   // frame. (Its old loudness/beat pulse was removed: it was mid-quality only and
@@ -597,6 +623,8 @@ export function App() {
   }, []);
   /** HUD rAF 的帧率上限门控（见 utils/frameLimiter）。 */
   const hudGateRef = useRef(createFrameGate());
+  /** HUD 文本缓存：数值未变时跳过 toLocaleString / calculateRank / DOM 比较。 */
+  const hudTextCacheRef = useRef({ scoreInt: Number.NaN, acc: Number.NaN, judged: -1, total: -1 });
   const chartDurationRef = useRef(0);
   const gameTimerRef = useRef<number | null>(null);
 
@@ -605,11 +633,13 @@ export function App() {
    *
    * P0：这些元素（连击 / 分数 / ACC+RANK）原先绑定 React state，每次判定回传
    * setStats 都会触发 App 全树重渲染 —— 完整版 2D 比 Lite 更耗电的主因。
-   * 现改为游玩热路径零 React：判定只写 statsRef，本函数在 HUD rAF（~30fps）
+   * 现改为游玩热路径零 React：判定只写 statsRef，本函数在 HUD rAF（~60fps）
    * 里刷新 DOM；暂停前再补写一次（用于暂停浮层显示最新成绩）。
    */
   const writeHudFromStats = useCallback(() => {
+    hudDirtyRef.current = false;
     const s = statsRef.current;
+    const cache = hudTextCacheRef.current;
     const wrap = comboWrapRef.current;
     if (wrap && comboNumRef.current) {
       if (s.combo > 0) {
@@ -622,19 +652,73 @@ export function App() {
     }
     const scoreEl = scoreRef.current;
     if (scoreEl) {
-      const txt = Math.round(s.score).toLocaleString().padStart(8, '0');
-      if (scoreEl.textContent !== txt) scoreEl.textContent = txt;
+      const scoreInt = Math.round(s.score);
+      if (scoreInt !== cache.scoreInt) {
+        cache.scoreInt = scoreInt;
+        const txt = scoreInt.toLocaleString().padStart(8, '0');
+        if (scoreEl.textContent !== txt) scoreEl.textContent = txt;
+      }
     }
     const accEl = accRankRef.current;
     if (accEl) {
       const judged = s.sPerfectCount + s.perfectCount + s.goodCount + s.missCount;
-      const remaining = Math.max(0, s.totalNotes - judged);
-      const rank = calculateRank(
-        s.score + remaining * calculateNoteScore('S-Perfect', Math.max(1, s.totalNotes))
-      );
-      const txt = `ACC: ${s.accuracy.toFixed(2)}% | RANK: ${rank}`;
-      if (accEl.textContent !== txt) accEl.textContent = txt;
+      if (s.accuracy !== cache.acc || judged !== cache.judged || s.totalNotes !== cache.total) {
+        cache.acc = s.accuracy;
+        cache.judged = judged;
+        cache.total = s.totalNotes;
+        const remaining = Math.max(0, s.totalNotes - judged);
+        const rank = calculateRank(
+          s.score + remaining * calculateNoteScore('S-Perfect', Math.max(1, s.totalNotes))
+        );
+        const txt = `ACC: ${s.accuracy.toFixed(2)}% | RANK: ${rank}`;
+        if (accEl.textContent !== txt) accEl.textContent = txt;
+      }
     }
+  }, []);
+
+  /** 清掉当前 combo 爆点（开局/重开时调用，不触发 React 更新）。 */
+  const resetComboBurst = useCallback(() => {
+    comboBurstAnimRef.current?.cancel();
+    comboBurstAnimRef.current = null;
+    lastComboBurstRef.current = 0;
+    if (comboBurstRef.current) comboBurstRef.current.style.display = 'none';
+  }, []);
+
+  /**
+   * 每 10 连击的爆点：常驻元素 + Web Animations API。
+   *
+   * 原来走 `setComboBurst`：每次触发都重渲染 App 整棵树，并重新挂载一个 10rem
+   * 描边文字节点。密集段每 10 连击可能不到 200ms，React commit + 大字栅格化会
+   * 造成可感知的间歇卡顿。这里改为只改 textContent 并重启动画；250ms 内多次
+   * 触发合并，避免动画层反复重建（视觉上仍是连续爆点）。
+   */
+  const triggerComboBurst = useCallback((value: number) => {
+    const el = comboBurstRef.current;
+    const num = comboBurstNumRef.current;
+    if (!el || !num) return;
+    const now = performance.now();
+    if (now - lastComboBurstRef.current < 250) return;
+    lastComboBurstRef.current = now;
+
+    num.textContent = String(value);
+    el.style.display = 'flex';
+    comboBurstAnimRef.current?.cancel();
+    if (typeof el.animate !== 'function') {
+      el.style.display = 'none';
+      return;
+    }
+    const anim = el.animate(
+      [
+        { transform: 'scale(1)', opacity: 0.7 },
+        { transform: 'scale(1.8)', opacity: 0 },
+      ],
+      { duration: 600, easing: 'ease-out', fill: 'forwards' },
+    );
+    comboBurstAnimRef.current = anim;
+    anim.onfinish = () => {
+      if (comboBurstAnimRef.current === anim) comboBurstAnimRef.current = null;
+      if (comboBurstRef.current === el) el.style.display = 'none';
+    };
   }, []);
   // Set to true the instant the song finishes (handleSongEnd fires). This
   // prevents any subsequent ESC / pause-button presses from triggering the
@@ -643,6 +727,14 @@ export function App() {
   // to the menu/result screen).
   const songEndedRef = useRef(false);
   const [isSongEnded, setIsSongEnded] = useState(false);
+  /* 谱面结束但音频未结束：保持游玩画面，显示“结束”按钮；音频自然播完自动结算。 */
+  const waitingForAudioRef = useRef(false);
+  const [waitingForAudio, setWaitingForAudio] = useState(false);
+  const [showEndButton, setShowEndButton] = useState(false);
+  const [clearBannerExiting, setClearBannerExiting] = useState(false);
+  const endButtonTimerRef = useRef<number | null>(null);
+  const bannerExitTimerRef = useRef<number | null>(null);
+  const finishWaitingRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     globalAudio.setMusicVolume(musicVolume);
@@ -908,6 +1000,19 @@ export function App() {
     // player can pause during the lead-in of the *next* song if they want.
     songEndedRef.current = false;
     setIsSongEnded(false);
+    waitingForAudioRef.current = false;
+    setWaitingForAudio(false);
+    setShowEndButton(false);
+    setClearBanner(null);
+    setClearBannerExiting(false);
+    if (endButtonTimerRef.current !== null) {
+      window.clearTimeout(endButtonTimerRef.current);
+      endButtonTimerRef.current = null;
+    }
+    if (bannerExitTimerRef.current !== null) {
+      window.clearTimeout(bannerExitTimerRef.current);
+      bannerExitTimerRef.current = null;
+    }
     if (transitionTimerRef.current) {
       window.clearTimeout(transitionTimerRef.current);
       transitionTimerRef.current = null;
@@ -963,7 +1068,7 @@ export function App() {
         score: 0, combo: 0, maxCombo: 0, sPerfectCount: 0, perfectCount: 0, perfectEarly: 0, perfectLate: 0, goodEarly: 0, goodLate: 0,
         goodCount: 0, missCount: 0, totalNotes: countPlayableNotes(chartData), accuracy: 100, rank: calculateRank(0),
       });
-      setComboBurst(null);
+      resetComboBurst();
       // 丢弃上一局可能尚未 flush 的判定缓冲，避免开局后被追加到新一局的 stats 上。
       judgementQueueRef.current.length = 0;
       setResultInfo(null);
@@ -984,7 +1089,7 @@ export function App() {
       }, 300);
       })();
     }, 200);
-  }, [currentChart, hasCustomAudio, audioOffsetMs, quality.qualityMode, ensureSkinAssets]);
+  }, [currentChart, hasCustomAudio, audioOffsetMs, quality.qualityMode, ensureSkinAssets, resetComboBurst]);
 
   /**
    * Start play-test mode from the editor.
@@ -1044,7 +1149,7 @@ export function App() {
         score: 0, combo: 0, maxCombo: 0, sPerfectCount: 0, perfectCount: 0, perfectEarly: 0, perfectLate: 0, goodEarly: 0, goodLate: 0,
         goodCount: 0, missCount: 0, totalNotes: countPlayableNotes(currentChart), accuracy: 100, rank: calculateRank(0),
       });
-      setComboBurst(null);
+      resetComboBurst();
       // 同上：重开试玩时丢弃残留缓冲。
       judgementQueueRef.current.length = 0;
       setGameTime(startTimeSec);
@@ -1063,7 +1168,7 @@ export function App() {
         transitionTimerRef.current = null;
       }, 300);
     }, 200);
-  }, [currentChart, hasCustomAudio, audioOffsetMs]);
+  }, [currentChart, hasCustomAudio, audioOffsetMs, resetComboBurst]);
 
   /**
    * Exit play-test mode and return to the editor.
@@ -1211,50 +1316,14 @@ export function App() {
    * 杜绝「谱为 a、音频为 b」这类中间态。
    */
   const openEditorWithContext = useCallback(async (origin: ChartOrigin) => {
-    globalAudio.stop();
-    if (countdownTimerRef.current) {
-      window.clearInterval(countdownTimerRef.current);
-      countdownTimerRef.current = null;
-    }
-    setCountdownVal(null);
-    setGameTime(0);
-    setPlaySession((s) => s + 1);
-    selectionStore.setFocus(null);
-    setEditorPreviewPlaying(false);
-
     // 取消上一次可能仍在飞行的谱面加载，避免快速重入时旧请求后到覆盖新谱面。
     loadChartAbortRef.current?.abort();
     const chartLoadCtrl = new AbortController();
     loadChartAbortRef.current = chartLoadCtrl;
 
-    /* 同来源的「退出 → 再进入」直接恢复内存快照（旧行为）：
-     * 不从 IDB 重读谱面、不覆盖音频，也不弹自动暂存提示。 */
-    const resume = editorResumeRef.current;
-    if (resume && editorOriginKey(resume.origin) === editorOriginKey(origin)) {
-      editorBaselineJsonRef.current = resume.baselineJson;
-      editorLastDraftJsonRef.current = resume.lastDraftJson;
-      editorDirtyRef.current = resume.dirty;
-      editorActiveRef.current = true;
-      if (resume.chart !== currentChartRef.current) {
-        setCurrentChart(resume.chart, { reset: true, labelKey: 'editor.historyLoadChart' });
-      }
-      setBgMedia(resume.bg);
-      setStoryUrl(resume.story);
-      editorMediaRef.current = resume.media;
-      currentAudioRefRef.current = resume.audioRef;
-      customAudioFileRef.current = resume.customAudioFile;
-      setHasCustomAudio(resume.hasCustomAudio);
-      setEditorTarget(resume.target ?? originToInfo(origin));
-      setEditorLayerId(null);
-      chartOriginRef.current = origin;
-      setGameState('editor');
-      return;
-    }
-    // 换了谱面：旧的内存快照不再适用。
-    editorResumeRef.current = null;
-
-    /* 进入前先问是否恢复自动暂存。它可能与本次要打开的谱面不同，所以必须在
-     * 谱面加载/基线建立之前决定，加载后把原谱面留在「未保存」状态。 */
+    /* 暂存是全局单槽，必须先于「同来源内存快照」处理：否则恢复过的谱面
+     * 退出后会被内存快照静默带回，暂存提示永远没机会出现。 */
+    let restoredDraft: EditorDraft | null = null;
     let draftChart: ChartData | null = null;
     let draftJson: string | null = null;
     const draft = await loadEditorDraft().catch((err) => {
@@ -1280,69 +1349,113 @@ export function App() {
         try {
           const res = parseAndValidateChart(draft.chartJson);
           if (!res.valid || !res.chart) throw new Error(res.error || 'invalid draft');
+          restoredDraft = draft;
           draftChart = res.chart;
           draftJson = draft.chartJson;
+          // 暂存自带来源；旧的内存快照不能再覆盖它，否则又会误写到当前入口谱面。
+          editorResumeRef.current = null;
           showAppToast(t('editor.draftLoaded'));
         } catch (err) {
           console.warn('自动暂存谱面无法解析，已丢弃', err);
+          editorResumeRef.current = null;
           await clearEditorDraft().catch(() => undefined);
         }
       } else {
         await clearEditorDraft().catch((err) => console.warn('清除自动暂存失败', err));
+        // 明确放弃暂存时，内存快照里也可能正含这份内容，一并清掉避免"放弃后又回来"。
+        editorResumeRef.current = null;
         showAppToast(t('editor.draftDiscarded'));
       }
     }
     if (chartLoadCtrl.signal.aborted) return;
 
-    /* 谱面 / 音频 / 背景 / 故事板互不依赖，并发加载；串行 await 只是白等。
-     * 单项失败都收敛成默认值（由合成器兜底 / toast 提示），不阻断进入编辑器。 */
-    const audioRef = origin.song?.audio;
-    const chartPromise = origin.chartFile
-      ? loadChartFromRef(origin.chartFile, chartLoadCtrl.signal).catch(() => null)
+    /* 没有暂存流程介入时，才走同来源「退出 → 再进入」内存快照（旧行为）。 */
+    const resume = editorResumeRef.current;
+    if (resume && editorOriginKey(resume.origin) === editorOriginKey(origin)) {
+      editorBaselineJsonRef.current = resume.baselineJson;
+      editorLastDraftJsonRef.current = resume.lastDraftJson;
+      editorDirtyRef.current = resume.dirty;
+      editorActiveRef.current = true;
+      if (resume.chart !== currentChartRef.current) {
+        setCurrentChart(resume.chart, { reset: true, labelKey: 'editor.historyLoadChart' });
+      }
+      setBgMedia(resume.bg);
+      setStoryUrl(resume.story);
+      editorMediaRef.current = resume.media;
+      currentAudioRefRef.current = resume.audioRef;
+      customAudioFileRef.current = resume.customAudioFile;
+      setHasCustomAudio(resume.hasCustomAudio);
+      setEditorTarget(resume.target ?? originToInfo(origin));
+      setEditorLayerId(null);
+      chartOriginRef.current = origin;
+      setGameState('editor');
+      return;
+    }
+    // 换了谱面：旧的内存快照不再适用。
+    editorResumeRef.current = null;
+
+    const restoring = !!restoredDraft && !!draftChart;
+    // 恢复暂存时连同来源切换回暂存所属谱面，保存目标不再沿用本次入口谱面。
+    const activeOrigin: ChartOrigin = restoring ? restoredDraft!.origin : origin;
+    const activeTarget: EditorLaunchInfo = restoring
+      ? (restoredDraft!.target ?? originToInfo(activeOrigin))
+      : originToInfo(origin);
+    const draftSong = restoring ? (activeTarget.song ?? activeOrigin.song) : undefined;
+
+    /* 谱面 / 音频 / 背景 / 故事板互不依赖，并发加载；单项失败收敛成默认值。 */
+    const audioRef = restoring
+      ? (activeTarget.audio ?? activeOrigin.song?.audio ?? restoredDraft!.audioRef ?? null)
+      : (origin.song?.audio ?? null);
+    const chartPromise = activeOrigin.chartFile
+      ? loadChartFromRef(activeOrigin.chartFile, chartLoadCtrl.signal).catch(() => null)
       : Promise.resolve<ChartData | null>(null);
-    const audioPromise = loadEditorAudio(audioRef).catch(() => false);
-    const bgPromise = origin.song
-      ? resolveSongBgMedia(origin.song).catch(() => undefined)
-      : Promise.resolve(undefined);
-    const storyPromise = resolveStoryboardUrl(origin.song ?? {}).catch(() => undefined);
+    const audioPromise = loadEditorAudio(audioRef ?? undefined).catch(() => false);
+    const bgPromise = restoring
+      ? Promise.resolve(restoredDraft!.bg ?? (draftSong ? resolveSongBgMedia(draftSong) : undefined))
+      : (origin.song ? resolveSongBgMedia(origin.song).catch(() => undefined) : Promise.resolve(undefined));
+    const storyPromise = restoring
+      ? Promise.resolve(restoredDraft!.story ?? (draftSong ? resolveStoryboardUrl(draftSong).catch(() => undefined) : undefined))
+      : resolveStoryboardUrl(origin.song ?? {}).catch(() => undefined);
 
     const [loadedChart, hasAudio, bg, story] = await Promise.all([
       chartPromise, audioPromise, bgPromise, storyPromise,
     ]);
-    // 期间被取消（快速重入 / 退出）：放弃本次提交，避免旧请求覆盖新谱面。
     if (chartLoadCtrl.signal.aborted) return;
 
-    const baseChart = loadedChart ?? buildLaunchChart(originToInfo(origin), false);
+    const baseChart = loadedChart ?? buildLaunchChart(activeTarget, false);
     const baseJson = exportChartJson(baseChart);
     const chart = draftChart ?? baseChart;
 
-    // 基线是「本次打开的原谱面」；加载暂存后当前谱面与基线不同 → 立即视为未保存。
+    // 基线是暂存所属谱面的原版；加载暂存后立即视为未保存。
     editorBaselineJsonRef.current = baseJson;
     editorLastDraftJsonRef.current = draftJson ?? baseJson;
-    editorDirtyRef.current = !!draftChart;
+    editorDirtyRef.current = restoring;
     editorActiveRef.current = true;
 
-    // 编辑器内也挂载背景/MV 预览；同时把引用留在 editorMediaRef，保存时可直接复用。
     setBgMedia(bg);
     setStoryUrl(story);
-    editorMediaRef.current = {
-      bgImage: origin.song?.bgImage,
-      bgVideo: origin.song?.bgVideo,
-      storyboard: origin.song?.storyboard,
-    };
+    editorMediaRef.current = restoring
+      ? {
+          bgImage: draftSong?.bgImage ?? restoredDraft!.media.bgImage,
+          bgVideo: draftSong?.bgVideo ?? restoredDraft!.media.bgVideo,
+          storyboard: draftSong?.storyboard ?? restoredDraft!.media.storyboard,
+        }
+      : {
+          bgImage: origin.song?.bgImage,
+          bgVideo: origin.song?.bgVideo,
+          storyboard: origin.song?.storyboard,
+        };
 
-    currentAudioRefRef.current = audioRef ?? null;
+    currentAudioRefRef.current = audioRef;
     customAudioFileRef.current = null;
-    setHasCustomAudio(hasAudio);
+    setHasCustomAudio(restoring ? (hasAudio || restoredDraft!.hasCustomAudio) : hasAudio);
 
-    setEditorTarget(originToInfo(origin));
-    // 换谱面时把图层隔离复位到总览，避免沿用上一张谱面的图层 id。
+    setEditorTarget(activeTarget);
     setEditorLayerId(null);
     setCurrentChart(chart, { reset: true, labelKey: 'editor.historyLoadChart' });
-    chartOriginRef.current = origin;
+    chartOriginRef.current = activeOrigin;
     setGameState('editor');
   }, [askEditorDialog, clearEditorDraft, loadEditorDraft, setCurrentChart, showAppToast, t]);
-
   // 每 5 分钟检查一次：只有相对上次暂存发生变化才写入，且自动暂存不清除脏标记。
   useEffect(() => {
     if (gameState !== 'editor') return;
@@ -1351,11 +1464,29 @@ export function App() {
       const json = exportChartJson(currentChartRef.current);
       if (json === editorLastDraftJsonRef.current) return;
       autosavingRef.current = true;
+      const target = editorTargetRef.current;
+      const origin: ChartOrigin = chartOriginRef.current ?? {
+        source: target?.source ?? 'local',
+        albumId: target?.albumId ?? null,
+        songId: target?.songId,
+        song: target?.song,
+        chartFile: target?.chartFile,
+        diffName: target?.diffName,
+        selectedDiffIndex: target?.selectedDiffIndex ?? -1,
+      };
       saveEditorDraft({
-        version: 1,
+        version: 2,
         chartJson: json,
         savedAt: Date.now(),
         title: currentChartRef.current.metadata.title || 'Untitled',
+        origin,
+        target,
+        audioRef: currentAudioRefRef.current,
+        // File 不能跨刷新恢复；暂存只保留可序列化引用。
+        hasCustomAudio: false,
+        bg: bgMediaRef.current,
+        story: storyUrlRef.current,
+        media: { ...editorMediaRef.current },
       })
         .then(() => {
           editorLastDraftJsonRef.current = json;
@@ -1782,6 +1913,102 @@ export function App() {
     handleExportEditorZip, showAppToast,
   ]);
 
+  const loadEditorAudioFile = useCallback(async (file: File) => {
+    await globalAudio.loadAudioFile(file);
+    setHasCustomAudio(true);
+    customAudioFileRef.current = file;
+    try {
+      currentAudioRefRef.current = await storeFile(file);
+    } catch (err) {
+      console.error('保存音频失败', err);
+    }
+  }, []);
+
+  /** 谱面导入的最后一步：来源判断 + 新/覆盖选择 + 写入。未保存确认由调用方先完成。 */
+  const applyImportedChart = useCallback(async (
+    chart: ChartData,
+    audioFile?: File | null,
+  ) => {
+    if (audioFile) await loadEditorAudioFile(audioFile);
+    let mode: 'new' | 'overwrite' = 'overwrite';
+    if (hasBoundChartOrigin(chartOriginRef.current)) {
+      const choice = await askEditorDialog({
+        title: t('editor.importChartChoiceTitle'),
+        message: t('editor.importChartChoiceMsg'),
+        actions: [
+          { value: 'new', label: t('editor.importAsNewChart'), tone: 'primary' },
+          { value: 'overwrite', label: t('editor.importOverwriteCurrent'), tone: 'danger' },
+          { value: 'cancel', label: t('common.cancel') },
+        ],
+      });
+      if (choice === 'cancel') return;
+      mode = choice === 'new' ? 'new' : 'overwrite';
+    }
+    if (mode === 'new') {
+      const nextOrigin: ChartOrigin = { source: 'local', selectedDiffIndex: -1 };
+      chartOriginRef.current = nextOrigin;
+      setEditorTarget(originToInfo(nextOrigin));
+      setBgMedia(undefined);
+      setStoryUrl(undefined);
+      editorMediaRef.current = {};
+    }
+    setCurrentChart(chart, { reset: true, labelKey: 'editor.historyImport' });
+  }, [askEditorDialog, loadEditorAudioFile, originToInfo, setCurrentChart, t]);
+
+  /** 统一导入：先判断类型并完成未保存确认，再解析/选择具体谱面与音频。 */
+  const handleEditorImportFile = useCallback(async (file: File) => {
+    const zip = await looksLikeZip(file);
+    if (!zip && isAudioImportFile(file)) {
+      await loadEditorAudioFile(file);
+      return;
+    }
+    if (!zip && !/\.json$/i.test(file.name) && file.type !== 'application/json') {
+      throw new Error(t('editor.importUnsupportedFile'));
+    }
+    if (!(await confirmUnsavedBeforeAction('import'))) return;
+
+    if (zip) {
+      let inspection;
+      try {
+        inspection = await inspectZip(file);
+      } catch (err) {
+        console.error('读取 zip 失败', err);
+        throw new Error(t('editor.importZipReadFailed'));
+      }
+      if (inspection.candidates.length === 0) throw new Error(t('editor.importZipNoChart'));
+      const choice = await askEditorDialog({
+        title: t('editor.importZipSelectTitle'),
+        message: t('editor.importZipSelectMsg'),
+        actions: [
+          ...inspection.candidates.map((c, i) => ({
+            value: String(i),
+            label: [c.label, c.audioName].filter(Boolean).join(' · '),
+            tone: 'ghost' as const,
+          })),
+          { value: 'cancel', label: t('common.cancel') },
+        ],
+      });
+      if (choice === 'cancel') return;
+      const candidate = inspection.candidates[Number(choice)];
+      if (!candidate) return;
+      const res = parseAndValidateChart(new TextDecoder().decode(candidate.chartData));
+      if (!res.valid || !res.chart) throw new Error(res.error || t('editor.fileParseError'));
+      const audioFile = candidate.audioData
+        ? new File(
+            [candidate.audioData as unknown as BlobPart],
+            candidate.audioName || 'audio',
+            { type: isAudioImportFile(new File([], candidate.audioName || 'audio')) ? `audio/${candidate.audioName?.split('.').pop()}` : 'audio/mpeg' },
+          )
+        : undefined;
+      await applyImportedChart(res.chart, audioFile);
+      return;
+    }
+
+    const res = parseAndValidateChart(await file.text());
+    if (!res.valid || !res.chart) throw new Error(res.error || t('editor.fileParseError'));
+    await applyImportedChart(res.chart);
+  }, [applyImportedChart, askEditorDialog, confirmUnsavedBeforeAction, loadEditorAudioFile, t]);
+
   const requestExitEditor = useCallback(async () => {
     if (!(await confirmUnsavedBeforeAction('exit'))) return;
     handleReturnToMenu();
@@ -1832,7 +2059,7 @@ export function App() {
     });
 
     if (newCombo > 0 && newCombo % 10 === 0) {
-      setComboBurst({ key: Date.now(), value: newCombo });
+      triggerComboBurst(newCombo);
     }
 
     /* 精度条 marker：3D 推给 DOM 的 TimingBar（WebGL），Lite 推给游戏画布自绘。
@@ -1840,22 +2067,19 @@ export function App() {
     const marker = { id: `${fb.id}-${fb.createdAt}`, dt: fb.deltaT, type: fb.type };
     timingBarRef.current?.push(marker);
     judgeSinkRef.current?.(marker);
-  }, []);
+  }, [triggerComboBurst]);
 
   /** 立即排空判定缓冲（结算 / 暂停等需要读到最新 stats 的时刻调用）。 */
   const flushJudgements = useCallback(() => {
-    if (judgementFlushRafRef.current !== null) {
-      cancelAnimationFrame(judgementFlushRafRef.current);
-      judgementFlushRafRef.current = null;
-    }
+    judgementFlushScheduledRef.current = false;
     const q = judgementQueueRef.current;
     if (q.length === 0) return;
     judgementQueueRef.current = [];
-    lastJudgementFlushRef.current = performance.now();
     for (let i = 0; i < q.length; i++) applyJudgement(q[i]);
-  }, [applyJudgement]);
+    writeHudFromStats();
+  }, [applyJudgement, writeHudFromStats]);
 
-  const handleSongEnd = useCallback(() => {
+  const handleSongEnd = useCallback((immediate = false) => {
     // 结算要读最新 stats：先把节流缓冲里残留的判定立即应用掉。
     flushJudgements();
     if (gameState !== 'editor') {
@@ -1864,8 +2088,33 @@ export function App() {
       // machine enters paused on top of the menu transition and breaks).
       songEndedRef.current = true;
       setIsSongEnded(true);
-      // Fade out audio first
-      globalAudio.fadeOutAndStop(1.0);
+
+      /* 谱面结束但音频还在播：不要淡出/结算，保持画面继续跑。
+       * 只处理有真实音频缓冲的谱面；合成器/试玩/无音频仍走旧流程。 */
+      const shouldWaitForAudio = !immediate
+        && !isPlayTestMode
+        && hasCustomAudioRef.current
+        && !!globalAudio.getActiveBuffer()
+        && globalAudio.isRunning();
+      if (shouldWaitForAudio) {
+        waitingForAudioRef.current = true;
+        setWaitingForAudio(true);
+        const badge = calcBadgeFromStats(statsRef.current);
+        if (badge) {
+          setClearBanner(badge);
+          endButtonTimerRef.current = window.setTimeout(() => {
+            endButtonTimerRef.current = null;
+            if (waitingForAudioRef.current) setShowEndButton(true);
+          }, 650);
+        } else {
+          setShowEndButton(true);
+        }
+        return;
+      }
+
+      // 音频已结束 / 无音频 / 手动结束：立即停音频，不再等淡出。
+      if (immediate) globalAudio.stop();
+      else globalAudio.fadeOutAndStop(1.0);
 
       if (isPlayTestMode) {
         // In play-test mode, return to editor instead of showing results
@@ -1944,8 +2193,12 @@ export function App() {
           }, 300);
         };
 
-        // Show clear banner (FC / AP / AP+) first if earned
-        if (badge) {
+        if (immediate) {
+          /* 手动“结束”或音频自然播完：不重播 badge 动画，直接进结算。 */
+          setClearBanner(null);
+          showResult();
+        } else if (badge) {
+          // Show clear banner (FC / AP / AP+) first if earned
           setClearBanner(badge);
           window.setTimeout(() => {
             setClearBanner(null);
@@ -1958,6 +2211,52 @@ export function App() {
       }
     }
   }, [gameState, isPlayTestMode, currentSongInfo, autoPlay, currentChart, flushJudgements]);
+
+  /** 等待音频状态下手动点“结束”或音频自然播完：立即停止音频并结算。 */
+  const finishWaitingSong = useCallback(() => {
+    if (!waitingForAudioRef.current) return;
+    waitingForAudioRef.current = false;
+    setWaitingForAudio(false);
+    setShowEndButton(false);
+    if (endButtonTimerRef.current !== null) {
+      window.clearTimeout(endButtonTimerRef.current);
+      endButtonTimerRef.current = null;
+    }
+    globalAudio.stop();
+
+    /* FC/AP 横幅在等待期间只播入场并保持；现在先播淡出，淡完再结算。 */
+    const badge = calcBadgeFromStats(statsRef.current);
+    if (badge) {
+      setClearBannerExiting(true);
+      bannerExitTimerRef.current = window.setTimeout(() => {
+        bannerExitTimerRef.current = null;
+        setClearBanner(null);
+        setClearBannerExiting(false);
+        handleSongEnd(true);
+      }, 500);
+      return;
+    }
+    setClearBanner(null);
+    handleSongEnd(true);
+  }, [handleSongEnd]);
+  finishWaitingRef.current = finishWaitingSong;
+
+  useEffect(() => {
+    /* 音频自然播完自动结算；pause/stop/seek 不会触发（AudioManager 已过滤）。 */
+    globalAudio.setOnBgmEnded(() => finishWaitingRef.current());
+    return () => globalAudio.setOnBgmEnded(null);
+  }, []);
+
+  useEffect(() => () => {
+    if (endButtonTimerRef.current !== null) {
+      window.clearTimeout(endButtonTimerRef.current);
+      endButtonTimerRef.current = null;
+    }
+    if (bannerExitTimerRef.current !== null) {
+      window.clearTimeout(bannerExitTimerRef.current);
+      bannerExitTimerRef.current = null;
+    }
+  }, []);
 
   // 账号：具备平台账号能力的构建，每次启动（且用户未手动登出）尝试拉取平台身份
   // 刷新头像与昵称。公开版 getIdentity() 恒返回 null，天然走本地账号分支；失败静默回落。
@@ -1993,30 +2292,28 @@ export function App() {
   }, []);
 
   /**
-   * 判定回传（节流版）：只入缓冲 + 预约一次按帧的批量提交。
+   * 判定回传：只入缓冲 + 预约一次 microtask 批量提交。
    *
-   * 高刷屏（120/144Hz）下判定可能一帧多次，原实现每次都触发 App 全树重渲染；
-   * 这里把刷新频率钉在 ~30Hz，把「每判定一次全树重渲染」降为固定频率。
-   * 判定与计分语义完全不变（缓冲按到达顺序逐条应用）。
+   * 原实现用 rAF + 16ms 节流，判定发生得晚时要等下一帧才写 HUD；30fps 下这会
+   * 多出一整帧的“慢一拍”。microtask 在当前任务结束后、浏览器绘制前执行，
+   * 同一帧内的多条判定会合并成一次 DOM 写，应用层不再增加帧延迟。
+   * （真正的屏幕呈现仍受设备刷新率限制。）
+   * 判定与计分语义不变：缓冲按到达顺序逐条应用。
    */
   const handleJudgementStable = useCallback((fb: JudgementFeedback) => {
     judgementQueueRef.current.push(fb);
-    if (judgementFlushRafRef.current !== null) return;
-    const tick = () => {
-      judgementFlushRafRef.current = null;
-      const now = performance.now();
-      if (now - lastJudgementFlushRef.current < JUDGEMENT_FLUSH_MS) {
-        // 还没到刷新间隔 —— 继续等下一帧，避免高刷屏上退化成 120Hz 刷新。
-        judgementFlushRafRef.current = requestAnimationFrame(tick);
-        return;
-      }
-      lastJudgementFlushRef.current = now;
+    if (judgementFlushScheduledRef.current) return;
+    judgementFlushScheduledRef.current = true;
+    queueMicrotask(() => {
+      judgementFlushScheduledRef.current = false;
       const q = judgementQueueRef.current;
+      if (q.length === 0) return;
       judgementQueueRef.current = [];
       for (let i = 0; i < q.length; i++) applyJudgement(q[i]);
-    };
-    judgementFlushRafRef.current = requestAnimationFrame(tick);
-  }, [applyJudgement]);
+      /* 判定批次应用完立即刷新 combo/分数/ACC：HUD 文本不再靠独立轮询。 */
+      writeHudFromStats();
+    });
+  }, [applyJudgement, writeHudFromStats]);
 
   // Pause-only, idempotent. Used both by the manual pause button and the
   // auto-pause-on-blur/visibilitychange handler. Never resumes — so a second
@@ -2273,15 +2570,16 @@ export function App() {
       // Throttle HUD updates to ~20fps. The 3D canvas (GameCanvas) reads audio
       // time DIRECTLY from globalAudio in its own rAF, so it is completely
       // independent of this throttle.
-      // Everything the HUD shows is written imperatively here (progress bar,
-      // combo, score, ACC/RANK) — no React state involved, so App does not
-      // reconcile during play. ~30fps is plenty for these non-motion elements.
-      // (Lite has no React at all; this is what closes the gap.)
+      // Progress bar is the only thing polled here at ~60fps. Combo / score /
+      // ACC/RANK are judgement-driven: handleJudgementStable writes one HUD
+      // update after applying each queued batch, so there is no second polling
+      // delay and no per-frame text formatting while nothing changes.
+      // No React state is involved, so App does not reconcile during play.
       // Time-based throttling replaces the old frame%3 counter. On a 144Hz
       // display the rAF fires ~144x/sec, so a frame-count throttle silently
       // became ~48fps of updates — the main mobile CPU hog.
-      //   progress bar   → ~30fps (imperative DOM write, no React re-render)
-      //   combo/score/ACC/RANK → ~30fps (imperative DOM writes from statsRef)
+      //   progress bar   → ~60fps (imperative DOM write, no React re-render)
+      //   combo/score/ACC/RANK → on judgement flush (one write per batch)
       // During pure gameplay we never call setGameTime/setStats, so App never
       // reconciles while playing. Editor preview still needs reactive time for
       // its timeline. The rAF is additionally gated by the user's frame cap.
@@ -2297,7 +2595,7 @@ export function App() {
           gameTimerRef.current = requestAnimationFrame(tick);
           return;
         }
-        const doHud = nowMs - lastHud >= 33;
+        const doHud = nowMs - lastHud >= PROGRESS_REFRESH_MS;
         if (doHud) lastHud = nowMs;
 
         // 兼容模式校准（仅 playing 且开启时）：音频时钟停滞时，把音频 buffer
@@ -2326,8 +2624,10 @@ export function App() {
             });
           }
           setProgressScale(progressRef.current, t / (chartDurationRef.current || 1));
-          writeHudFromStats();
         }
+        /* combo/分数/ACC 只在判定 flush 时写入；这里只处理开局/重置的首帧补写。
+         * 进度条仍需按 60Hz 独立推进。 */
+        if (hudDirtyRef.current) writeHudFromStats();
 
         gameTimerRef.current = requestAnimationFrame(tick);
       };
@@ -2920,6 +3220,7 @@ export function App() {
           chart={editorChart}
           bgMedia={gameState === 'editor' || disableExtraContent ? undefined : bgMedia}
           viewportActive={viewportActive}
+          renderScale={quality.customRenderScale}
           isPlaying={gameState === 'playing' || (gameState === 'editor' && editorPreviewPlaying)}
           isPaused={gameState === 'paused'}
           isEditorMode={gameState === 'editor'}
@@ -3093,18 +3394,8 @@ export function App() {
             setEditorPlaybackRate(rate);
             globalAudio.setPlaybackRate(rate);
           }}
-          onUploadAudioFile={async (file) => {
-            await globalAudio.loadAudioFile(file);
-            setHasCustomAudio(true);
-            customAudioFileRef.current = file;
-            try {
-              currentAudioRefRef.current = await storeFile(file);
-            } catch (err) {
-              console.error('保存音频失败', err);
-            }
-          }}
+          onImportFile={handleEditorImportFile}
           onExitEditor={requestExitEditor}
-          onBeforeImportJson={() => confirmUnsavedBeforeAction('import')}
           onSaveToLocal={handleSaveChartToLocal}
           onAttachMedia={handleAttachEditorMedia}
           onExportZip={async (json) => { await handleExportEditorZip(json); }}
@@ -3145,20 +3436,22 @@ export function App() {
                 COMBO
               </div>
             </div>
-            {comboBurst && (
+            {/* 常驻爆点节点：显示/隐藏与动画由 triggerComboBurst 命令式控制，
+                不参与 React 重渲染。 */}
+            <div
+              ref={comboBurstRef}
+              aria-hidden="true"
+              className="absolute flex items-center justify-center pointer-events-none"
+              style={{ display: 'none' }}
+            >
               <div
-                key={comboBurst.key}
-                className="absolute flex items-center justify-center pointer-events-none"
-                style={{ animation: 'comboBurstAnim 600ms ease-out forwards' }}
+                ref={comboBurstNumRef}
+                className="text-[10rem] font-black font-orbitron text-transparent tracking-tighter"
+                style={{ WebkitTextStroke: `2px ${comboBurstStroke}` }}
               >
-                <div
-                  className="text-[10rem] font-black font-orbitron text-transparent tracking-tighter"
-                  style={{ WebkitTextStroke: `2px ${comboBurstStroke}` }}
-                >
-                  {comboBurst.value}
-                </div>
+                0
               </div>
-            )}
+            </div>
           </div>
 
           {/* Top HUD overlay */}
@@ -3455,11 +3748,38 @@ export function App() {
                 : 'bg-amber-500/20 border-4 border-amber-400 text-amber-300 shadow-[0_0_80px_rgba(251,146,60,0.8),0_0_40px_rgba(251,191,36,0.6)]'
             }`}
             style={{
-              animation: 'clearBannerEnter 600ms cubic-bezier(0.18, 0.9, 0.22, 1.2) forwards, clearBannerExit 500ms 1.3s ease-in forwards',
+              /* 等待期只播入场并保持；手动/音频结束后先播淡出，淡完再结算。 */
+              animation: waitingForAudio
+                ? 'clearBannerEnter 600ms cubic-bezier(0.18, 0.9, 0.22, 1.2) forwards'
+                : clearBannerExiting
+                  ? 'clearBannerExit 500ms ease-in forwards'
+                  : 'clearBannerEnter 600ms cubic-bezier(0.18, 0.9, 0.22, 1.2) forwards, clearBannerExit 500ms 1.3s ease-in forwards',
             }}
           >
             {clearBanner === 'FC' ? 'FULL COMBO' : clearBanner === 'AP' ? 'ALL PERFECT' : 'ALL PERFECT+'}
           </div>
+        </div>
+      )}
+
+      {/* 谱面已结束但音频未结束：中下方“结束”按钮；点击立即结算。 */}
+      {showEndButton && gameState === 'playing' && (
+        <div
+          className="fixed left-0 right-0 z-30 flex justify-center pointer-events-none"
+          style={{ bottom: '14%' }}
+        >
+          <button
+            type="button"
+            onClick={finishWaitingSong}
+            className="pointer-events-auto px-9 py-3 rounded-xl border-2 font-orbitron font-black tracking-[0.18em] text-lg active:scale-95 transition-transform"
+            style={{
+              borderColor: hudAccent40,
+              background: withAlpha(accent, 0.15),
+              color: hudAccentLight,
+              boxShadow: `0 0 24px ${withAlpha(accent, 0.25)}`,
+            }}
+          >
+            {t('hud.end')}
+          </button>
         </div>
       )}
 

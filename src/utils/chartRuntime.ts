@@ -134,13 +134,13 @@ export interface ChartRuntime {
    *  否则慢速图层的可见音符会落在窗外。无图层时恒为 1（窗口不变）。 */
   minLayerSpeed: number;
   /**
-   * 按 `note.scrollDist` 升序的音符下标（长度与 `notes` 相同）。
+   * 每个图层各自按 `note.scrollDist` 升序的下标表（仅 `hasNegativeSpeed` 时构建）。
    *
-   * 负流速下 `S(t)` 非单调，可见集合在 timeSec 空间不再连续，无法用时间二分；
-   * 但可见性本质是 `S(noteTime) - S(curTime)` 落在深度带内 —— 即**在滚动距离
-   * 空间上连续**。故按 `scrollDist` 建一份索引，使窗口可对任意符号流速二分求得。
+   * 非正流速下单个全局距离序不够用：各图层的 `S_layer(t)` 尺度不同，同一 z 带
+   * 对应不同 `scrollDist` 区间。按层建索引后，渲染可逐层二分出可见区间并合并，
+   * 无需整谱扫描。下标与 `layerDist` 对齐。
    */
-  notesByDist: Int32Array;
+  notesByLayerDist: Int32Array[] | null;
   /**
    * 各 slide 的 `|S(子节点) - S(头)|` 最大值。用于把「距离窗口」外扩，
    * 保证「头在窗外、子节点在窗内」的 slide 仍被访问（与时间窗口用
@@ -273,14 +273,10 @@ export function buildChartRuntime(chart: ChartData): ChartRuntime {
     }
   }
 
-  // 按滚动距离排序的音符索引 + slide 滚动距离跨度（供负流速下的距离窗口使用）。
-  // 各图层距离尺度不同，排序统一走 globalDist（窗口另按 minLayerSpeed 扩宽）。
-  const distCount = notes.length;
-  const notesByDist = new Int32Array(distCount);
-  for (let i = 0; i < distCount; i++) notesByDist[i] = i;
-  notesByDist.sort((a, b) => notes[a].globalDist - notes[b].globalDist);
+  // slide 在滚动距离空间的跨度：用于把逐层距离窗向外扩，避免「头在窗外、子节点
+  // 在窗内」的 slide 被漏掉。
   let maxSlideScrollSpan = 0;
-  for (let i = 0; i < distCount; i++) {
+  for (let i = 0; i < notes.length; i++) {
     const n = notes[i];
     const children = n.resolvedNodes;
     if (!children) continue;
@@ -289,6 +285,19 @@ export function buildChartRuntime(chart: ChartData): ChartRuntime {
       const d = Math.abs(children[j].scrollDist - headDist);
       if (d > maxSlideScrollSpan) maxSlideScrollSpan = d;
     }
+  }
+
+  /* 负速专用：逐层按 scrollDist 排序。图层数通常 1~4，构建成本 O(Σ n_l log n_l)，
+   * 只在进入谱面时做一次。正速谱面不需要，避免无谓的加载开销。 */
+  let notesByLayerDist: Int32Array[] | null = null;
+  if (hasNegativeSpeed) {
+    const buckets: number[][] = layerDist.map(() => []);
+    for (let i = 0; i < notes.length; i++) buckets[notes[i].layerIdx].push(i);
+    notesByLayerDist = buckets.map((idxs) => {
+      const order = Int32Array.from(idxs);
+      order.sort((a, b) => notes[a].scrollDist - notes[b].scrollDist);
+      return order;
+    });
   }
 
   // 与 GameCanvas.resetPlayState 的预计算逐行同构。
@@ -331,48 +340,68 @@ export function buildChartRuntime(chart: ChartData): ChartRuntime {
     lastNoteTime,
     maxSlideSpan,
     minLayerSpeed,
-    notesByDist,
+    notesByLayerDist,
     maxSlideScrollSpan,
   };
 }
 
 /**
- * 在「滚动距离序」上求音符窗口，返回 `notesByDist` 上的连续区间 `[first, last)`。
+ * 把「各图层当前可见的音符下标」追加到 `out`，返回新的写入数量。
  *
- * `lo` / `hi` 是相对 `curScrollDist` 的滚动距离偏移（上下界），由调用方按渲染
- * 深度带换算。含负流速时调用方应额外用 `rt.maxSlideScrollSpan` 外扩，以覆盖
- * 「slide 头在窗外、子节点在窗内」的情形。
+ * 逐层在 `notesByLayerDist[li]` 上二分出 `scrollDist` 区间：
+ *   z = -(scrollDist − layerCurDist[li]) × unitPerSecond ∈ [spawnLimit, nearZ]
+ * 再按 `stamp` 去重合并。图层通常 1~4，因此复杂度是
+ * O(图层数 · log n + 可见音符数)，不再需要整谱扫描。
  *
- * 语义与时间窗口互补：时间窗口保证判定（时间语义）不丢，本窗口保证渲染
- * （深度/滚动距离语义）不丢，二者对负流速谱面取并集使用。
+ * `notesByLayerDist` 为空（正速谱面未建索引）或单位尺度非法时返回 -1，
+ * 调用方应按“无法安全窗口化”处理。
  */
-export function scrollDistWindow(
+export function appendVisibleLayerCandidates(
   rt: ChartRuntime,
-  curScrollDist: number,
-  lo: number,
-  hi: number
-): { first: number; last: number } {
-  const order = rt.notesByDist;
-  const notes = rt.notes;
-  const dLo = curScrollDist + lo;
-  const dHi = curScrollDist + hi;
-  // 排序键是 **globalDist**（各图层距离尺度不同，只有全局轴是可比的单调序）。
-  const keyOf = (i: number): number => notes[i].globalDist;
-  let a = 0;
-  let b = order.length;
-  while (a < b) {
-    const mid = (a + b) >> 1;
-    if (keyOf(order[mid]) < dLo) a = mid + 1;
-    else b = mid;
+  layerCurDist: ArrayLike<number>,
+  unitPerSecond: number,
+  spawnLimit: number,
+  nearZ: number,
+  out: Int32Array,
+  stamp: Int32Array,
+  frame: number,
+  startCount: number,
+): number {
+  const tables = rt.notesByLayerDist;
+  if (!tables || unitPerSecond <= 0) return -1;
+  const span = rt.maxSlideScrollSpan + 0.5;
+  const dLo = -nearZ / unitPerSecond - span;
+  const dHi = -spawnLimit / unitPerSecond + span;
+  let count = startCount;
+
+  for (let li = 0; li < tables.length; li++) {
+    const order: Int32Array = tables[li];
+    const cur = layerCurDist[li] ?? 0;
+    const loDist = cur + dLo;
+    const hiDist = cur + dHi;
+
+    let a = 0;
+    let b = order.length;
+    while (a < b) {
+      const mid = (a + b) >> 1;
+      if (rt.notes[order[mid]].scrollDist < loDist) a = mid + 1;
+      else b = mid;
+    }
+    const first = a;
+    b = order.length;
+    while (a < b) {
+      const mid = (a + b) >> 1;
+      if (rt.notes[order[mid]].scrollDist <= hiDist) a = mid + 1;
+      else b = mid;
+    }
+    for (let k = first; k < a; k++) {
+      const idx = order[k];
+      if (stamp[idx] === frame) continue;
+      stamp[idx] = frame;
+      out[count++] = idx;
+    }
   }
-  const first = a;
-  b = order.length;
-  while (a < b) {
-    const mid = (a + b) >> 1;
-    if (keyOf(order[mid]) <= dHi) a = mid + 1;
-    else b = mid;
-  }
-  return { first, last: a };
+  return count;
 }
 
 /**

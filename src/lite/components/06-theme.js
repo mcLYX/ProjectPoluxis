@@ -1,7 +1,6 @@
 /* === 3.6 Theme — UI accent follows the active chart's bgScheme.accentColor.
    * IE11 has no CSS custom properties, so we inject a concrete <style> block with
-   * the derived accent colors baked in (gradients, borders, :hover, etc.). A media
-   * query overrides gradient text for IE11 with a solid color. === */
+   * the derived accent colors baked in (borders, :hover, solid title color, etc.). === */
   var Theme = (function () {
     var styleEl = null;
     var current = FALLBACK_SCHEME.accentColor; /* also read by canvas effects */
@@ -24,7 +23,6 @@
       var a20 = withAlpha(accent, 0.2), a30 = withAlpha(accent, 0.3),
           a35 = withAlpha(accent, 0.35),
           a50 = withAlpha(accent, 0.5), a60 = withAlpha(accent, 0.6);
-      var primaryGrad = 'linear-gradient(90deg,' + accent + ',' + adark + ')';
       /* Secondary (tool/upload/pause) and primary (start) glass buttons */
       var gSub = glass(accent, 0.08, 0.42, { px: 12, a: 0.18 }, 0.08);
       var gSubHover = glass(accent, 0.2, 0.62, { px: 20, a: 0.32 }, 0.14);
@@ -59,12 +57,9 @@
         '.modal-card{border-color:' + a30 + ';}' +
         '.modal-row input[type=number],.editor-textarea{border-color:' + a30 + ';}' +
         '.modal-row .val{color:' + light + ';}' +
-        '.menu-title{background:' + primaryGrad + ';-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;}' +
-        /* Any IE (`.ie` on <html>, set by the head script): no
-         * background-clip:text → solid accent text. rgba backgrounds and
-         * box-shadow DO work in IE11, so the glass buttons need no override. */
-        '.ie .menu-title{background:transparent;color:' + accent + ';-webkit-text-fill-color:' + accent + ';}' +
-        '.ie .hud-progress-fill{background:' + accent + ';}';
+        /* 标题用实色主题色：渐变文字依赖 background-clip:text，老内核会把字涂透明
+         * 却画不出渐变，导致标题消失。primaryGrad 不再用于标题。 */
+        '.menu-title{color:' + accent + ';}';
       if (!styleEl) {
         styleEl = document.createElement('style');
         styleEl.id = 'theme-style';

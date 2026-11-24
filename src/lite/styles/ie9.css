@@ -10,18 +10,12 @@
  * (2) keep each card's action button reachable/clickable. Layout polish is
  * intentionally skipped. */
 
-    /* 1. Gradient-text fallback (`.ie` in base.css already covers this; repeated
-     *    here so this file is readable on its own). */
-    .ie9 .menu-title  { background: transparent !important; color: #06b6d4 !important; }
-    .ie9 .result-rank { background: transparent !important; color: #fbbf24 !important; }
-
-    /* 2. No flexbox → block flow. The carousel becomes a vertical stack of
-     *    full-width cards so nothing is clipped off-screen, and each card's
-     *    START/Enter button is forced visible (IE9 cannot rely on the
-     *    `.selected` reveal alone) so the game is always reachable. */
-    .ie9 .screen { display: block !important; }
+    /* 1. IE9 has no flexbox, so base.css's flex display declarations are ignored
+     *    and these elements fall back to their normal block flow. The carousel is
+     *    still stacked vertically so nothing is clipped off-screen, and each card's
+     *    START/Enter button is forced reachable (IE9 cannot rely on the
+     *    `.selected` reveal alone). */
     .ie9 #menu-screen { padding: 16px; overflow: auto; }
-    .ie9 .menu-top { display: block; }
     .ie9 .menu-brand { display: block; padding: 0 0 6px 0; }
     .ie9 .menu-badge { position: static; display: inline-block; margin-left: 8px; }
     /* No animations in IE9, so the brand↔nav hand-over is done with display
@@ -32,13 +26,10 @@
     .ie9 .menu-top--album .menu-nav { display: block; }
     .ie9 .glass-nav { display: inline-block; margin-right: 8px; }
     .ie9 .menu-nav-title { display: inline-block; }
-    .ie9 .chart-carousel { display: block; overflow: visible; padding: 0; margin: 8px 0; }
+    .ie9 .chart-carousel { overflow: visible; padding: 0; margin: 8px 0; }
     .ie9 .chart-card {
       display: block; width: auto; max-width: none;
       height: auto; min-height: 0; max-height: none; margin: 0 0 10px 0;
-      /* No transitions in IE9 — kill the -ms-transform hover/selected lift so it
-       * doesn't jump instantly under a block layout. */
-      -ms-transform: none !important;
     }
     .ie9 .card-glow, .ie9 .card-veil { display: none; }
     .ie9 .card-body { position: static; padding: 12px; }
@@ -64,24 +55,21 @@
       -ms-transform: none; transform: none;
     }
     .ie9 .menu-footer { margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(6,182,212,0.2); }
-    .ie9 .toolbar     { display: block; }
     .ie9 .toolbar > * { display: inline-block; margin: 4px 8px 4px 0; }
 
-    /* 3. Pause/result screens: rough centering so buttons are reachable */
+    /* 2. Pause/result screens: rough centering so buttons are reachable */
     .ie9 .pause-card, .ie9 .result-card { margin: 15% auto 0 auto; }
-    .ie9 .result-row { display: block; }
-    .ie9 .result-row span { display: inline-block; width: 48%; }
     .ie9 .result-actions { text-align: center; }
 
-    /* 4. Modal layout — flex rows → floated labels + inline-block inputs */
-    .ie9 .modal-row { display: block; padding: 4px 0; zoom: 1; overflow: hidden; }
+    /* 3. Modal layout — flex rows → floated labels + inline-block inputs */
+    .ie9 .modal-row { padding: 4px 0; zoom: 1; overflow: hidden; }
     .ie9 .modal-row label { float: left; min-width: 120px; margin-right: 12px; }
     .ie9 .modal-row input[type="range"],
     .ie9 .modal-row input[type="number"],
     .ie9 .modal-row .val { display: inline-block; vertical-align: middle; margin: 2px 0; }
     .ie9 .modal-actions { text-align: right; }
 
-    /* 5. pointer-events:none is ignored on IE9 HTML elements.
+    /* 4. pointer-events:none is ignored on IE9 HTML elements.
      *    The JS forwarder handles the event re-dispatch, but we also force
      *    overlay/hud to not claim mouse events by reducing their clickable
      *    footprint when their content is hidden. */

@@ -4,21 +4,21 @@
 // as-is, NOT bundled as a module) so it can run synchronously before the
 // module and still use document.write() for the fallback.
 //
-// 设计要点（与 vite.config.ts 的 build.target = es2019 配套）：
-// 1) 不再用"泛泛的 ES6 检测"：ES6 早就普及，真正卡住老浏览器的是构建产物里的
-//    更新语法（可选链 ?. / 空值合并 ?? / class 字段 …）。这些一旦解析失败，
-//    整个 module script 一行都跑不了，页面表现为"打不开"。现在产物已降级到
-//    es2019，这里用等价的 canary 探测，门限与产物一致。
-// 2) WebGL 不再阻断进入：接了 Canvas 2D 渲染器后，无 WebGL 应走 2D 完整版，
-//    只在 window.__POLUXIS_NO_WEBGL__ 上标记，由应用据此选择默认渲染器。
-//    只有连 Canvas 2D 都没有时才降级到 Lite。
+// 设计要点（与 vite.config.ts 的 build.target = Chromium99 / Safari15.4 配套）：
+// 1) 不再用"泛泛的 ES6 检测"：真正卡住老浏览器的是构建产物里的更新语法
+//    （对象展开 / optional catch / 可选链 ?. / 空值合并 ?? …）。这些一旦解析失败，
+//    整个 module script 一行都跑不了，页面表现为"打不开"。这里用 canary 探测，
+//    门限与 Chromium99 / Safari15.4 / es2020 产物一致。
+// 2) WebGL2 不再阻断进入：Three r163+ 只支持 WebGL2，Mali-400 这类 GLES2
+//    设备必须走 Lite/2D。这里只检测 WebGL2 并置位 __POLUXIS_NO_WEBGL__，
+//    由 qualityStore 强制锁定 Lite；只有连 Canvas 2D 都没有时才显示兜底卡片。
 // 3) 暴露 window.__POLUXIS_FALLBACK__ 供 index.html 的"启动看门狗"复用同一张
 //    兜底卡片——用于兜住任何这里没检测到的未知缺口（无需预先知道具体版本）。
 (function () {
-  var MIN_NOTE = 'Chrome 73+';
+  var MIN_NOTE = 'Chromium 99+ / Safari 15.4+ / iOS 15.4+';
 
   var CAUSE = {
-    browser_too_old: '当前浏览器版本过旧，无法运行完整版（需要 ' + MIN_NOTE + '）',
+    browser_too_old: '当前浏览器版本过旧，无法运行完整版',
     no_canvas: '当前浏览器不支持 Canvas 2D，无法渲染游戏画面',
     missing_api: '当前浏览器缺少必要接口',
     boot_failed: '完整版启动失败（可能是浏览器版本过旧或脚本被拦截）',
@@ -33,7 +33,13 @@
 
   /** 渲染兜底卡片（ES5 字符串拼接，IE11 也安全）。 */
   function render(reason, extra) {
+    // 告诉 index.html 看门狗与 main.tsx：已有明确诊断，别再覆盖成 boot_failed，
+    // 也不要在 capability 已 document.write 替换页面后继续挂载 React。
+    window.__POLUXIS_FALLBACK_DONE__ = true;
     var cause = causeOf(reason, extra);
+    var needLine = reason === 'browser_too_old'
+      ? '<br>（需要 ' + MIN_NOTE + '）'
+      : '';
     // Split </style> and </script> so this string can never be mis-parsed as
     // a real closing tag by any HTML processor.
     var html =
@@ -58,7 +64,7 @@
       '.hint{margin-top:18px;font-size:12px;color:#6b7888;}' +
       '</sty' + 'le></head><body><div class="wrap"><div class="card">' +
       '<h1 class="title">当前浏览器无法运行完整版</h1>' +
-      '<p class="cause">' + cause + '。<br>请更换浏览器（推荐最新版 Chrome / Edge / Firefox），或尝试轻量版。</p>' +
+      '<p class="cause">' + cause + '。' + needLine + '<br>请更换浏览器（推荐最新版 Chrome / Edge / Firefox），或尝试轻量版。</p>' +
       '<a class="btn" href="lite/index.html">尝试 Lite 版</a>' +
       '<p class="hint">Lite 版基于 Canvas 2D，兼容 Chrome 30+ / IE 11+ 及无 WebGL 设备</p>' +
       '</div></div></body></html>';
@@ -74,13 +80,14 @@
   // 供 index.html 的启动看门狗复用。
   window.__POLUXIS_FALLBACK__ = render;
 
-  // 1) 语法 canary：与 build.target=es2019 对齐。
-  //    对象展开（ES2018 / Chrome 60）+ 可选 catch 绑定（ES2019 / Chrome 66）。
+  // 1) 语法 canary：与 build.target=Chromium99 / Safari15.4 / es2020 对齐。
+  //    对象展开（ES2018）+ optional catch（ES2019）+ 可选链/空值合并（ES2020）。
   //    用 new Function 在运行时解析，能捕获 SyntaxError——这正是老浏览器"打不开"
   //    的失败模式，且是唯一能在脚本真正执行前发现它的办法。
   try {
     /* jshint -W054 */
     new Function('var o={...{a:1}};try{throw 0}catch{}return o.a;')();
+    new Function('var o={a:1};return o?.a ?? 0;')();
   } catch (e) {
     render('browser_too_old');
     return;
@@ -110,6 +117,14 @@
   for (var i = 0; i < NEED.length; i++) {
     if (typeof window[NEED[i][0]] === 'undefined') missing.push(NEED[i][1]);
   }
+  // Chromium 99 / Safari 15.4 项目的实际使用面：谱面清单 / zip 与音频读取都依赖这些 API。
+  if (typeof Object.fromEntries !== 'function') missing.push('Object.fromEntries()');
+  if (typeof Blob === 'undefined' || typeof Blob.prototype.arrayBuffer !== 'function') {
+    missing.push('Blob.arrayBuffer()');
+  }
+  if (typeof File !== 'undefined' && typeof File.prototype.arrayBuffer !== 'function') {
+    missing.push('File.arrayBuffer()');
+  }
   // 音频：节奏游戏的核心能力（Chrome 35+，含 webkit 前缀）。
   var hasAudio = !!(window.AudioContext || window.webkitAudioContext);
   if (!hasAudio) missing.push('WebAudio');
@@ -118,17 +133,30 @@
     return;
   }
 
-  // 4) WebGL：**不阻断**，只用于选择渲染器。
-  var webgl = false;
+  // 4) WebGL2：**不阻断**，但 WebGL1-only 设备必须走 Lite。
+  //    Three.js r163+ 不再支持 WebGL1；把 WebGL1 当作可用会导致 3D 初始化抛错黑屏。
+  var webgl2 = false;
+  var webgl1 = false;
   try {
     var c2 = document.createElement('canvas');
-    webgl = !!(c2.getContext('webgl2') || c2.getContext('webgl') || c2.getContext('experimental-webgl'));
+    webgl2 = !!c2.getContext('webgl2');
   } catch (e) {
-    webgl = false;
+    webgl2 = false;
   }
-  // 应用据此把默认视图切到 2D（有 WebGL 时才用 3D）。
-  window.__POLUXIS_NO_WEBGL__ = !webgl;
-  window.__POLUXIS_CAPABILITY__ = { webgl: webgl, canvas2d: true, webAudio: true };
+  try {
+    var c3 = document.createElement('canvas');
+    webgl1 = !!(c3.getContext('webgl') || c3.getContext('experimental-webgl'));
+  } catch (e) {
+    webgl1 = false;
+  }
+  // 应用据此强制 qualityStore 锁定 Lite（无 WebGL2 时）。
+  window.__POLUXIS_NO_WEBGL__ = !webgl2;
+  window.__POLUXIS_CAPABILITY__ = {
+    webgl2: webgl2,
+    webgl1: webgl1,
+    canvas2d: true,
+    webAudio: true,
+  };
 
   // 全部通过 —— 让模块正常加载。
 })();

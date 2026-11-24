@@ -3,6 +3,7 @@
   var pauseScreen = document.getElementById('pause-screen');
   var resultScreen = document.getElementById('result-screen');
   var resultCard = document.getElementById('result-card');
+  var endSongBtn = document.getElementById('end-song-btn');
   var hud = document.getElementById('hud');
   var chartListEl = document.getElementById('chart-list');
   /* Menu top-left cluster (brand + album nav) and its album-name label. */
@@ -215,8 +216,10 @@
     }
 
     try {
-      xhr.open('GET', url + (url.indexOf('?') < 0 ? '?' : '&') + 't=' + Date.now(), true);
+      xhr.open('GET', encodeUrlPath(url + (url.indexOf('?') < 0 ? '?' : '&') + 't=' + Date.now()), true);
     } catch (e) { finish(e); return; }
+    /* 旧浏览器可能按系统 ANSI 解码 responseText；强制 UTF-8，避免日文路径先变 mojibake。 */
+    try { if (xhr.overrideMimeType) xhr.overrideMimeType('application/json; charset=utf-8'); } catch (e) {}
 
     if (onProgress) {
       xhr.onprogress = function (e) {
@@ -251,10 +254,10 @@
    * 未连接自定义服务器时（currentServerBase 为初始默认目录）也正确工作。 */
   function resolveServerUrl(u) {
     if (!u) return u;
-    if (/^[a-z][a-z0-9+.-]*:/i.test(u)) return u;  /* http/https/blob/idb 等绝对 */
-    if (u.indexOf('//') === 0) return u;           /* 协议相对 //host */
-    if (currentServerBase) return currentServerBase + '/' + u.replace(/^\//, '');
-    return '../beatmaps/' + u;                     /* 兜底（通常不会走到） */
+    if (/^[a-z][a-z0-9+.-]*:/i.test(u)) return encodeUrlPath(u);  /* http/https/blob/idb 等绝对 */
+    if (u.indexOf('//') === 0) return encodeUrlPath(u);           /* 协议相对 //host */
+    if (currentServerBase) return encodeUrlPath(currentServerBase + '/' + u.replace(/^\//, ''));
+    return encodeUrlPath('../beatmaps/' + u);                     /* 兜底（通常不会走到） */
   }
 
   /* 默认服务器地址：当前部署的 beatmaps 目录。
@@ -272,7 +275,7 @@
 
   /* 连接服务器：目录地址 → 依次尝试 beatmaps.json / manifest.json，成功后回调 items */
   function loadServerManifest(baseUrl, onOk, onErr) {
-    var base = baseUrl.replace(/\/+$/, '');
+    var base = encodeUrlPath(baseUrl.replace(/\/+$/, ''));
     var candidates = [base + '/beatmaps.json', base + '/manifest.json'];
     var idx = 0;
     var tryNext = function () {
@@ -306,8 +309,9 @@
   function connectServer(inputUrl) {
     var srvBtn = document.getElementById('btn-srv-connect');
     if (srvBtn) { srvBtn.disabled = true; srvBtn.textContent = L('srvConnecting'); srvBtn.style.color = '#67e8f9'; }
-    loadServerManifest(inputUrl, function (items) {
-      currentServerBase = inputUrl.replace(/\/+$/, '');
+    var encodedBase = encodeUrlPath(inputUrl.replace(/\/+$/, ''));
+    loadServerManifest(encodedBase, function (items) {
+      currentServerBase = encodedBase;
       var list = [];
       /* 内置 DEMO 专辑保留在最前 */
       var builtinSongs = [];
@@ -392,6 +396,9 @@
 
   function showMenu() {
     audio.stop();
+    audio.onBgmEnded = null;
+    game.waitingForAudio = false;
+    if (endSongBtn) removeClass(endSongBtn, 'active');
     game.state = STATE.MENU;
     removeClass(menuScreen, 'hidden');
     addClass(resultScreen, 'hidden');
@@ -449,6 +456,8 @@
     function stale() { return session !== startSession; }
     Theme.apply(chart.metadata.bgScheme);
     resetGame(chart);
+    audio.onBgmEnded = null;
+    if (endSongBtn) removeClass(endSongBtn, 'active');
     /* 背景媒体：歌曲目录约定文件 bg.jpg（songItem.bgImage 为索引相对路径，按服务器根
      * 重写）。优先级 视频 > 图片，但 Lite 仅支持图片 → 有视频也回落图片（若同时提供）。
      * 必须在 resetGame 之后设置（resetGame 会清空媒体层）。
@@ -580,7 +589,38 @@
     game.state = STATE.PLAYING;
     addClass(pauseScreen, 'hidden');
   }
+  /** Lite 是否有真实音频文件（合成器不算，谱面结束即结算）。 */
+  function hasRealAudio() {
+    if (audio.useHtml5) return !!audio.htmlAudioEl;
+    return !!(audio.hasUploadedAudio && audio.bgmBuffer && !audio.forceSynth);
+  }
+
+  /** 等待音频状态下手动结束 / 音频自然播完：立即停音频并展示结果。 */
+  function finishWaitingSong(g) {
+    if (!g.waitingForAudio) return;
+    g.waitingForAudio = false;
+    audio.onBgmEnded = null;
+    if (endSongBtn) removeClass(endSongBtn, 'active');
+    audio.stop();
+    showResult(g);
+  }
+
+  /** 谱面结束入口：有真实音频且仍在播 → 留在游玩画面显示“结束”。 */
   function endSong(g) {
+    g.waitingForAudio = false;
+    if (hasRealAudio() && audio.isPlaying) {
+      g.waitingForAudio = true;
+      audio.onBgmEnded = function () { finishWaitingSong(g); };
+      if (endSongBtn) addClass(endSongBtn, 'active');
+      return;
+    }
+    showResult(g);
+  }
+
+  function showResult(g) {
+    g.waitingForAudio = false;
+    audio.onBgmEnded = null;
+    if (endSongBtn) removeClass(endSongBtn, 'active');
     g.state = STATE.RESULT;
     audio.stop();
     removeClass(hud, 'active');
@@ -640,6 +680,10 @@
     removeClass(resultScreen, 'hidden');
     document.getElementById('btn-retry').onclick = function () { addClass(resultScreen, 'hidden'); startGame(); };
     document.getElementById('btn-back-menu').onclick = function () { addClass(resultScreen, 'hidden'); showMenu(); };
+  }
+
+  if (endSongBtn) {
+    endSongBtn.onclick = function () { finishWaitingSong(game); };
   }
 
   /* Accent palette for menu cards that declare no accentColor of their own.
@@ -870,6 +914,27 @@
   }
 
   /* --- Settings modal --- */
+  function activateSettingsTab(name) {
+    var btns = settingsModal.querySelectorAll ? settingsModal.querySelectorAll('.settings-tab') : [];
+    var panes = settingsModal.querySelectorAll ? settingsModal.querySelectorAll('.settings-pane') : [];
+    for (var i = 0; i < btns.length; i++) {
+      if (btns[i].getAttribute('data-tab') === name) addClass(btns[i], 'active');
+      else removeClass(btns[i], 'active');
+    }
+    for (var j = 0; j < panes.length; j++) {
+      if (panes[j].getAttribute('data-pane') === name) addClass(panes[j], 'active');
+      else removeClass(panes[j], 'active');
+    }
+  }
+  function syncOffsetInputs() {
+    var pairs = [['set-offset', 'val-offset'], ['set-offset-audio', 'val-offset-audio']];
+    for (var i = 0; i < pairs.length; i++) {
+      var el = document.getElementById(pairs[i][0]);
+      var valEl = document.getElementById(pairs[i][1]);
+      if (el) el.value = String(settings.audioOffsetMs);
+      if (valEl) valEl.textContent = settings.audioOffsetMs + 'ms';
+    }
+  }
   function openSettings() {
     /* Sync slider values from settings */
     var map = [
@@ -877,20 +942,33 @@
       ['set-size', settings.sizeScale, 'val-size', function (v) { return v.toFixed(1) + 'x'; }],
       ['set-render', settings.renderDist, 'val-render', function (v) { return String(v); }],
       ['set-maxfps', settings.maxFps, 'val-maxfps', function (v) { return v > 0 ? v + ' fps' : '∞'; }],
+      ['set-renderscale', settings.renderScale, 'val-renderscale', function (v) { return Math.round(v * 100) + '%'; }],
       ['set-offset', settings.audioOffsetMs, 'val-offset', function (v) { return v + 'ms'; }],
+      ['set-offset-audio', settings.audioOffsetMs, 'val-offset-audio', function (v) { return v + 'ms'; }],
       ['set-proj', settings.projectionLeadMs, 'val-proj', function (v) { return v + 'ms'; }],
       ['set-music', settings.musicVolume, 'val-music', function (v) { return Math.round(v * 100) + '%'; }],
       ['set-sfx', settings.effectVolume, 'val-sfx', function (v) { return Math.round(v * 100) + '%'; }]
     ];
     for (var i = 0; i < map.length; i++) {
-      document.getElementById(map[i][0]).value = map[i][1];
-      document.getElementById(map[i][2]).textContent = map[i][3](map[i][1]);
+      var input = document.getElementById(map[i][0]);
+      var val = document.getElementById(map[i][2]);
+      if (input) input.value = map[i][1];
+      if (val) val.textContent = map[i][3](map[i][1]);
     }
     try { document.getElementById('set-compat').checked = !!settings.compatMode; } catch (e) {}
     try { document.getElementById('set-noextra').checked = !!settings.disableExtraContent; } catch (e) {}
+    activateSettingsTab('game');
     addClass(settingsModal, 'active');
   }
   function closeSettings() { removeClass(settingsModal, 'active'); }
+  (function () {
+    var tabs = settingsModal.querySelectorAll ? settingsModal.querySelectorAll('.settings-tab') : [];
+    for (var i = 0; i < tabs.length; i++) {
+      tabs[i].onclick = function () {
+        activateSettingsTab(this.getAttribute('data-tab'));
+      };
+    }
+  })();
   /* Range slider live binding */
   (function () {
     /* Android 2.3 认得 type=range 却不画控件，只能靠 legacy 标记强制降级成数字框。
@@ -913,7 +991,10 @@
       /* No apply function needed — the render loop reads settings.maxFps each
        * frame (see frameGateAllows in 09-engine.js). */
       ['set-maxfps', 'val-maxfps', 'maxFps', function (v) { return v > 0 ? v + ' fps' : '∞'; }, function (v) {}],
-      ['set-offset', 'val-offset', 'audioOffsetMs', function (v) { return v + 'ms'; }, function (v) { audio.setOffset(parseFloat(v) / 1000); }],
+      /* 渲染倍率只改 canvas 背板，CSS 尺寸不变；resize() 会按 0.25~2.0 夹取。 */
+      ['set-renderscale', 'val-renderscale', 'renderScale', function (v) { return Math.round(v * 100) + '%'; }, function (v) { resize(); }],
+      ['set-offset', 'val-offset', 'audioOffsetMs', function (v) { return v + 'ms'; }, function (v) { audio.setOffset(parseFloat(v) / 1000); syncOffsetInputs(); }],
+      ['set-offset-audio', 'val-offset-audio', 'audioOffsetMs', function (v) { return v + 'ms'; }, function (v) { audio.setOffset(parseFloat(v) / 1000); syncOffsetInputs(); }],
       ['set-proj', 'val-proj', 'projectionLeadMs', function (v) { return v + 'ms'; }, function (v) {}],
       ['set-music', 'val-music', 'musicVolume', function (v) { return Math.round(v * 100) + '%'; }, function (v) { audio.setMusicVolume(parseFloat(v)); }],
       ['set-sfx', 'val-sfx', 'effectVolume', function (v) { return Math.round(v * 100) + '%'; }, function (v) { audio.setEffectVolume(parseFloat(v)); }]
@@ -1150,7 +1231,7 @@
     chartListEl.addEventListener('wheel', function (e) {
       /* e.deltaX present → the device already pans horizontally (trackpad). */
       if (e.deltaX) return;
-      var d = (typeof e.deltaY === 'number') ? e.deltaY : -e.wheelDelta;
+      var d = e.deltaY;
       if (!d) return;
       var max = chartListEl.scrollWidth - chartListEl.clientWidth;
       if (max <= 0) return;

@@ -64,6 +64,8 @@ export class AudioManager {
   private ctx: AudioContext | null = null;
   private bgmSource: AudioBufferSourceNode | null = null;
   private bgmBuffer: AudioBuffer | null = null;
+  /** 自然播完回调（不含 pause/stop/seek）。 */
+  private bgmEndedCallback: (() => void) | null = null;
   private masterGain: GainNode | null = null;
   private bgmGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
@@ -224,6 +226,11 @@ export class AudioManager {
 
   public getActiveBuffer(): AudioBuffer | null {
     return this.bgmBuffer;
+  }
+
+  /** 注册 BGM 自然播放结束回调；pause/stop/seek 不触发。 */
+  public setOnBgmEnded(cb: (() => void) | null): void {
+    this.bgmEndedCallback = cb;
   }
 
   /** 当前活动 BGM 缓冲对应的 URL；null = 合成器 / 上传文件 / 未加载。 */
@@ -723,14 +730,22 @@ export class AudioManager {
        * If the song hasn't started yet (baseStart still in the future) we begin
        * it at offset 0 when the chart clock reaches the offset; otherwise we're
        * seeking into the middle and start now at the correct offset. */
-      this.bgmSource = this.ctx.createBufferSource();
-      this.bgmSource.buffer = this.bgmBuffer;
-      this.bgmSource.playbackRate.value = this.playbackRate;
-      this.bgmSource.connect(this.bgmGain);
+      const src = this.ctx.createBufferSource();
+      this.bgmSource = src;
+      src.buffer = this.bgmBuffer;
+      src.playbackRate.value = this.playbackRate;
+      src.connect(this.bgmGain);
+      src.onended = () => {
+        /* stop()/seek 会先把 this.bgmSource 置空，因此这里只在自然播完时回调。 */
+        if (this.bgmSource !== src) return;
+        this.bgmSource = null;
+        this.isPlaying = false;
+        this.bgmEndedCallback?.();
+      };
       if (baseStart >= this.ctx.currentTime) {
-        this.bgmSource.start(baseStart, 0);
+        src.start(baseStart, 0);
       } else {
-        this.bgmSource.start(this.ctx.currentTime, audioStartSec);
+        src.start(this.ctx.currentTime, audioStartSec);
       }
     } else {
       /* The synthesizer is a setInterval-based loop. We delay its first tick
@@ -950,6 +965,9 @@ export class AudioManager {
    *  note, not by the judgement accuracy — this is the requested behaviour.
    */
   public playHitSound(type: NoteType) {
+    /* 0% 音效时不要创建 source / 走音频线程：否则仍是“静音播放”，
+     * AutoPlay 密集段会白白消耗节点创建与混音。 */
+    if (this.effectVolume <= 0) return;
     // Guarantee ctx + SFX graph exist. During the editor or a preview-then-
     // real-play flow the graph might not have been built yet, so this ensures
     // we never silently drop a hit because the lazy init hasn't fired.
@@ -960,6 +978,12 @@ export class AudioManager {
       const src = this.ctx.createBufferSource();
       src.buffer = buffer;
       src.connect(this.sfxGain);
+      /* AudioBufferSourceNode 是一次性节点：不主动 disconnect 时，旧 WebKit
+       * 会把它继续挂在 sfxGain 上，AutoPlay 密集段每秒几十次命中会持续累积，
+       * 最终表现为偶发长 GC / 音频卡顿。Lite 版早已有同样清理。 */
+      src.onended = () => {
+        try { src.disconnect(); } catch { /* already disconnected */ }
+      };
       src.start();
       return;
     }
@@ -989,12 +1013,16 @@ export class AudioManager {
       g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
     }
     o.connect(g);
+    o.onended = () => {
+      try { o.disconnect(); g.disconnect(); } catch { /* already disconnected */ }
+    };
     o.start(now);
     o.stop(now + 0.16);
   }
 
   /** Play the packaged ui sound for DOM button/card interactions. */
   public playUiSound() {
+    if (this.effectVolume <= 0) return;
     // Init must run inside a user gesture in order for AudioContext.resume()
     // to succeed (Chrome/FF/Safari autoplay policy). Callers always invoke
     // from a click/pointer handler, so creating the ctx here is safe and
@@ -1005,6 +1033,9 @@ export class AudioManager {
       const src = this.ctx.createBufferSource();
       src.buffer = this.uiSoundBuffer;
       src.connect(this.sfxGain);
+      src.onended = () => {
+        try { src.disconnect(); } catch { /* already disconnected */ }
+      };
       src.start();
       return;
     }
@@ -1018,6 +1049,9 @@ export class AudioManager {
     g.gain.setValueAtTime(0.35, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
     o1.connect(g); o2.connect(g); g.connect(this.sfxGain);
+    o1.onended = () => {
+      try { o1.disconnect(); o2.disconnect(); g.disconnect(); } catch { /* already disconnected */ }
+    };
     o1.start(now); o2.start(now); o1.stop(now + 0.06); o2.stop(now + 0.06);
   }
 

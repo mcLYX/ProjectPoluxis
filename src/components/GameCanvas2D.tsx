@@ -13,7 +13,8 @@
  *  - angle 由完整版 `resolveChart` 输出为 **弧度**，故绘制时直接 `ctx.rotate(angle)`。
  *
  * 设计约束：所有逐帧状态放在闭包/ref 里，绝不触发 React 重渲染（与 GameCanvas 同范式）。
- * 性能：DPR 固定为 1（低负载优先），指针移动走每帧合并缓冲（弱机多指不炸）。
+ * 性能：默认 DPR=1（低负载优先），可由设置里的渲染倍率在 0.25–2 间调整；
+ * 指针移动走每帧合并缓冲（弱机多指不炸）。
  */
 
 import React, { useEffect, useRef } from 'react';
@@ -32,7 +33,7 @@ import {
   collectTimePlaneCandidates, pickTimePlaneTarget, type TimePlaneCandidate,
 } from '../utils/editorCoords';
 import { secondsToBeatMultiBpm, beatToSecondsMultiBpm, type SpeedPoint } from '../utils/beatTime';
-import { getChartRuntime, updateLayerCurDist, layerDistAt, type ChartRuntime, type PreparedNote } from '../utils/chartRuntime';
+import { getChartRuntime, updateLayerCurDist, layerDistAt, appendVisibleLayerCandidates, type ChartRuntime, type PreparedNote } from '../utils/chartRuntime';
 import { resolveTriggerEvents, isTriggerEventUnsupported } from '../shared/triggers';
 import { calculateNoteScore, JUDGEMENT_COLORS } from '../utils/scoring';
 import {
@@ -176,6 +177,12 @@ function sampleAt(i: number): P2 {
   if (!o) { o = _mkP2(); _samplePool[i] = o; }
   return o;
 }
+/** drawPipeCurve 的左右边界/half-width 复用缓冲：避免每段每帧 new 数组与点对象。 */
+const _pipeHw: number[] = [];
+const _pipeLX: number[] = [];
+const _pipeLY: number[] = [];
+const _pipeRX: number[] = [];
+const _pipeRY: number[] = [];
 
 /** drawProjection 用的 slide 头合成参数（复用对象）。 */
 const _projArg: { type: NoteType; timeSec: number; x: number; y: number; angle?: number; layerId?: string } = {
@@ -247,6 +254,9 @@ export interface GameCanvas2DProps {
   bgMedia?: { image?: string; video?: string };
   /** 编辑器切到 2D 俯视模式时暂停本渲染器（与 3D 的 viewportActive 同义）。 */
   viewportActive?: boolean;
+  /** 分辨率缩放：1.0 = 原 Lite 的 CSS 像素分辨率，<1 降采样换帧率，>1 超采样。
+   *  只改 canvas backing store，CSS 仍铺满容器。 */
+  renderScale?: number;
   isPlaying: boolean;
   isPaused: boolean;
   /** 每次开始游玩自增，用于重置本局状态。 */
@@ -304,6 +314,8 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
   propsRef.current = props;
   /** 由 mount effect 注入的重置函数，供 playSession 变化时调用。 */
   const resetRef = useRef<((chart: ChartData) => void) | null>(null);
+  /** mount effect 注入的 resize；渲染倍率变化时单独重算 backing store，不重建渲染器。 */
+  const resizeRef = useRef<(() => void) | null>(null);
   /** 本局是否已上报过首帧（resetGame 内复位）。 */
   const firstFrameReportedRef = useRef(false);
 
@@ -311,6 +323,11 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
   useEffect(() => {
     resetRef.current?.(props.chart);
   }, [props.playSession, props.chart]);
+
+  /* 渲染倍率是低频设置项：只重算 canvas 尺寸与 transform，不重建整个 2D 渲染器。 */
+  useEffect(() => {
+    resizeRef.current?.();
+  }, [props.renderScale]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -359,6 +376,14 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
     /** 语义色带缓存（横向渐变 × 垂直羽化），仅宽度变化时重建。 */
     let judgeBarCache: HTMLCanvasElement | null = null;
     let judgeBarCacheW = 0;
+    let judgeRimCache: CanvasGradient | null = null;
+    let judgeRimW = 0;
+    /** 命中光点预渲染精灵：按判定色缓存，避免每帧每 marker 重建径向渐变。 */
+    const judgeMarkSpriteCache = new Map<string, HTMLCanvasElement>();
+    /** HUD 上下黑边渐变：只随画布尺寸变化，缓存后每帧只 fillRect。 */
+    let hudShadeKey = '';
+    let hudShadeTop: CanvasGradient | null = null;
+    let hudShadeBottom: CanvasGradient | null = null;
 
     const pushJudgeMark = (m: TimingMarker): void => {
       judgeMarks.push({
@@ -379,10 +404,16 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
     function resize(): void {
       const w = canvas!.clientWidth || window.innerWidth;
       const h = canvas!.clientHeight || window.innerHeight;
-      view.dpr = 1; // 低负载优先：不跟随 devicePixelRatio
+      /* 1.0 = 原 Lite 的 CSS 像素分辨率（不跟随 devicePixelRatio），保持默认低负载；
+       * 设置里的渲染倍率直接作为 backing-store 倍率，CSS 尺寸仍由 h-full/w-full 铺满。
+       * 低倍率用 nearest 放大，成本最低；高倍率仍走浏览器缩放以保留超采样收益。 */
+      const scale = propsRef.current.renderScale;
+      view.dpr = Math.min(2, Math.max(0.25, typeof scale === 'number' && Number.isFinite(scale) ? scale : 1));
+      const sizeChanged = view.w !== w || view.h !== h;
       view.w = w;
       view.h = h;
       view.aspect = w / h;
+      if (sizeChanged) renderState.dirty = true;
       view.cd = fitCameraDistance(view.aspect);
       view.pxPerUnit = h / (2 * TAN_HALF_FOV * view.cd);
       const nw = Math.round(w * view.dpr);
@@ -390,11 +421,25 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       if (canvas!.width !== nw || canvas!.height !== nh) {
         canvas!.width = nw;
         canvas!.height = nh;
+        /* 改 canvas.width/height 会重置全部 2D context 状态，必须补回这两项。 */
         ctx!.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+        ctx!.imageSmoothingEnabled = false;
         renderState.dirty = true; // 画布被清空，必须补画一帧
       }
     }
-    window.addEventListener('resize', resize);
+    resizeRef.current = resize;
+    let viewportDisposed = false;
+    /* 旋屏/回前台时 resize 可能早于最终布局或不发；事件后同步测一次，再延迟补测两次。 */
+    const onViewportChanged = () => {
+      resize();
+      requestAnimationFrame(() => { if (!viewportDisposed) resize(); });
+      window.setTimeout(() => { if (!viewportDisposed) resize(); }, 80);
+    };
+    window.addEventListener('resize', onViewportChanged);
+    window.addEventListener('orientationchange', onViewportChanged);
+    window.addEventListener('pageshow', onViewportChanged);
+    window.addEventListener('focus', onViewportChanged);
+    document.addEventListener('visibilitychange', onViewportChanged);
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(() => resize());
@@ -714,24 +759,29 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       if (half < 1) return;
       const w = Math.max(1, skin.outerWidth * scale);
       ctx!.save();
-      ctx!.translate(p.x, p.y);
-      if (angle) ctx!.rotate(angle); // angle 已是弧度
+      const rotated = angle !== 0;
+      if (rotated) {
+        ctx!.translate(p.x, p.y);
+        ctx!.rotate(angle); // angle 已是弧度
+      }
+      const ox = rotated ? 0 : p.x;
+      const oy = rotated ? 0 : p.y;
       if (skin.outerEnabled && skin.outerAlpha > 0) {
         ctx!.globalAlpha = skin.outerAlpha * fade;
         ctx!.strokeStyle = skin.outerColor;
         ctx!.lineWidth = w;
         const s = 2 * (half + w / 2);
-        ctx!.strokeRect(-s / 2, -s / 2, s, s);
+        ctx!.strokeRect(ox - s / 2, oy - s / 2, s, s);
       }
       ctx!.globalAlpha = 0.18 * fade;
       ctx!.fillStyle = color;
       const f = half * 0.94;
-      ctx!.fillRect(-f, -f, f * 2, f * 2);
+      ctx!.fillRect(ox - f, oy - f, f * 2, f * 2);
       if (skin.innerEnabled) {
         ctx!.globalAlpha = 0.85 * fade;
         ctx!.strokeStyle = color;
         ctx!.lineWidth = 2;
-        ctx!.strokeRect(-half, -half, half * 2, half * 2);
+        ctx!.strokeRect(ox - half, oy - half, half * 2, half * 2);
       }
       ctx!.restore();
     }
@@ -784,8 +834,13 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       if (half < 1) return;
       const w = Math.max(1, skin.outerWidth * scale);
       ctx!.save();
-      ctx!.translate(p.x, p.y);
-      if (angle) ctx!.rotate(angle);
+      const rotated = angle !== 0;
+      if (rotated) {
+        ctx!.translate(p.x, p.y);
+        ctx!.rotate(angle);
+      }
+      const ox = rotated ? 0 : p.x;
+      const oy = rotated ? 0 : p.y;
       /* 外框（仅头节点，镜像 3D i===0） */
       if (isHead && skin.outerEnabled && skin.outerAlpha > 0) {
         const e = half + w / 2;
@@ -793,10 +848,10 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
         ctx!.strokeStyle = skin.outerColor;
         ctx!.lineWidth = w;
         ctx!.beginPath();
-        ctx!.moveTo(0, -e);
-        ctx!.lineTo(e, 0);
-        ctx!.lineTo(0, e);
-        ctx!.lineTo(-e, 0);
+        ctx!.moveTo(ox, oy - e);
+        ctx!.lineTo(ox + e, oy);
+        ctx!.lineTo(ox, oy + e);
+        ctx!.lineTo(ox - e, oy);
         ctx!.closePath();
         ctx!.stroke();
       }
@@ -805,10 +860,10 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       ctx!.globalAlpha = (isHead ? 0.2 : 0.26) * fade;
       ctx!.fillStyle = color;
       ctx!.beginPath();
-      ctx!.moveTo(0, -f);
-      ctx!.lineTo(f, 0);
-      ctx!.lineTo(0, f);
-      ctx!.lineTo(-f, 0);
+      ctx!.moveTo(ox, oy - f);
+      ctx!.lineTo(ox + f, oy);
+      ctx!.lineTo(ox, oy + f);
+      ctx!.lineTo(ox - f, oy);
       ctx!.closePath();
       ctx!.fill();
       /* 内框：头节点 2px、子节点 1px。2D 管道是一整片 ribbon，子节点若无描边
@@ -818,10 +873,10 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
         ctx!.strokeStyle = color;
         ctx!.lineWidth = isHead ? 2 : 1;
         ctx!.beginPath();
-        ctx!.moveTo(0, -half);
-        ctx!.lineTo(half, 0);
-        ctx!.lineTo(0, half);
-        ctx!.lineTo(-half, 0);
+        ctx!.moveTo(ox, oy - half);
+        ctx!.lineTo(ox + half, oy);
+        ctx!.lineTo(ox, oy + half);
+        ctx!.lineTo(ox - half, oy);
         ctx!.closePath();
         ctx!.stroke();
       }
@@ -855,10 +910,15 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       brightness = brightness || 1.0;
       const [cr, cg, cb] = rgbParts(color);
       const n = samples.length;
-      const hw: number[] = [];
-      for (let i = 0; i < n; i++) hw.push(Math.max(1.5, SLIDE_PIPE_HALF * view.pxPerUnit * samples[i].scale * vScale));
-      const left: { x: number; y: number }[] = [];
-      const right: { x: number; y: number }[] = [];
+      _pipeHw.length = n;
+      _pipeLX.length = n;
+      _pipeLY.length = n;
+      _pipeRX.length = n;
+      _pipeRY.length = n;
+      const baseHW = SLIDE_PIPE_HALF * view.pxPerUnit * vScale;
+      for (let i = 0; i < n; i++) {
+        _pipeHw[i] = Math.max(1.5, baseHW * samples[i].scale);
+      }
       for (let i = 0; i < n; i++) {
         const pa = samples[Math.max(0, i - 1)];
         const pb = samples[Math.min(n - 1, i + 1)];
@@ -867,51 +927,57 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
         const tl = Math.sqrt(tx * tx + ty * ty) || 1;
         const nx = -ty / tl;
         const ny = tx / tl;
-        left.push({ x: samples[i].x + nx * hw[i], y: samples[i].y + ny * hw[i] });
-        right.push({ x: samples[i].x - nx * hw[i], y: samples[i].y - ny * hw[i] });
+        const hw = _pipeHw[i];
+        _pipeLX[i] = samples[i].x + nx * hw;
+        _pipeLY[i] = samples[i].y + ny * hw;
+        _pipeRX[i] = samples[i].x - nx * hw;
+        _pipeRY[i] = samples[i].y - ny * hw;
       }
       ctx!.save();
       /* 退化（管道几乎被消费殆尽）时 createLinearGradient 会变成零长渐变 →
        * 某些浏览器会在全透明/全不透明之间闪烁，改用纯色填充。 */
       const gDegenerate =
         Math.abs(samples[n - 1].x - samples[0].x) < 0.5 && Math.abs(samples[n - 1].y - samples[0].y) < 0.5;
+      /* 渐变不需要每个采样点一个 stop：低分辨率 Lite 下 5 个已足够，
+       * 同时把每段的 addColorStop 从 2n 降到最多 10，减少原生分配。 */
+      const stopCount = Math.min(4, n - 1);
+      /* 只建一个渐变：描边用 0.6α，填充通过 globalAlpha=0.75 得到原来的
+       * 0.45α（0.6 × 0.75 = 0.45）。视觉基本等价，但每段少一个 gradient
+       * 和一组 color stop —— 长 slide 的 16 段能省一半渐变对象。 */
+      let pipeStyle: string | CanvasGradient;
       if (gDegenerate) {
-        ctx!.fillStyle = `rgba(${cr},${cg},${cb},${Math.min(1, samples[Math.floor(n / 2)].alpha * 0.45 * brightness)})`;
+        const midA = Math.min(1, samples[Math.floor(n / 2)].alpha * 0.6 * brightness);
+        pipeStyle = `rgba(${cr},${cg},${cb},${midA})`;
       } else {
-        const fillGrad = ctx!.createLinearGradient(samples[0].x, samples[0].y, samples[n - 1].x, samples[n - 1].y);
-        for (let k = 0; k < n; k++) {
-          const fa = Math.min(1, samples[k].alpha * 0.45 * brightness);
-          fillGrad.addColorStop(k / (n - 1), `rgba(${cr},${cg},${cb},${fa})`);
+        const grad = ctx!.createLinearGradient(samples[0].x, samples[0].y, samples[n - 1].x, samples[n - 1].y);
+        for (let s = 0; s <= stopCount; s++) {
+          const k = Math.round((s / stopCount) * (n - 1));
+          const sa = Math.min(1, samples[k].alpha * 0.6 * brightness);
+          grad.addColorStop(s / stopCount, `rgba(${cr},${cg},${cb},${sa})`);
         }
-        ctx!.fillStyle = fillGrad;
+        pipeStyle = grad;
       }
+      ctx!.fillStyle = pipeStyle;
+      ctx!.globalAlpha = 0.75;
       ctx!.beginPath();
-      ctx!.moveTo(left[0].x, left[0].y);
-      for (let i = 1; i < n; i++) ctx!.lineTo(left[i].x, left[i].y);
-      for (let i = n - 1; i >= 0; i--) ctx!.lineTo(right[i].x, right[i].y);
+      ctx!.moveTo(_pipeLX[0], _pipeLY[0]);
+      for (let i = 1; i < n; i++) ctx!.lineTo(_pipeLX[i], _pipeLY[i]);
+      for (let i = n - 1; i >= 0; i--) ctx!.lineTo(_pipeRX[i], _pipeRY[i]);
       ctx!.closePath();
       ctx!.fill();
-      if (gDegenerate) {
-        ctx!.strokeStyle = `rgba(${cr},${cg},${cb},${Math.min(1, samples[Math.floor(n / 2)].alpha * 0.6 * brightness)})`;
-      } else {
-        const strGrad = ctx!.createLinearGradient(samples[0].x, samples[0].y, samples[n - 1].x, samples[n - 1].y);
-        for (let k = 0; k < n; k++) {
-          const sa = Math.min(1, samples[k].alpha * 0.6 * brightness);
-          strGrad.addColorStop(k / (n - 1), `rgba(${cr},${cg},${cb},${sa})`);
-        }
-        ctx!.strokeStyle = strGrad;
-      }
+      ctx!.globalAlpha = 1;
+      /* 左右两条边合并成一次 stroke：样式相同，视觉与分两次描边一致，
+       * 但每段少一次 beginPath/stroke。 */
+      ctx!.strokeStyle = pipeStyle;
       ctx!.lineWidth = 1.5;
       ctx!.beginPath();
       for (let i = 0; i < n; i++) {
-        if (i === 0) ctx!.moveTo(left[i].x, left[i].y);
-        else ctx!.lineTo(left[i].x, left[i].y);
+        if (i === 0) ctx!.moveTo(_pipeLX[i], _pipeLY[i]);
+        else ctx!.lineTo(_pipeLX[i], _pipeLY[i]);
       }
-      ctx!.stroke();
-      ctx!.beginPath();
       for (let i = 0; i < n; i++) {
-        if (i === 0) ctx!.moveTo(right[i].x, right[i].y);
-        else ctx!.lineTo(right[i].x, right[i].y);
+        if (i === 0) ctx!.moveTo(_pipeRX[i], _pipeRY[i]);
+        else ctx!.lineTo(_pipeRX[i], _pipeRY[i]);
       }
       ctx!.stroke();
       ctx!.restore();
@@ -983,9 +1049,8 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       ctx!.restore();
     }
 
-    /* 背景渐变缓存：渐变只随画布高度（resize）与两端颜色变化，原实现每帧都
-     * createLinearGradient + 两个 addColorStop，全屏栅格化一次。缓存后每帧仅
-     * 一次 fillRect。键含 view.h 与两端色，任一变化才重建。 */
+    /* 背景渐变对象缓存：颜色/高度不变时复用同一个 CanvasGradient，
+     * 避免每帧 createLinearGradient + addColorStop。 */
     let bgGrad: CanvasGradient | null = null;
     let bgGradKey = '';
     function drawBackground(): void {
@@ -1403,11 +1468,16 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       return { first, last: lo };
     }
 
+    /** 负速候选缓冲（原地复用，零逐帧分配）。 */
+    let negStamp: Int32Array | null = null;
+    let negCand: Int32Array | null = null;
+    let negFrame = 0;
+
     /**
      * 渲染窗。正常流速（无负速事件）沿用时间窗，`order` 为 null（按 notes 原序）。
      *
-     * 含负流速（含图层自身负速）时时间序与空间序不一致，且各图层距离空间不同源，
-     * 统一距离窗会漏掉倒流回来的音符；这里退化为全谱遍历，由 project() 做最终裁剪。
+     * 含负流速时时间序与空间序不一致：逐层用各自的 `scrollDist` 索引二分出可见
+     * 区间，合并成候选下标表。判定仍由 `processAllNotes` 的时间窗负责。
      */
     function renderWindow(
       curTime: number,
@@ -1418,8 +1488,21 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
         const w = timeWindow(curTime, spawnLimit);
         return { first: w.first, last: w.last, order: null };
       }
-      /* 负流速（含图层自身负速）下时间窗和统一距离窗都可能漏掉倒流音符：
-       * 各图层距离空间不同源，二分键无法统一。保守全谱遍历，由 project()/Z 裁剪。 */
+      const u = game.speed * game.speedMul;
+      if (rt.notesByLayerDist && u > 0) {
+        if (!negStamp || negStamp.length !== game.notes.length) {
+          negStamp = new Int32Array(game.notes.length);
+        }
+        if (!negCand || negCand.length < game.notes.length) {
+          negCand = new Int32Array(game.notes.length);
+        }
+        const frame = ++negFrame;
+        const n = appendVisibleLayerCandidates(
+          rt, rt.layerCurDist, u, spawnLimit, 6, negCand, negStamp, frame, 0,
+        );
+        if (n >= 0) return { first: 0, last: n, order: negCand };
+      }
+      /* 理论兜底：索引未建立或流速尺度非法时才回全谱。 */
       return { first: 0, last: game.notes.length, order: null };
     }
 
@@ -1745,20 +1828,27 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       if (!g || w <= 0 || h <= 0) return;
       g.save();
       const topH = Math.min(96, h * 0.2);
-      const tg = g.createLinearGradient(0, 0, 0, topH);
-      tg.addColorStop(0, 'rgba(0,0,0,0.55)');
-      tg.addColorStop(0.45, 'rgba(0,0,0,0.15)');
-      tg.addColorStop(1, 'rgba(0,0,0,0)');
-      g.fillStyle = tg;
-      g.fillRect(0, 0, w, topH);
-
       const botH = Math.min(76, h * 0.16);
-      const bg = g.createLinearGradient(0, h - botH, 0, h);
-      bg.addColorStop(0, 'rgba(0,0,0,0)');
-      bg.addColorStop(0.45, 'rgba(0,0,0,0.25)');
-      bg.addColorStop(1, 'rgba(0,0,0,0.75)');
-      g.fillStyle = bg;
-      g.fillRect(0, h - botH, w, botH);
+      const key = `${w}|${h}`;
+      if (hudShadeKey !== key) {
+        const tg = g.createLinearGradient(0, 0, 0, topH);
+        tg.addColorStop(0, 'rgba(0,0,0,0.55)');
+        tg.addColorStop(0.45, 'rgba(0,0,0,0.15)');
+        tg.addColorStop(1, 'rgba(0,0,0,0)');
+        const bg = g.createLinearGradient(0, h - botH, 0, h);
+        bg.addColorStop(0, 'rgba(0,0,0,0)');
+        bg.addColorStop(0.45, 'rgba(0,0,0,0.25)');
+        bg.addColorStop(1, 'rgba(0,0,0,0.75)');
+        hudShadeKey = key;
+        hudShadeTop = tg;
+        hudShadeBottom = bg;
+      }
+      if (hudShadeTop && hudShadeBottom) {
+        g.fillStyle = hudShadeTop;
+        g.fillRect(0, 0, w, topH);
+        g.fillStyle = hudShadeBottom;
+        g.fillRect(0, h - botH, w, botH);
+      }
       g.restore();
     }
 
@@ -1810,6 +1900,30 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
      * 光点用单条连续径向渐变：白 → 混白判定色 → 判定色 → 透明，
      * 圆心在顶边之上（只露下半圈），叠加方式用 'lighter'（对应 3D 的加光混合）。
      */
+    function getJudgeMarkSprite(color: string): HTMLCanvasElement | null {
+      const cached = judgeMarkSpriteCache.get(color);
+      if (cached) return cached;
+      const R = 48;
+      const c = document.createElement('canvas');
+      c.width = R * 2;
+      c.height = R * 2;
+      const g = c.getContext('2d');
+      if (!g) return null;
+      /* 圆心放在顶边中点：调用方只画下半圈，和原代码的 fillRect(-R, 0, ...) 同形。 */
+      const rg = g.createRadialGradient(R, 0, 0, R, 0, R);
+      rg.addColorStop(0, 'rgba(255,255,255,1)');
+      rg.addColorStop(0.2, 'rgba(255,255,255,1)');
+      rg.addColorStop(0.4, mixWhite(color, 0.55, 0.9));
+      rg.addColorStop(0.56, mixWhite(color, 0.85, 0.67));
+      rg.addColorStop(0.7, rgbaHex(color, 0.3));
+      rg.addColorStop(0.86, rgbaHex(color, 0.05));
+      rg.addColorStop(1, rgbaHex(color, 0));
+      g.fillStyle = rg;
+      g.fillRect(0, 0, c.width, c.height);
+      judgeMarkSpriteCache.set(color, c);
+      return c;
+    }
+
     function drawJudgeBar(): void {
       if (propsRef.current.isEditorMode) return;
       const g = ctx;
@@ -1817,24 +1931,30 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       if (!g || w <= 0) return;
       g.save();
 
-      const cache = getJudgeBarCache(w);
+      /* 缓存按 backstore 宽度生成，绘制时再映射回 CSS 宽；避免在 50% 倍率下
+       * 仍维护一张 2× 宽的离屏位图。 */
+      const cache = getJudgeBarCache(Math.max(1, Math.round(w * view.dpr)));
       if (cache) {
         /* 0.78：3D 版 shader 的 body 项最高约 base × 0.9，0.55 会明显偏暗，
          * 叠上 HUD 那层黑之后就显得又暗又窄。 */
         g.globalAlpha = 0.78;
-        g.drawImage(cache, 0, 0);
+        g.drawImage(cache, 0, 0, w, BAR_HEIGHT_PX);
         g.globalAlpha = 1;
       }
       /* 顶边亮脊：同样走加法 —— 只把语义色提亮一点，不能盖成纯白。 */
-      const rim = g.createLinearGradient(0, 0, w, 0);
-      rim.addColorStop(0, 'rgba(255,255,255,0)');
-      rim.addColorStop(0.24, 'rgba(255,255,255,0.24)');
-      rim.addColorStop(0.5, 'rgba(255,255,255,0.32)');
-      rim.addColorStop(0.76, 'rgba(255,255,255,0.24)');
-      rim.addColorStop(1, 'rgba(255,255,255,0)');
+      if (!judgeRimCache || judgeRimW !== w) {
+        const rim = g.createLinearGradient(0, 0, w, 0);
+        rim.addColorStop(0, 'rgba(255,255,255,0)');
+        rim.addColorStop(0.24, 'rgba(255,255,255,0.24)');
+        rim.addColorStop(0.5, 'rgba(255,255,255,0.32)');
+        rim.addColorStop(0.76, 'rgba(255,255,255,0.24)');
+        rim.addColorStop(1, 'rgba(255,255,255,0)');
+        judgeRimCache = rim;
+        judgeRimW = w;
+      }
       g.globalCompositeOperation = 'lighter';
       g.globalAlpha = 0.5;
-      g.fillStyle = rim;
+      g.fillStyle = judgeRimCache;
       g.fillRect(0, 0, w, 1);
       g.globalAlpha = 1;
       g.globalCompositeOperation = 'source-over';
@@ -1859,23 +1979,14 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
            * 而不是被闷在 32px 里。 */
           const sy = 0.74;
           const CY = -12;
+          const sprite = getJudgeMarkSprite(mk.color);
+          if (!sprite) continue;
           g.save();
           g.translate(cx, CY);
           g.scale(1, sy);
-          const rg = g.createRadialGradient(0, 0, 0, 0, 0, R);
-          /* alpha 一路衰减到 1.0R：边缘本身就是透明的，
-           * 不会像之前那样在 0.9R 处突然归零（那正是"椭圆边缘明显"的原因）。 */
-          rg.addColorStop(0, 'rgba(255,255,255,1)');
-          rg.addColorStop(0.2, 'rgba(255,255,255,1)');
-          rg.addColorStop(0.4, mixWhite(mk.color, 0.55, 0.9));
-          rg.addColorStop(0.56, mixWhite(mk.color, 0.85, 0.67));
-          rg.addColorStop(0.7, rgbaHex(mk.color, 0.3));
-          rg.addColorStop(0.86, rgbaHex(mk.color, 0.05));
-          rg.addColorStop(1, rgbaHex(mk.color, 0));
           g.globalAlpha = alpha;
-          g.fillStyle = rg;
-          /* 覆盖到色带下方 24px（超出部分已透明，不会切边）。 */
-          g.fillRect(-R, 0, R * 2, (BAR_HEIGHT_PX + 24 - CY) / sy);
+          /* 预渲染精灵只含下半圈，高度按原 fillRect 的覆盖范围缩放。 */
+          g.drawImage(sprite, -R, 0, R * 2, (BAR_HEIGHT_PX + 24 - CY) / sy);
           g.restore();
         }
         g.globalAlpha = 1;
@@ -2010,7 +2121,17 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
             const visHi = Math.min(1, tauBandHi);
             if (visLo >= visHi) continue;
 
-            const SEGS = 16;
+            /* 采样数按该段在屏幕上的长度自适应：短段少采样、长段仍 16 段。
+             * 不做全局降质，近处/长 slide 的平滑度保持原样。 */
+            let SEGS = 16;
+            if (
+              projectInto(_p2a, nodeA.x, nodeA.y, zA, spawnLimit)
+              && projectInto(_p2b, nodeB.x, nodeB.y, zB, spawnLimit)
+            ) {
+              const sdx = _p2b.x - _p2a.x;
+              const sdy = _p2b.y - _p2a.y;
+              SEGS = Math.max(6, Math.min(16, Math.round(Math.sqrt(sdx * sdx + sdy * sdy) / 14)));
+            }
             /* 采样复用缓冲：每根管线重置（drawPipeCurve 即时消费，可跨管线复用）。 */
             const samples = _samples;
             samples.length = 0;
@@ -2958,20 +3079,35 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
     raf = requestAnimationFrame(loop);
 
     return () => {
+      viewportDisposed = true;
       cancelAnimationFrame(raf);
       unsubscribeTp();
       unsubscribeBg();
       unbindInput();
       propsRef.current.onRegisterJudgeSink?.(null);
-      window.removeEventListener('resize', resize);
+      window.removeEventListener('resize', onViewportChanged);
+      window.removeEventListener('orientationchange', onViewportChanged);
+      window.removeEventListener('pageshow', onViewportChanged);
+      window.removeEventListener('focus', onViewportChanged);
+      document.removeEventListener('visibilitychange', onViewportChanged);
       if (ro) ro.disconnect();
       resetRef.current = null;
+      resizeRef.current = null;
       // 卸载后不再有人逐帧回写锚点，清掉预览避免 DOM 浮层残留（与 3D 卸载同）。
       timePlaneStore.setPreview(null);
     };
   }, []);
 
-  return <canvas ref={canvasRef} className="block h-full w-full touch-none" data-renderer="2d" style={{ imageRendering: 'pixelated' }} />;
+  return (
+    <canvas
+      ref={canvasRef}
+      className="block h-full w-full touch-none"
+      data-renderer="2d"
+      /* <100% 低分辨率放大：nearest-neighbor 最便宜；>=100% 保持浏览器默认缩放，
+       * 避免超采样时被 pixelated 降采样破坏清晰度。 */
+      style={{ imageRendering: (props.renderScale ?? 1) < 1 ? 'pixelated' : 'auto' }}
+    />
+  );
 }
 
 /**
