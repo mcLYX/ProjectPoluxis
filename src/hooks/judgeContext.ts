@@ -126,6 +126,8 @@ export interface JudgeSystemContext {
    * `childIdx`（1-based，与 id 后缀一致）取各自坐标。未提供时退回 getEffectivePos。
    */
   getLandingPos?: (note: PreparedNote, childIdx?: number) => { x: number; y: number };
+  /** 判定落位处的音符有效角度（弧度，含图层旋转）。未提供时退回音符自身角度。 */
+  getLandingAngle?: (note: PreparedNote, childIdx?: number) => number;
   /**
    * 音符的**有效音符色**：note.color → 图层色（就近继承 / 图层内 note_color_change 事件）
    * → 全局 noteColor。未提供时退回旧的全局单值链。

@@ -83,7 +83,7 @@ export class AudioManager {
   private analyser: AnalyserNode | null = null;
   private spectrumBuf: Uint8Array | null = null;
   private musicVolume: number = 0.8;
-  private effectVolume: number = 0.9;
+  private effectVolume: number = 0.5;
 
   private startTime: number = 0;
   private pauseTime: number = 0;
@@ -104,6 +104,11 @@ export class AudioManager {
   }
   public isCompatMode(): boolean {
     return this.compatMode;
+  }
+
+  /** 返回当前已加载的非合成器 BGM AudioBuffer（无真实音频时返回 null）。 */
+  public getBgmBuffer(): AudioBuffer | null {
+    return !this.forceSynth && this.hasUploadedAudio ? this.bgmBuffer : null;
   }
   private synthInterval: number | null = null;
   /** Handle for the one-shot `setTimeout` that defers the first synth tick when
@@ -470,7 +475,8 @@ export class AudioManager {
    *  chart clock runs at `playbackRate`, that real delay must be expressed as
    *  `userAudioOffset * playbackRate` chart seconds — otherwise the compensation
    *  is only correct at rate 1 and audio drifts vs. the chart at other speeds. */
-  private toAudioTime(chartSec: number): number {
+  /** chart time -> audio time（公开给正解音调度器等与音乐同基的模块使用）。 */
+  public toAudioTime(chartSec: number): number {
     return chartSec - this.userAudioOffset * this.playbackRate;
   }
 
@@ -833,8 +839,15 @@ export class AudioManager {
    *    volume jump.
    *  - Synthesised audio: clear the interval, recalculate the step, and restart
    *    the tick loop. */
+  private seekSerial = 0;
+
+  public getSeekSerial(): number {
+    return this.seekSerial;
+  }
+
   public seek(targetChartSec: number) {
     if (!this.isPlaying || !this.ctx) return;
+    this.seekSerial += 1;
     const useBuffer = this.hasUploadedAudio && !this.forceSynth && this.bgmBuffer;
 
     // Single conversion point: chart time in, audio time used everywhere below.
@@ -947,8 +960,24 @@ export class AudioManager {
     this.startTime = this.ctx.currentTime - anchoredAudioTime / this.playbackRate;
     // 兼容模式：同步重锚墙钟，使 getCurrentTime() 在变速后保持连续。
     this.chartWallMs = performance.now() - (anchoredAudioTime * 1000) / this.playbackRate;
-    // Update the running source's rate in place (pitch shifts with speed).
-    if (this.bgmSource) {
+    // Update the running source's rate in place, or re-anchor buffer offset if
+    // userAudioOffset shifted anchoredAudioTime away from the old audioTime.
+    const useBuffer = this.hasUploadedAudio && !this.forceSynth && this.bgmBuffer && this.bgmGain;
+    if (useBuffer && Math.abs(prevOffsetRate - nextOffsetRate) > 1e-6) {
+      if (this.bgmSource) {
+        try { this.bgmSource.stop(); this.bgmSource.disconnect(); } catch {}
+        this.bgmSource = null;
+      }
+      const when = anchoredAudioTime >= 0
+        ? this.ctx.currentTime
+        : this.ctx.currentTime + (-anchoredAudioTime) / clamped;
+      const offset = Math.max(0, anchoredAudioTime);
+      this.bgmSource = this.ctx.createBufferSource();
+      this.bgmSource.buffer = this.bgmBuffer;
+      this.bgmSource.playbackRate.value = clamped;
+      this.bgmSource.connect(this.bgmGain!);
+      this.bgmSource.start(when, offset);
+    } else if (this.bgmSource) {
       this.bgmSource.playbackRate.value = clamped;
     }
   }
@@ -1061,15 +1090,15 @@ export class AudioManager {
     this.clearSynth();
     const rate = this.playbackRate;
     const beatInterval = 60 / this.synthBpm;
-    this.synthStepInterval = beatInterval / 4;
+    const stepChartSec = beatInterval / 4;
+    this.synthStepInterval = stepChartSec / rate;
     // Clamp the starting step at 0 so a negative offset (song hasn't begun) just
     // starts from the beginning rather than ticking at a negative step.
-    this.synthNextStep = Math.max(0, Math.floor(startOffset / (beatInterval / 4)));
-    // The ctx time at which the audio time reaches 0 (chart time == offset).
-    // Defer the first step until then so the synth stays silent during lead-in
-    // when appropriate (positive offset) or begins mid-song only once audio
-    // time is non-negative (negative offset) — exactly like the buffer path.
-    this.synthNextTime = this.ctx.currentTime + leadInSec - startOffset / rate;
+    this.synthNextStep = Math.max(0, Math.floor(startOffset / stepChartSec));
+    // The ctx time at which the audio time reaches 0 (chart time == offset),
+    // shifted forward to match `synthNextStep` so step index and ctx time stay locked.
+    this.synthNextTime =
+      this.ctx.currentTime + leadInSec - startOffset / rate + this.synthNextStep * this.synthStepInterval;
     this.scheduleSynthLookahead();
   }
 

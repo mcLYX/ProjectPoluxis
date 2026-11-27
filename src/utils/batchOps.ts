@@ -1,6 +1,7 @@
 import type { ChartData, EasingType, NoteData, NoteType, SlideNodeData } from '../types/game';
 import { easingXY } from './easing';
-import { flipBaseAlongScreen } from './editorCoords';
+import { applyLayerTransform, unapplyLayerTransform } from './layers';
+import { roundCoord } from './editorCoords';
 import { applyDslToNote } from './editorRules';
 
 export type BatchOp =
@@ -305,10 +306,16 @@ function flipOp(ctx: BatchOpContext, op: 'FlipX' | 'FlipY' | 'FlipXY'): BatchOpR
   const flipX = op !== 'FlipY';
   const flipY = op !== 'FlipX';
   const flip = (p: { x: number; y: number }, layerId: string | undefined, beat: number) => {
-    const off = ctx.offsetAt(layerId, beat);
+    const off = ctx.offsetAt(layerId, beat) as { x: number; y: number; angle?: number };
+    const scr = { x: 0, y: 0 };
+    const out = { x: 0, y: 0 };
+    applyLayerTransform(p.x, p.y, off, scr);
+    if (flipX) scr.x = -scr.x;
+    if (flipY) scr.y = -scr.y;
+    unapplyLayerTransform(scr.x, scr.y, off, out);
     return {
-      x: flipX ? flipBaseAlongScreen(p.x, off.x) : p.x,
-      y: flipY ? flipBaseAlongScreen(p.y, off.y) : p.y,
+      x: roundCoord(out.x),
+      y: roundCoord(out.y),
     };
   };
   const notes = ctx.chart.notes.map((n) => {

@@ -6,7 +6,7 @@ import { ChartData, ResolvedEvent, JudgementFeedback, SkinTextureSet } from '../
 import type { JudgeProjector, StoryboardPointerBridge } from '../types/storyboard';
 import { getScrollDistance, secondsToBeatMultiBpm } from '../utils/beatTime';
 import { getChartRuntime, layerDistAt, type PreparedNote } from '../utils/chartRuntime';
-import { buildLayerTree, layerOffsetAt, layerOffsetAtInto, layerColorAt, noteLayerIdx, type LayerTree } from '../utils/layers';
+import { buildLayerTree, layerOffsetAt, layerOffsetAtInto, applyLayerTransform, layerColorAt, noteLayerIdx, type LayerTree, type LayerOffset } from '../utils/layers';
 import { WORLD_UNITS_PER_SECOND } from '../systems/judge';
 import { JUDGE_Z } from '../gameplayConstants';
 import { type TouchJudgeEnv, type TouchJudgeState } from '../systems/tapJudge';
@@ -438,12 +438,12 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   // 树随谱面重建；偏移数组按图层数预分配，tick 每帧原地更新（热路径零分配）。
   // note→图层下标按对象缓存（谱面重解析产生新对象时随树一起失效）。
   const layerTreeRef = useRef<LayerTree | null>(null);
-  const layerOffsRef = useRef<Array<{ x: number; y: number }>>([ZERO_OFF]);
+  const layerOffsRef = useRef<LayerOffset[]>([ZERO_OFF]);
   const noteLayerCacheRef = useRef<WeakMap<object, number>>(new WeakMap());
   useEffect(() => {
     const tree = buildLayerTree(chart);
     layerTreeRef.current = tree;
-    layerOffsRef.current = tree.nodes.map(() => ({ x: 0, y: 0 }));
+    layerOffsRef.current = tree.nodes.map(() => ({ x: 0, y: 0, angle: 0 }));
     noteLayerCacheRef.current = new WeakMap();
   }, [chart]);
   /** 音符所属图层下标（带缓存）。 */
@@ -461,25 +461,25 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
    *  播放中整列平移（动画）；编辑器暂停/擦洗时即「冻结在当前时间轴位置的一帧」。
    *  逐帧值由 tick 顶部统一写入 layerOffsRef（每图层一次，零分配）。
    *  放置/拖动的写回反解不在此处（App 放置包装与拖动块按「音符自己的时间」计算）。 */
-  const offOf = (n: object): { x: number; y: number } => {
+  const offOf = (n: object): LayerOffset => {
     const offs = layerOffsRef.current;
     const idx = layerIdxOf(n);
     return idx >= 0 && idx < offs.length ? offs[idx] : ZERO_OFF;
   };
   /** 指定图层在时刻 t 的合成偏移（slide 子节点按各自 timeSec 取值时用）。 */
-  const layerOffAtIdx = (idx: number, t: number): { x: number; y: number } => {
+  const layerOffAtIdx = (idx: number, t: number): LayerOffset => {
     const tree = layerTreeRef.current;
     if (!tree) return ZERO_OFF;
     return layerOffsetAt(tree, idx, t);
   };
   /** 指定图层合成偏移，**写入 out**（零分配）——热路径（每可见音符每帧）专用。 */
-  const layerOffAtIdxInto = (idx: number, t: number, out: { x: number; y: number }): void => {
+  const layerOffAtIdxInto = (idx: number, t: number, out: LayerOffset): void => {
     const tree = layerTreeRef.current;
-    if (!tree) { out.x = 0; out.y = 0; return; }
+    if (!tree) { out.x = 0; out.y = 0; out.angle = 0; return; }
     layerOffsetAtInto(tree, idx, t, out);
   };
   /** 判定落点图层偏移，**写入 out**（零分配）。 */
-  const landingOffOfInto = (n: object, out: { x: number; y: number }): void => {
+  const landingOffOfInto = (n: object, out: LayerOffset): void => {
     const t = (n as { timeSec?: number }).timeSec;
     layerOffAtIdxInto(layerIdxOf(n), typeof t === 'number' ? t : 0, out);
   };
@@ -869,10 +869,11 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   const getAllNodesEff = (note: PreparedNote) => {
     const arr = getAllNodes(note);
     const off = offOf(note);
-    if (off.x !== 0 || off.y !== 0) {
+    if (off.x !== 0 || off.y !== 0 || off.angle !== 0) {
+      const angRad = off.angle * (Math.PI / 180);
       for (let i = 0; i < arr.length; i++) {
-        arr[i].x += off.x;
-        arr[i].y += off.y;
+        applyLayerTransform(arr[i].x, arr[i].y, off, arr[i]);
+        arr[i].angle += angRad;
       }
     }
     return arr;
@@ -911,7 +912,10 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
    *  避免从 `JudgeSystemContext`（该字段可选）读回时被 TS 推成 `| undefined`。 */
   const effectivePos = (n: PreparedNote): { x: number; y: number } => {
     const off = offOf(n);
-    return off.x === 0 && off.y === 0 ? n : { x: n.x + off.x, y: n.y + off.y };
+    if (off.x === 0 && off.y === 0 && off.angle === 0) return n;
+    const out = { x: 0, y: 0 };
+    applyLayerTransform(n.x, n.y, off, out);
+    return out;
   };
 
   const judgeCtx: JudgeSystemContext = {
@@ -943,7 +947,22 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
         }
       }
       const off = layerOffAtIdx(layerIdxOf(n), t);
-      return { x: bx + off.x, y: by + off.y };
+      const out = { x: 0, y: 0 };
+      applyLayerTransform(bx, by, off, out);
+      return out;
+    },
+    getLandingAngle: (n: PreparedNote, childIdx?: number) => {
+      let baseAngle = n.angle ?? 0;
+      let t = n.timeSec;
+      if (childIdx != null && childIdx >= 1) {
+        const c = n.resolvedNodes?.[childIdx - 1];
+        if (c) {
+          baseAngle = c.angle ?? baseAngle;
+          t = c.timeSec;
+        }
+      }
+      const off = layerOffAtIdx(layerIdxOf(n), t);
+      return baseAngle + off.angle * (Math.PI / 180);
     },
     getNoteColor: (n: PreparedNote) => {
       const global = chartRef.current.metadata.noteColor || '#00f0ff';

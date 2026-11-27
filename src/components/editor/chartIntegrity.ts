@@ -6,7 +6,7 @@ import {
   type TriggerAction,
 } from '../../types/game';
 import { beatToSecondsMultiBpm } from '../../utils/beatTime';
-import { buildLayerTree, layerOffsetAt, noteLayerIdx } from '../../utils/layers';
+import { buildLayerTree, layerOffsetAt, applyLayerTransform, unapplyLayerTransform, noteLayerIdx } from '../../utils/layers';
 import { isTriggerEventUnsupported } from '../../shared/triggers';
 
 export type CheckKind =
@@ -196,7 +196,9 @@ function landingXY(
 ): { x: number; y: number } {
   const t = beatToSecondsMultiBpm(beat, c.metadata.bpm, c.metadata.offset, c.metadata.bpmlist);
   const off = layerOffsetAt(tree, noteLayerIdx(tree, { layerId }), t);
-  return { x: x + off.x, y: y + off.y };
+  const out = { x: 0, y: 0 };
+  applyLayerTransform(x, y, off, out);
+  return out;
 }
 
 export function snapshotChartLandings(c: ChartData): { [key: string]: { x: number; y: number } } {
@@ -243,13 +245,17 @@ export function computeOffsetIssues(
     }
     const t = beatToSecondsMultiBpm(beat, c.metadata.bpm, c.metadata.offset, c.metadata.bpmlist);
     const off = layerOffsetAt(tree, noteLayerIdx(tree, { layerId }), t);
+    const keepBase = { x: 0, y: 0 };
+    const clampBase = { x: 0, y: 0 };
+    unapplyLayerTransform(prev.x, prev.y, off, keepBase);
+    unapplyLayerTransform(cx, cy, off, clampBase);
     issues.push({
       noteId,
       nodeIdx,
       beat,
       landing,
-      keepBase: { x: prev.x - off.x, y: prev.y - off.y },
-      clampBase: { x: baseX + (cx - landing.x), y: baseY + (cy - landing.y) },
+      keepBase,
+      clampBase,
     });
   };
   for (const n of c.notes) {

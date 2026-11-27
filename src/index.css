@@ -509,3 +509,40 @@ canvas {
     height: 94vh;
   }
 }
+
+/* Settings modal dual-pane layout: use pure CSS media query (>= 520px layout
+   viewport) instead of JS window.innerWidth + resize, so iOS Safari rotation
+   and non-fullscreen address-bar transitions never leave it stuck in vertical
+   mode. */
+.settings-modal-body {
+  flex-direction: column;
+}
+.settings-modal-sidebar {
+  width: 100%;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  overflow-x: auto;
+}
+.settings-modal-nav {
+  flex-direction: row;
+}
+@media (min-width: 520px) {
+  .settings-modal-body {
+    flex-direction: row;
+  }
+  .settings-modal-sidebar {
+    width: 9rem;
+    flex-direction: column;
+    border-bottom: 0;
+    border-right: 1px solid rgba(255, 255, 255, 0.1);
+    overflow-x: visible;
+    overflow-y: auto;
+  }
+  .settings-modal-nav {
+    flex-direction: column;
+  }
+}
+@media (min-width: 640px) {
+  .settings-modal-sidebar {
+    width: 10rem;
+  }
+}

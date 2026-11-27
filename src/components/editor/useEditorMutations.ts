@@ -8,9 +8,9 @@ import type {
   SlideNodeData,
 } from '../../types/game';
 import { beatToSecondsMultiBpm } from '../../utils/beatTime';
-import { flipBaseAlongScreen } from '../../utils/editorCoords';
+import { roundCoord } from '../../utils/editorCoords';
 import { applyDslToNote } from '../../utils/editorRules';
-import { buildLayerTree, layerOffsetAt, noteLayerIdx } from '../../utils/layers';
+import { buildLayerTree, layerOffsetAt, applyLayerTransform, unapplyLayerTransform, noteLayerIdx } from '../../utils/layers';
 import { TEXT_SAFETY_SCENES } from '../../utils/textSafety';
 import { playheadStore } from '../../playheadStore';
 import { safePrompt } from '../SafeTextInput';
@@ -187,7 +187,7 @@ export function useEditorMutations(opts: EditorMutationsOpts) {
       ...(type === 'note_color_change' ? { noteColor: '#00f0ff' } : {}),
       ...(type === 'bg_change' ? { gradientStart: '#050c1e', gradientEnd: '#1b072c' } : {}),
       ...(type === 'offset_change'
-        ? { offsetX: 0, offsetY: 0, duration: 0, easing: 'linear' }
+        ? { offsetX: 0, offsetY: 0, angle: 0, duration: 0, easing: 'linear' }
         : {}),
     };
     const targetIsLayer =
@@ -290,6 +290,17 @@ export function useEditorMutations(opts: EditorMutationsOpts) {
     onSelectNote(null);
   };
 
+  const flipAxis = (bx: number, by: number, layerId: string | undefined, beat: number, axis: 'x' | 'y') => {
+    const off = chainOffsetAt(layerId, beat);
+    const scr = { x: 0, y: 0 };
+    const out = { x: 0, y: 0 };
+    applyLayerTransform(bx, by, off, scr);
+    if (axis === 'x') scr.x = -scr.x;
+    else scr.y = -scr.y;
+    unapplyLayerTransform(scr.x, scr.y, off, out);
+    return { x: roundCoord(out.x), y: roundCoord(out.y) };
+  };
+
   const handleBatchFlipX = () => {
     if (!validBatchRange || notesInBatch.length === 0) return;
     const flipIds = new Set(notesInBatch.map((n) => n.id));
@@ -297,10 +308,10 @@ export function useEditorMutations(opts: EditorMutationsOpts) {
       flipIds.has(n.id)
         ? {
             ...n,
-            x: flipBaseAlongScreen(n.x, chainOffsetAt(n.layerId, n.beat).x),
+            ...flipAxis(n.x, n.y, n.layerId, n.beat, 'x'),
             nodes: n.nodes?.map((sn) => ({
               ...sn,
-              x: flipBaseAlongScreen(sn.x, chainOffsetAt(n.layerId, sn.beat).x),
+              ...flipAxis(sn.x, sn.y, n.layerId, sn.beat, 'x'),
             })),
           }
         : n,
@@ -315,10 +326,10 @@ export function useEditorMutations(opts: EditorMutationsOpts) {
       flipIds.has(n.id)
         ? {
             ...n,
-            y: flipBaseAlongScreen(n.y, chainOffsetAt(n.layerId, n.beat).y),
+            ...flipAxis(n.x, n.y, n.layerId, n.beat, 'y'),
             nodes: n.nodes?.map((sn) => ({
               ...sn,
-              y: flipBaseAlongScreen(sn.y, chainOffsetAt(n.layerId, sn.beat).y),
+              ...flipAxis(sn.x, sn.y, n.layerId, sn.beat, 'y'),
             })),
           }
         : n,

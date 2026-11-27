@@ -39,7 +39,7 @@
     renderDist: 70,
     sizeScale: 1.0,
     musicVolume: 0.8,
-    effectVolume: 0.9,
+    effectVolume: 0.5,
     /* 默认开启：多数设备关闭后音画同步更好，但部分设备音频时钟不稳会出问题，
      * 故以兼容模式为默认，异常时反而更稳。仅改默认值，文案与完整版不同步。 */
     compatMode: true,
@@ -100,7 +100,7 @@
     game.layerDist = [];
     var _minLayerSpeed = 1;
     for (var _lt = 0; _lt < game.layerTree.nodes.length; _lt++) {
-      game.layerOffs.push({ x: 0, y: 0 });
+      game.layerOffs.push({ x: 0, y: 0, angle: 0 });
       var _lmul = layerSpeedMul(game.layerTree, _lt);
       var _lpts = layerHasOwnSpeed(game.layerTree, _lt)
         ? layerSpeedTimeline(game.layerTree, _lt, _sp)

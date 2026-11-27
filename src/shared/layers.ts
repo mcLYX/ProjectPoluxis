@@ -76,8 +76,17 @@ export interface OffsetStep {
   easing: string;
   fromX: number;
   fromY: number;
+  fromAngle: number;
   toX: number;
   toY: number;
+  toAngle: number;
+}
+
+/** 合成后的图层变换（坐标偏移 + 绕原点顺时针旋转角度）。 */
+export interface LayerOffset {
+  x: number;
+  y: number;
+  angle: number;
 }
 
 /** 一次音符色变更（自身图层的 note_color_change 事件）。 */
@@ -110,6 +119,8 @@ export interface LayerNode {
   /** 静态初始偏移（LayerData.offsetX/Y），参与 Σ 相加。 */
   staticOffsetX: number;
   staticOffsetY: number;
+  /** 静态初始角度（度，顺时针为正）。 */
+  staticAngle: number;
   /** 图层流速倍率，参与 Π 连乘。缺省 1。 */
   speedMul: number;
   /** 图层音符色（就近继承的候选值）。 */
@@ -148,12 +159,19 @@ function stepValueAtInto(
   tree: LayerTree,
   step: OffsetStep,
   t: number,
-  out: { x: number; y: number }
+  out: LayerOffset
 ): void {
-  if (step.duration <= 0) { out.x = step.toX; out.y = step.toY; return; }
+  if (step.duration <= 0) {
+    out.x = step.toX;
+    out.y = step.toY;
+    out.angle = step.toAngle;
+    return;
+  }
   var p = (t - step.timeSec) / step.duration;
   if (p < 0) p = 0;
   if (p > 1) p = 1;
+  var e = tree.ease(step.easing, p);
+  out.angle = step.fromAngle + (step.toAngle - step.fromAngle) * e;
   // offset_change 是二维 (x,y) 过渡：xiyo / xsine-in 等类型两轴曲线不同，
   // 偏移轨迹会变成平面弧线。缺 easeXY（外部手工构造的树）时退回标量两轴同曲线。
   var pair = tree.easeXY ? tree.easeXY(step.easing) : null;
@@ -162,7 +180,6 @@ function stepValueAtInto(
     out.y = step.fromY + (step.toY - step.fromY) * pair.y(p);
     return;
   }
-  var e = tree.ease(step.easing, p);
   out.x = step.fromX + (step.toX - step.fromX) * e;
   out.y = step.fromY + (step.toY - step.fromY) * e;
 }
@@ -179,7 +196,8 @@ function buildSteps(
   events: any,
   beatToSec: (beat: number) => number,
   baseX: number,
-  baseY: number
+  baseY: number,
+  baseAngle: number
 ): OffsetStep[] {
   var steps: OffsetStep[] = [];
   if (!Array.isArray(events) || events.length === 0) return steps;
@@ -198,14 +216,17 @@ function buildSteps(
   for (var s = 0; s < list.length; s++) {
     var fromX = baseX;
     var fromY = baseY;
+    var fromAngle = baseAngle;
     if (prev) {
       stepValueAtInto(tree, prev, list[s].t, _layerOwnScratch);
       fromX = _layerOwnScratch.x;
       fromY = _layerOwnScratch.y;
+      fromAngle = _layerOwnScratch.angle;
     }
-    // 只给出一个轴时，另一轴保持当前值不变。
+    // 只给出部分通道时，其余通道保持当前值不变。
     var toX = isNum(list[s].ev.offsetX) ? list[s].ev.offsetX : fromX;
     var toY = isNum(list[s].ev.offsetY) ? list[s].ev.offsetY : fromY;
+    var toAngle = isNum(list[s].ev.angle) ? list[s].ev.angle : fromAngle;
     // 过渡时长单位为「拍」（offset_change 专用约定，谱面以拍为主思维）。
     // 换算成秒：beatToSec(beat+拍数) − beatToSec(beat)，多 BPM 谱面自动取该窗口实际时长。
     var dur = 0;
@@ -221,8 +242,10 @@ function buildSteps(
       easing: easing,
       fromX: fromX,
       fromY: fromY,
+      fromAngle: fromAngle,
       toX: toX,
       toY: toY,
+      toAngle: toAngle,
     };
     steps.push(prev);
   }
@@ -340,8 +363,9 @@ export function buildLayerTree(chart: ChartData, deps: LayerDeps): LayerTree {
     parentIdx: -1,
     staticOffsetX: 0,
     staticOffsetY: 0,
+    staticAngle: 0,
     speedMul: 1,
-    steps: buildSteps(tree, chart.events, deps.beatToSec, 0, 0),
+    steps: buildSteps(tree, chart.events, deps.beatToSec, 0, 0, 0),
     colorEvents: buildColorEvents(chart.events, deps.beatToSec),
     speedEvents: [],
     minOwnSpeed: 1,
@@ -362,9 +386,10 @@ export function buildLayerTree(chart: ChartData, deps: LayerDeps): LayerTree {
       name: typeof L.name === 'string' && L.name ? L.name : undefined,
       staticOffsetX: isNum(L.offsetX) ? L.offsetX : 0,
       staticOffsetY: isNum(L.offsetY) ? L.offsetY : 0,
+      staticAngle: isNum(L.angle) ? L.angle : 0,
       speedMul: isNum(L.speedMul) ? L.speedMul : 1,
       noteColor: typeof L.noteColor === 'string' && L.noteColor ? L.noteColor : undefined,
-      steps: buildSteps(tree, L.events, deps.beatToSec, 0, 0),
+      steps: buildSteps(tree, L.events, deps.beatToSec, 0, 0, 0),
       colorEvents: buildColorEvents(L.events, deps.beatToSec),
       speedEvents: buildSpeedEvents(L.events, deps.beatToSec, deps.ease, rampSteps),
       minOwnSpeed: 1, // 下一趟回填（依赖 speedEvents）
@@ -408,11 +433,16 @@ export function noteLayerIdx(tree: LayerTree, note: any): number {
   return typeof idx === 'number' ? idx : 0;
 }
 
-/** 单个图层**自身**在时刻 t 的偏移（不含祖先），**写入 out**（零分配）。 */
-export function ownOffsetAtInto(tree: LayerTree, idx: number, t: number, out: { x: number; y: number }): void {
+/** 单个图层**自身**在时刻 t 的偏移与角度（不含祖先），**写入 out**（零分配）。 */
+export function ownOffsetAtInto(tree: LayerTree, idx: number, t: number, out: LayerOffset): void {
   var node = tree.nodes[idx];
   var steps = node.steps;
-  if (!steps || steps.length === 0) { out.x = node.staticOffsetX; out.y = node.staticOffsetY; return; }
+  if (!steps || steps.length === 0) {
+    out.x = node.staticOffsetX;
+    out.y = node.staticOffsetY;
+    out.angle = node.staticAngle;
+    return;
+  }
   // 最后一个 timeSec <= t 的段。
   var lo = 0;
   var hi = steps.length;
@@ -421,13 +451,18 @@ export function ownOffsetAtInto(tree: LayerTree, idx: number, t: number, out: { 
     if (steps[mid].timeSec <= t) lo = mid + 1;
     else hi = mid;
   }
-  if (lo === 0) { out.x = node.staticOffsetX; out.y = node.staticOffsetY; return; }
+  if (lo === 0) {
+    out.x = node.staticOffsetX;
+    out.y = node.staticOffsetY;
+    out.angle = node.staticAngle;
+    return;
+  }
   stepValueAtInto(tree, steps[lo - 1], t, out);
 }
 
-/** 单个图层**自身**在时刻 t 的偏移（不含祖先）。 */
-export function ownOffsetAt(tree: LayerTree, idx: number, t: number): { x: number; y: number } {
-  var o = { x: 0, y: 0 };
+/** 单个图层**自身**在时刻 t 的偏移与角度（不含祖先）。 */
+export function ownOffsetAt(tree: LayerTree, idx: number, t: number): LayerOffset {
+  var o: LayerOffset = { x: 0, y: 0, angle: 0 };
   ownOffsetAtInto(tree, idx, t, o);
   return o;
 }
@@ -437,32 +472,99 @@ export function ownOffsetAt(tree: LayerTree, idx: number, t: number): { x: numbe
  * `layerOffsetAtInto` 是同步、不可重入的（一次调用内只用于累积链上各段），故可共享。
  * ES5 风格：本文件被 scripts/build-lite.mjs 原样内联进 Lite 的单一 IIFE。
  */
-var _layerOwnScratch = { x: 0, y: 0 };
+var _layerOwnScratch: LayerOffset = { x: 0, y: 0, angle: 0 };
+var _DEG_TO_RAD_LAYER = Math.PI / 180;
 
-/** 图层**合成后**（自身 + Σ 所有祖先）在时刻 t 的偏移，**写入 out**（零分配）。 */
-export function layerOffsetAtInto(tree: LayerTree, idx: number, t: number, out: { x: number; y: number }): void {
+/** 图层**合成后**（自身 + 所有祖先的平移与绕原点顺时针旋转）在时刻 t 的变换，**写入 out**（零分配）。 */
+export function layerOffsetAtInto(tree: LayerTree, idx: number, t: number, out: LayerOffset): void {
   var chain = tree.nodes[idx].chain;
   var x = 0;
   var y = 0;
+  var angle = 0;
   for (var i = 0; i < chain.length; i++) {
     ownOffsetAtInto(tree, chain[i], t, _layerOwnScratch);
-    x += _layerOwnScratch.x;
-    y += _layerOwnScratch.y;
+    var lx = _layerOwnScratch.x;
+    var ly = _layerOwnScratch.y;
+    if (angle === 0) {
+      x += lx;
+      y += ly;
+    } else {
+      var rad = angle * _DEG_TO_RAD_LAYER;
+      var c = Math.cos(rad);
+      var s = Math.sin(rad);
+      if (Math.abs(c) < 1e-12) c = 0;
+      if (Math.abs(s) < 1e-12) s = 0;
+      x += lx * c + ly * s;
+      y += -lx * s + ly * c;
+    }
+    angle += _layerOwnScratch.angle;
   }
   out.x = x;
   out.y = y;
+  out.angle = angle;
 }
 
-/** 图层**合成后**（自身 + Σ 所有祖先）在时刻 t 的偏移。 */
-export function layerOffsetAt(tree: LayerTree, idx: number, t: number): { x: number; y: number } {
-  var o = { x: 0, y: 0 };
+/** 图层**合成后**在时刻 t 的变换（x, y, angle）。 */
+export function layerOffsetAt(tree: LayerTree, idx: number, t: number): LayerOffset {
+  var o: LayerOffset = { x: 0, y: 0, angle: 0 };
   layerOffsetAtInto(tree, idx, t, o);
   return o;
 }
 
 /**
- * 音符在时刻 t 的**显示位置** = base + 所在图层的合成偏移。
- * 渲染时 t 取当前播放时间（于是音符会在飞行途中随事件平移）；
+ * 将图层变换（先绕原点顺时针旋转 `off.angle` 度，再平移 `(off.x, off.y)`）
+ * 应用于 base 坐标 `(bx, by)`，写入 `out`（零分配）。
+ */
+export function applyLayerTransform(
+  bx: number,
+  by: number,
+  off: { x: number; y: number; angle?: number },
+  out: { x: number; y: number }
+): void {
+  var ang = off.angle || 0;
+  if (ang === 0) {
+    out.x = bx + off.x;
+    out.y = by + off.y;
+    return;
+  }
+  var rad = ang * _DEG_TO_RAD_LAYER;
+  var c = Math.cos(rad);
+  var s = Math.sin(rad);
+  if (Math.abs(c) < 1e-12) c = 0;
+  if (Math.abs(s) < 1e-12) s = 0;
+  out.x = bx * c + by * s + off.x;
+  out.y = -bx * s + by * c + off.y;
+}
+
+/**
+ * 图层变换的逆运算：由屏幕坐标 `(sx, sy)` 反解存储坐标 base `(bx, by)`，写入 `out`（零分配）。
+ */
+export function unapplyLayerTransform(
+  sx: number,
+  sy: number,
+  off: { x: number; y: number; angle?: number },
+  out: { x: number; y: number }
+): void {
+  var dx = sx - off.x;
+  var dy = sy - off.y;
+  var ang = off.angle || 0;
+  if (ang === 0) {
+    out.x = dx;
+    out.y = dy;
+    return;
+  }
+  var rad = ang * _DEG_TO_RAD_LAYER;
+  var c = Math.cos(rad);
+  var s = Math.sin(rad);
+  if (Math.abs(c) < 1e-12) c = 0;
+  if (Math.abs(s) < 1e-12) s = 0;
+  out.x = dx * c - dy * s;
+  out.y = dx * s + dy * c;
+}
+
+/**
+ * 音符在时刻 t 的**显示位置** = 图层变换(base)。
+ * 渲染时 t 取当前播放时间（于是音符会在飞行途中随事件平移/旋转）；
  * 校验 / 放置时 t 取**音符自己的时间**（于是得到它真正被判定的落点）。
  */
 export function resolvedNotePosAt(
@@ -473,7 +575,9 @@ export function resolvedNotePosAt(
   var off = layerOffsetAt(tree, noteLayerIdx(tree, note), t);
   var bx = isNum(note.x) ? note.x : 0;
   var by = isNum(note.y) ? note.y : 0;
-  return { x: bx + off.x, y: by + off.y };
+  var out = { x: 0, y: 0 };
+  applyLayerTransform(bx, by, off, out);
+  return out;
 }
 
 /** 判定落点：显示位置在「音符自己的时间」处的取值。校验只用这一个。 */
@@ -484,7 +588,7 @@ export function landingPos(tree: LayerTree, note: any): { x: number; y: number }
 
 /**
  * 放置换算的**逆运算**：想在时刻 t 显示在 `(displayX, displayY)`，应存的 base 是多少。
- * 编辑器放置 / 拖动音符时必须用它，否则偏移存在时会「指哪不打哪」。
+ * 编辑器放置 / 拖动音符时必须用它，否则偏移/旋转存在时会「指哪不打哪」。
  */
 export function toStoredPos(
   tree: LayerTree,
@@ -494,7 +598,9 @@ export function toStoredPos(
   t: number
 ): { x: number; y: number } {
   var off = layerOffsetAt(tree, idx, t);
-  return { x: displayX - off.x, y: displayY - off.y };
+  var out = { x: 0, y: 0 };
+  unapplyLayerTransform(displayX, displayY, off, out);
+  return out;
 }
 
 /** 图层流速倍率 = Π 链上各节点的 speedMul（缺省 1）。 */

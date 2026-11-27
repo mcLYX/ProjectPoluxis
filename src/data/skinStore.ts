@@ -139,7 +139,7 @@ export async function deleteSkin(id: string): Promise<void> {
   );
   for (const ref of refs) {
     try {
-      await deleteFile(ref);
+      await deleteFile(ref.replace(/^idb:\/\//, ''));
     } catch {
       /* ignore missing files */
     }

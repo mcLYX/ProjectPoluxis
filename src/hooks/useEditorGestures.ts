@@ -5,6 +5,7 @@ import {
   resolveMultiHit, collectMultiDragUnits,
 } from '../utils/editorCoords';
 import { globalAudio } from '../audio/AudioManager';
+import { applyJudgeOffset } from '../utils/judgeOffset';
 import { playheadStore } from '../playheadStore';
 import { selectionStore } from '../selectionStore';
 import { timePlaneStore } from '../timePlaneStore';
@@ -51,20 +52,21 @@ export const useEditorGestures = (ctx: JudgeSystemContext, commitJudgement: Comm
     for (const n of notes) {
       // 图层偏移：编辑器选择同样针对「合成后」位置（slide 子节点沿用头节点图层）。
       const ep = effectivePos(n);
-      const dx = ep.x - n.x;
-      const dy = ep.y - n.y;
       const candidates: Array<{
         id: string; x: number; y: number; beat: number; timeSec: number; r: number;
       }> = n.type === 'slide'
         ? [
-            { id: n.id, x: n.x + dx, y: n.y + dy, beat: n.beat, timeSec: n.timeSec, r: 0.7 },
-            ...(n.resolvedNodes ?? []).map((sn, i) => ({
-              id: `${n.id}#${i + 1}`,
-              x: sn.x + dx, y: sn.y + dy, beat: sn.beat, timeSec: sn.timeSec, r: 0.7,
-            })),
+            { id: n.id, x: ep.x, y: ep.y, beat: n.beat, timeSec: n.timeSec, r: 0.7 },
+            ...(n.resolvedNodes ?? []).map((sn, i) => {
+              const sep = effectivePos({ ...n, x: sn.x, y: sn.y });
+              return {
+                id: `${n.id}#${i + 1}`,
+                x: sep.x, y: sep.y, beat: sn.beat, timeSec: sn.timeSec, r: 0.7,
+              };
+            }),
           ]
         : [{
-            id: n.id, x: n.x + dx, y: n.y + dy, beat: n.beat, timeSec: n.timeSec,
+            id: n.id, x: ep.x, y: ep.y, beat: n.beat, timeSec: n.timeSec,
             r: n.type === 'tap' ? 0.85 : 0.65,
           }];
 
@@ -208,6 +210,7 @@ export const useEditorGestures = (ctx: JudgeSystemContext, commitJudgement: Comm
     // taps never register. The tick() function uses the same source for motion,
     // so judgement and visuals are perfectly synchronized.
     const curTime = globalAudio.getCurrentTime();
+    const judgeTime = applyJudgeOffset(curTime);
     const notes = ctx.resolvedRef.current;
     /* 方案二（overlap-aware tap judgment）已下沉 shared/tapJudge.judgeTapCore：
      * 命中盒 = 自身盒 ∪ 已合并的 extraHitRegions；同刻重叠取最近、跨时刻取最晚；
@@ -216,7 +219,7 @@ export const useEditorGestures = (ctx: JudgeSystemContext, commitJudgement: Comm
       notes,
       px,
       py,
-      curTime,
+      judgeTime,
       {
         getEffectivePos: effectivePos,
         isJudged: (n: PreparedNote) => ctx.judgedNotesRef.current.has(n.id),

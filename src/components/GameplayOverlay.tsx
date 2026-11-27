@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowLeft, Pause, Play, RotateCcw } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { useMods, getEffectiveMods } from '../modsStore';
 import type { ChartData } from '../types/game';
 import { adjustBrightness, FALLBACK_BG, withAlpha } from '../utils/appHelpers';
 import { TimingBar, type TimingBarHandle } from './TimingBar';
@@ -60,6 +61,7 @@ export interface GameplayHudProps {
   transitionPhase: 'idle' | 'fade-out' | 'fade-in';
   isLiteRenderer: boolean;
   isPlayTestMode: boolean;
+  isVisualSettingsMode?: boolean;
   isSongEnded: boolean;
   countdownVal: number | null;
   playSession: number;
@@ -90,7 +92,8 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
       }`}
       style={pal.hudCssVars}
     >
-      {/* Background-layer Combo */}
+      {/* Background-layer Combo (hidden in Visual Settings calibration mode) */}
+      {!p.isVisualSettingsMode && (
       <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
         <div
           ref={p.comboWrapRef}
@@ -123,11 +126,12 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
           </div>
         </div>
       </div>
+      )}
 
       {/* Top HUD overlay */}
       <div
         className={`absolute inset-x-0 top-0 z-10 pointer-events-none bg-gradient-to-b ${
-          p.isLiteRenderer
+          p.isLiteRenderer || p.isVisualSettingsMode
             ? 'from-transparent to-transparent'
             : 'from-black/55 via-black/15 to-transparent'
         }`}
@@ -138,6 +142,7 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
           </div>
         )}
 
+        {!p.isVisualSettingsMode && (
         <div className="flex items-start justify-between px-4 pt-2">
           <div>
             <div className="flex items-center gap-2">
@@ -174,6 +179,7 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
             </div>
           </div>
         </div>
+        )}
       </div>
 
       {/* 3-Second Resume Countdown overlay */}
@@ -275,59 +281,80 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
         </div>
       )}
 
-      {/* Bottom HUD: Progress Bar */}
-      <div
-        className={`absolute inset-x-0 bottom-0 z-10 pointer-events-auto px-4 pb-1.5 bg-gradient-to-t pt-6 ${
-          p.isLiteRenderer
-            ? 'from-transparent via-transparent to-transparent'
-            : 'from-black/75 via-black/25 to-transparent'
-        }`}
-      >
-        <div
-          className="w-full h-1 rounded-full overflow-hidden border backdrop-blur-sm"
-          style={{
-            background: 'rgba(255,255,255,0.06)',
-            borderColor: 'rgba(255,255,255,0.12)',
-            boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.1)',
-          }}
-        >
+      {/* Bottom HUD: Progress Bar, Pause Button & Badges (hidden in Visual Settings mode) */}
+      {!p.isVisualSettingsMode && (
+        <>
           <div
-            ref={p.progressRef}
-            className="h-full w-full origin-left rounded-full transition-transform duration-100 ease-linear will-change-transform"
-            style={{
-              background: pal.progressGradient,
-              boxShadow: `0 0 12px ${pal.hudAccent60}`,
-              transform: 'scaleX(0)',
-            }}
-          />
-        </div>
-      </div>
+            className={`absolute inset-x-0 bottom-0 z-10 pointer-events-auto px-4 pb-1.5 bg-gradient-to-t pt-6 ${
+              p.isLiteRenderer
+                ? 'from-transparent via-transparent to-transparent'
+                : 'from-black/75 via-black/25 to-transparent'
+            }`}
+          >
+            <div
+              className="w-full h-1 rounded-full overflow-hidden border backdrop-blur-sm"
+              style={{
+                background: 'rgba(255,255,255,0.06)',
+                borderColor: 'rgba(255,255,255,0.12)',
+                boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.1)',
+              }}
+            >
+              <div
+                ref={p.progressRef}
+                className="h-full w-full origin-left rounded-full transition-transform duration-100 ease-linear will-change-transform"
+                style={{
+                  background: pal.progressGradient,
+                  boxShadow: `0 0 12px ${pal.hudAccent60}`,
+                  transform: 'scaleX(0)',
+                }}
+              />
+            </div>
+          </div>
 
-      {/* Pause Button */}
-      <div className="absolute left-4 bottom-4 z-20 pointer-events-auto">
-        <button
-          onClick={p.onTogglePause}
-          disabled={p.isSongEnded}
-          className={`p-1.5 rounded-lg border backdrop-blur-md transition ${p.isSongEnded ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}
-          title={p.isSongEnded ? t('hud.songEnded') : t('hud.pause')}
-          style={{
-            background: withAlpha(pal.accent, 0.12),
-            borderColor: withAlpha(pal.accent, 0.4),
-            color: pal.hudAccentLight,
-            boxShadow: `0 0 14px ${pal.hudAccent10}, inset 0 1px 0 rgba(255,255,255,0.14)`,
-          }}
-          onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = withAlpha(pal.accent, 0.24); }}
-          onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = withAlpha(pal.accent, 0.12); }}
-        >
-          <Pause size={16} />
-        </button>
-      </div>
+          {/* Pause Button */}
+          <div className="absolute left-4 bottom-4 z-20 pointer-events-auto">
+            <button
+              onClick={p.onTogglePause}
+              disabled={p.isSongEnded}
+              className={`p-1.5 rounded-lg border backdrop-blur-md transition ${p.isSongEnded ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}
+              title={p.isSongEnded ? t('hud.songEnded') : t('hud.pause')}
+              style={{
+                background: withAlpha(pal.accent, 0.12),
+                borderColor: withAlpha(pal.accent, 0.4),
+                color: pal.hudAccentLight,
+                boxShadow: `0 0 14px ${pal.hudAccent10}, inset 0 1px 0 rgba(255,255,255,0.14)`,
+              }}
+              onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = withAlpha(pal.accent, 0.24); }}
+              onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = withAlpha(pal.accent, 0.12); }}
+            >
+              <Pause size={16} />
+            </button>
+          </div>
 
-      {/* Speed & AutoPlay */}
-      <div className="absolute right-4 bottom-4 z-20 pointer-events-none font-mono text-[11px] text-white/55 flex items-center gap-3">
-        <span>×{p.speedMultiplier.toFixed(1)}</span>
-        {p.autoPlay && <span className="text-amber-400 font-bold">[AUTO]</span>}
-      </div>
+          {/* Speed & Active Mods */}
+          <GameplayModsBadges speedMultiplier={p.speedMultiplier} isPlayTestMode={p.isPlayTestMode} />
+        </>
+      )}
+    </div>
+  );
+};
+
+const GameplayModsBadges: React.FC<{ speedMultiplier: number; isPlayTestMode: boolean }> = ({
+  speedMultiplier,
+  isPlayTestMode,
+}) => {
+  const mods = useMods();
+  const eff = getEffectiveMods(mods, false, isPlayTestMode);
+  return (
+    <div className="absolute right-4 bottom-4 z-20 pointer-events-none font-mono text-[11px] text-white/55 flex items-center gap-2.5">
+      <span>×{speedMultiplier.toFixed(1)}</span>
+      {eff.auto && <span className="text-amber-400 font-bold">[AUTO]</span>}
+      {eff.flip !== 'none' && <span className="text-cyan-300 font-bold">[{eff.flip.toUpperCase()}]</span>}
+      {Math.abs(eff.speed - 1) > 1e-6 && <span className="text-emerald-300 font-bold">[{eff.speed.toFixed(2)}x]</span>}
+      {eff.goal !== 'none' && <span className="text-fuchsia-300 font-bold">[{eff.goal.toUpperCase()}]</span>}
+      {eff.judge !== 'standard' && (
+        <span className="text-rose-300 font-bold">[{eff.judge === 'sloppy' ? 'SLP' : 'STR'}]</span>
+      )}
     </div>
   );
 };

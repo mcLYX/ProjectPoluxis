@@ -324,6 +324,7 @@ export function parseAndValidateChart(input: unknown): {
       if (typeof C.name === 'string' && C.name) outLayer.name = C.name;
       if (isNum(C.offsetX)) outLayer.offsetX = C.offsetX;
       if (isNum(C.offsetY)) outLayer.offsetY = C.offsetY;
+      if (isNum(C.angle)) outLayer.angle = C.angle;
       if (isNum(C.speedMul)) outLayer.speedMul = C.speedMul;
       if (typeof C.noteColor === 'string' && C.noteColor) outLayer.noteColor = C.noteColor;
       outLayers.push(outLayer);

@@ -21,4 +21,10 @@ export const JUDGEMENT_COLORS: Record<JudgementType, { hex: string; name: string
  * （三端单一真相：完整版 3D、完整版 2D、Lite 单文件共用同一份，Lite 原先手抄的
  * 副本已删除）。本模块只保留完整版独有的**呈现细节** —— `JUDGEMENT_COLORS` 的
  * `name` / `glowClass` —— 并原样重新导出下沉的函数，使既有消费方无需改动。 */
-export { calculateNoteScore, calculateRank, evaluateJudgement } from '../shared/gameplaySpec';
+export {
+  calculateNoteScore,
+  calculateRank,
+  evaluateJudgement,
+  getActiveJudgeMode,
+  setActiveJudgeMode,
+} from '../shared/gameplaySpec';

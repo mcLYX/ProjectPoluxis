@@ -1,6 +1,9 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { globalAudio } from '../audio/AudioManager';
+import { detectBpmTimelineAsync } from '../audio/bpmDetectorAsync';
+import { generateBrainwaveChartAsync } from '../audio/brainwaveAsync';
+import type { BrainwaveOptions, BrainwaveResolvedSummary } from '../audio/brainwaveGenerator';
 import type { ConfirmAction } from '../components/ConfirmDialog';
 import { waitForTextSafety } from '../components/SafeTextInput';
 import { loadChartForDifficulty, parseDifficultyMeta, resolveBeatmapUrl, resolveCoverUrl, resolveSongBgMedia, resolveSongRefsForRuntime, resolveStoryboardUrl } from '../data/beatmapLoader';
@@ -167,7 +170,7 @@ export function useEditorProject(p: UseEditorProjectParams) {
       metadata: {
         title: info.songTitle,
         artist: info.songArtist,
-        difficulty: '',
+        difficulty: 'New',
         bpm: info.bpm,
         offset: 0,
         bgScheme: { gradientStart: '#050c1e', gradientEnd: '#1a0d2e', accentColor: info.accentColor || '#00f0ff' },
@@ -308,6 +311,9 @@ export function useEditorProject(p: UseEditorProjectParams) {
     setCurrentChart(chart, { reset: true, labelKey: 'editor.historyLoadChart' });
     chartOriginRef.current = activeOrigin;
     setGameState('editor');
+    if (!restoring && !activeOrigin.chartFile && hasAudio && chart.notes.length === 0 && globalAudio.getBgmBuffer()) {
+      void promptAutoDetectBpmIfEligible(0);
+    }
   }, [askEditorDialog, setCurrentChart, showAppToast, t, originToInfo, loadChartAbortRef, editorResumeRef, editorBaselineJsonRef, editorLastDraftJsonRef, editorDirtyRef, editorActiveRef, currentChartRef, setBgMedia, setStoryUrl, editorMediaRef, currentAudioRefRef, customAudioFileRef, setHasCustomAudio, setEditorTarget, setEditorLayerId, chartOriginRef, setGameState]);
 
   useEffect(() => {
@@ -487,10 +493,15 @@ export function useEditorProject(p: UseEditorProjectParams) {
   const handleSaveChartToLocal = useCallback(async (): Promise<boolean> => {
     await waitForTextSafety();
     if (!currentChart) return false;
+    const trimmedDifficulty = (currentChart.metadata.difficulty ?? '').trim();
+    const dmeta = parseDifficultyMeta(trimmedDifficulty);
+    if (!dmeta.name) {
+      showAppToast(t('editor.difficultyRequired'));
+      return false;
+    }
     const json = exportChartJson(currentChart);
     const noteCount = countPlayableNotes(currentChart);
-    const dmeta = parseDifficultyMeta(currentChart.metadata.difficulty || 'Custom');
-    const name = dmeta.name || 'Custom';
+    const name = dmeta.name;
     const level = dmeta.level;
     const origin = chartOriginRef.current;
     const target = editorTarget;
@@ -727,10 +738,84 @@ export function useEditorProject(p: UseEditorProjectParams) {
     setCurrentChart(chart, { reset: true, labelKey: 'editor.historyImport' });
   }, [askEditorDialog, loadEditorAudioFile, originToInfo, setCurrentChart, t, chartOriginRef, setEditorTarget, setBgMedia, setStoryUrl, editorMediaRef]);
 
+  const [detectingBpm, setDetectingBpm] = useState(false);
+  const detectingBpmRef = useRef(false);
+  const [generatingBrainwave, setGeneratingBrainwave] = useState(false);
+  const generatingBrainwaveRef = useRef(false);
+
+  const runAutoDetectBpm = useCallback(async () => {
+    if (detectingBpmRef.current) return;
+    const buffer = globalAudio.getBgmBuffer();
+    if (!buffer) {
+      showAppToast(t('editor.bpmDetectNoAudio'));
+      return;
+    }
+    detectingBpmRef.current = true;
+    setDetectingBpm(true);
+    showAppToast(t('editor.bpmDetecting'));
+    let res;
+    try {
+      res = await detectBpmTimelineAsync(buffer);
+    } catch (err) {
+      console.error('BPM 自动测量失败', err);
+      return;
+    } finally {
+      detectingBpmRef.current = false;
+      setDetectingBpm(false);
+    }
+    if (!editorActiveRef.current) return;
+    const previewItems = res.bpmlist
+      .slice(0, 6)
+      .map((p) => `${p.beat} → ${p.bpm} BPM`);
+    if (res.bpmlist.length > 6) previewItems.push(`… (+${res.bpmlist.length - 6})`);
+    const choice = await askEditorDialog({
+      title: t('editor.bpmDetectResultTitle'),
+      message: t('editor.bpmDetectResultSummary', {
+        bpm: String(res.baseBpm),
+        offset: (res.offsetMs / 1000).toFixed(3),
+        confidence: String(Math.round(res.confidence * 100)),
+        count: String(res.bpmlist.length),
+        preview: previewItems.join('\n'),
+      }),
+      actions: [
+        { value: 'apply', label: t('editor.bpmDetectApply'), tone: 'primary' },
+        { value: 'cancel', label: t('common.cancel') },
+      ],
+    });
+    if (choice !== 'apply') return;
+    const extraPoints = res.bpmlist.filter((p) => p.beat > 0);
+    setCurrentChart((prev) => ({
+      ...prev,
+      metadata: {
+        ...prev.metadata,
+        bpm: res.baseBpm,
+        offset: Math.round((res.offsetMs / 1000) * 1000) / 1000,
+        bpmlist: extraPoints.length > 0 ? extraPoints : undefined,
+      },
+    }), { labelKey: 'editor.historyBpmDetect' });
+    showAppToast(t('editor.bpmDetectApplied'));
+  }, [askEditorDialog, setCurrentChart, showAppToast, t]);
+
+  const promptAutoDetectBpmIfEligible = useCallback(async (notesCount?: number) => {
+    if ((notesCount ?? currentChartRef.current.notes.length) > 0 || !globalAudio.getBgmBuffer()) return;
+    const choice = await askEditorDialog({
+      title: t('editor.bpmDetectAskTitle'),
+      message: t('editor.bpmDetectAskMsg'),
+      actions: [
+        { value: 'detect', label: t('editor.bpmDetectStart'), tone: 'primary' },
+        { value: 'cancel', label: t('common.cancel') },
+      ],
+    });
+    if (choice === 'detect') await runAutoDetectBpm();
+  }, [askEditorDialog, currentChartRef, runAutoDetectBpm, t]);
+
   const handleEditorImportFile = useCallback(async (file: File) => {
     const zip = await looksLikeZip(file);
     if (!zip && isAudioImportFile(file)) {
       await loadEditorAudioFile(file);
+      if (currentChartRef.current.notes.length === 0 && globalAudio.getBgmBuffer()) {
+        void promptAutoDetectBpmIfEligible(0);
+      }
       return;
     }
     if (!zip && !/\.json$/i.test(file.name) && file.type !== 'application/json') {
@@ -780,6 +865,102 @@ export function useEditorProject(p: UseEditorProjectParams) {
     await applyImportedChart(res.chart);
   }, [applyImportedChart, askEditorDialog, confirmUnsavedBeforeAction, loadEditorAudioFile, t]);
 
+  const handleGenerateBrainwave = useCallback(async (
+    req: Omit<BrainwaveOptions, 'layerId'> & { replaceInRange: boolean },
+  ): Promise<BrainwaveResolvedSummary | null> => {
+    if (generatingBrainwaveRef.current) return null;
+    const buffer = globalAudio.getBgmBuffer();
+    if (!buffer) {
+      showAppToast(t('editor.brainwave.noAudio'));
+      return null;
+    }
+
+    const initialChart = currentChartRef.current;
+    const isDefaultTiming =
+      initialChart.notes.length === 0 &&
+      initialChart.metadata.bpm === 120 &&
+      (initialChart.metadata.offset || 0) === 0 &&
+      (!initialChart.metadata.bpmlist || initialChart.metadata.bpmlist.length === 0);
+
+    if (isDefaultTiming) {
+      const choice = await askEditorDialog({
+        title: t('editor.brainwave.askBpmTitle'),
+        message: t('editor.brainwave.askBpmMsg'),
+        actions: [
+          { value: 'detect', label: t('editor.brainwave.askBpmDetect'), tone: 'primary' },
+          { value: 'continue', label: t('editor.brainwave.askBpmContinue') },
+          { value: 'cancel', label: t('common.cancel') },
+        ],
+      });
+      if (choice === 'cancel') return null;
+      if (choice === 'detect') {
+        await runAutoDetectBpm();
+        if (!editorActiveRef.current) return null;
+      }
+    }
+
+    generatingBrainwaveRef.current = true;
+    setGeneratingBrainwave(true);
+    try {
+      const latestChart = currentChartRef.current;
+      const bwLayersCount = (latestChart.layers ?? []).filter((l) => l.id.startsWith('bw-')).length;
+      const seqSuffix = Math.floor(bwLayersCount / ((req.stemMode ?? 'auto') === 'auto' ? 2 : 1)) + 1;
+      const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const layerIds = {
+        combined: `bw-${token}-c`,
+        melody: `bw-${token}-m`,
+        drums: `bw-${token}-d`,
+      };
+
+      const res = await generateBrainwaveChartAsync(buffer, latestChart.metadata, {
+        ...req,
+        layerIds,
+      });
+      if (!editorActiveRef.current) return null;
+
+      const createdLayers: Array<{ id: string; name: string }> = [];
+      for (const role of res.summary.createdLayerRoles) {
+        if (role === 'melody') {
+          createdLayers.push({ id: layerIds.melody, name: `${t('editor.brainwave.layerMelodyPrefix')} #${seqSuffix}` });
+        } else if (role === 'drums') {
+          createdLayers.push({ id: layerIds.drums, name: `${t('editor.brainwave.layerDrumsPrefix')} #${seqSuffix}` });
+        } else {
+          createdLayers.push({ id: layerIds.combined, name: `${t('editor.brainwave.layerPrefix')} #${seqSuffix}` });
+        }
+      }
+
+      setCurrentChart((prev) => {
+        const baseNotes = req.replaceInRange
+          ? prev.notes.filter(
+              (n) => n.beat < res.summary.startBeat - 1e-4 || n.beat > res.summary.endBeat + 1e-4,
+            )
+          : prev.notes;
+        const mergedNotes = [...baseNotes, ...res.notes].sort((a, b) => a.beat - b.beat);
+        const nextLayers = [...(prev.layers ?? []), ...createdLayers];
+        return {
+          ...prev,
+          layers: nextLayers,
+          notes: mergedNotes,
+        };
+      }, { labelKey: 'editor.historyBrainwave' });
+
+      showAppToast(
+        t('editor.brainwave.doneToast', {
+          count: String(res.summary.playableCount),
+          lv: String(res.summary.difficulty),
+        }),
+      );
+      return res.summary;
+    } catch (err) {
+      console.error('脑电波写谱失败', err);
+      showAppToast(t('editor.brainwave.failed'));
+      return null;
+    } finally {
+      generatingBrainwaveRef.current = false;
+      setGeneratingBrainwave(false);
+    }
+  }, [askEditorDialog, currentChartRef, runAutoDetectBpm, setCurrentChart, showAppToast, t]);
+
   const requestExitEditor = useCallback(async () => {
     if (!(await confirmUnsavedBeforeAction('exit'))) return;
     handleReturnToMenu();
@@ -794,6 +975,10 @@ export function useEditorProject(p: UseEditorProjectParams) {
     handleDetachEditorMedia,
     handleSaveChartToLocal,
     handleEditorImportFile,
+    handleAutoDetectBpm: runAutoDetectBpm,
+    detectingBpm,
+    handleGenerateBrainwave,
+    generatingBrainwave,
     requestExitEditor,
   };
 }

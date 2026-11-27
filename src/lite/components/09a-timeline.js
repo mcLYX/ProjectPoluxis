@@ -108,7 +108,7 @@
   }
 
   /* —— 图层（Layer）运行时（与完整版 GameCanvas 同构；ES5）—— */
-  var ZERO_OFF_LITE = { x: 0, y: 0 };
+  var ZERO_OFF_LITE = { x: 0, y: 0, angle: 0 };
   /* shared/layers.ts 禁止运行时 import，beat→秒 / easing / 斜坡步进都要在这注入
    * （完整版由 src/utils/layers.ts 注入）。⚠️ 直接调用 buildLayerTree(chart) 会因
    * deps 缺失而抛错 —— 必须走这个包装。 */
@@ -173,13 +173,13 @@
   /* 写入式变体：热路径（每可见音符每帧 / 每图层每帧）用，避免每次分配 {x,y}。
    * 共享 layers.ts 已提供零分配的 layerOffsetAtInto（与完整版同一份实现）。
    * 各调用点用各自的 scratch，避免被中途调用串改。 */
-  var _projOffLite = { x: 0, y: 0 };
-  var _touchOffLite = { x: 0, y: 0 };
+  var _projOffLite = { x: 0, y: 0, angle: 0 };
+  var _touchOffLite = { x: 0, y: 0, angle: 0 };
   function layerOffAtIdxLiteInto(idx, t, out) {
-    if (!game.layerTree) { out.x = 0; out.y = 0; return; }
+    if (!game.layerTree) { out.x = 0; out.y = 0; out.angle = 0; return; }
     layerOffsetAtInto(game.layerTree, idx, t, out);
   }
   function landingOffOfLiteInto(note, out) {
-    if (!game.layerTree) { out.x = 0; out.y = 0; return; }
+    if (!game.layerTree) { out.x = 0; out.y = 0; out.angle = 0; return; }
     layerOffAtIdxLiteInto(layerIdxOfLite(note), noteTimeOfLite(note), out);
   }

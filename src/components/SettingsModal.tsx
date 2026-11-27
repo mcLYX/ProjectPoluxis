@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Sliders, Volume2, Focus, Eye, Maximize2, X, Zap, Languages, Globe, Info, Palette, Brush,
-  User, Upload, Trash2, LogIn, LogOut, Gauge, Gamepad2, Monitor,
+  User, Upload, Trash2, LogIn, LogOut, Gauge, Gamepad2, Monitor, HardDrive,
 } from 'lucide-react';
 import type { QualityMode } from '../types/game';
 import { useI18n, LANGS } from '../i18n';
 import { NetworkSettings } from './NetworkSettings';
+import { StorageSettings } from './StorageSettings';
 import { DocContent } from './DocModal';
 import SkinManager from './SkinManager';
 // R4-6: quality 渲染设置改由模块级 qualityStore 承载（不再经 App props 传递）。
@@ -16,6 +17,13 @@ import { storeAvatar, validateAvatarFile, type AvatarReject } from '../utils/ava
 import { useAvatarUrl } from '../hooks/useAvatarUrl';
 import { usePlatform } from '../platform/PlatformContext';
 import { hasPlatformIdentity } from '../platform';
+import { setAnswerSoundEnabled, useAnswerSound } from '../utils/answerSound';
+import {
+  MAX_JUDGE_OFFSET_MS,
+  MIN_JUDGE_OFFSET_MS,
+  setJudgeOffsetMs,
+  useJudgeOffsetMs,
+} from '../utils/judgeOffset';
 
 /** 自定义档位下的单项开关（抗锯齿 / Bloom / 粒子）。 */
 const QualityToggle: React.FC<{ label: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }> = ({
@@ -78,9 +86,10 @@ interface SettingsModalProps {
   setDefaultSkinOuterAlpha: (value: number) => void;
   defaultSkinJudgeWidth: number;
   setDefaultSkinJudgeWidth: (value: number) => void;
+  onOpenVisualSettings?: () => void;
 }
 
-type SettingsTab = 'game' | 'graphics' | 'skin' | 'account' | 'sound' | 'language' | 'network' | 'about';
+type SettingsTab = 'game' | 'graphics' | 'skin' | 'account' | 'sound' | 'storage' | 'language' | 'network' | 'about';
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
@@ -111,8 +120,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   defaultSkinOuterColor, setDefaultSkinOuterColor,
   defaultSkinOuterAlpha, setDefaultSkinOuterAlpha,
   defaultSkinJudgeWidth, setDefaultSkinJudgeWidth,
+  onOpenVisualSettings,
 }) => {
   const { t, lang, setLang } = useI18n();
+  const useAnswerSoundFlag = useAnswerSound();
+  const judgeOffsetMs = useJudgeOffsetMs();
   /* 默认落在「游戏」页：这里放的是每次上手都要动的那几项（延迟调整 / 流速 /
      判定辅助）。玩家打开设置的第一需求通常不在图形页。 */
   const [tab, setTab] = useState<SettingsTab>('game');
@@ -166,6 +178,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { key: 'skin', label: t('settings.tab.skin'), icon: Palette },
     { key: 'account', label: t('settings.tab.account'), icon: User },
     { key: 'sound', label: t('settings.tab.sound'), icon: Volume2 },
+    { key: 'storage', label: t('settings.tab.storage'), icon: HardDrive },
     // 「网络」（自选服务器）仅在非平台版提供；平台版由平台侧统一托管内容。
     ...(canLink ? [] : [{ key: 'network' as SettingsTab, label: t('settings.tab.network'), icon: Globe }]),
     { key: 'language', label: t('settings.tab.language'), icon: Languages },
@@ -409,8 +422,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       </section>
 
       <section className="space-y-1.5">
-        <label className="flex items-center gap-2 text-sm font-bold text-cyan-300 cursor-pointer select-none" onClick={() => setDisableExtraContent(!disableExtraContent)}>
-          <input type="checkbox" checked={disableExtraContent} onChange={() => setDisableExtraContent(!disableExtraContent)} className="w-4 h-4 rounded border-white/30 bg-white/10 focus:outline-none cursor-pointer" />
+        <div className="flex items-center justify-between gap-3">
+          <label className="flex items-center gap-2 text-sm font-bold text-cyan-300">
+            <Focus size={16} /> {t('settings.judgeOffset')}
+          </label>
+          <span className={valueClass}>{judgeOffsetMs > 0 ? '+' : ''}{judgeOffsetMs}ms</span>
+        </div>
+        <input
+          type="range"
+          min={MIN_JUDGE_OFFSET_MS}
+          max={MAX_JUDGE_OFFSET_MS}
+          step="5"
+          value={judgeOffsetMs}
+          onChange={(e) => setJudgeOffsetMs(Number(e.target.value))}
+          className={sliderClass}
+        />
+        <div className="flex justify-between text-[11px] text-white/40 font-mono">
+          <span>{MIN_JUDGE_OFFSET_MS}ms</span><span>+{MAX_JUDGE_OFFSET_MS}ms</span>
+        </div>
+        <p className="text-[11px] text-white/50 leading-relaxed">
+          {t('settings.judgeOffsetHint')}
+        </p>
+      </section>
+
+      <section className="space-y-1.5">
+        <label className="flex items-center gap-2 text-sm font-bold text-cyan-300 cursor-pointer select-none">
+          <input type="checkbox" checked={disableExtraContent} onChange={(e) => setDisableExtraContent(e.target.checked)} className="w-4 h-4 rounded border-white/30 bg-white/10 focus:outline-none cursor-pointer" />
           {t('settings.disableExtraContent')}
         </label>
         <p className="text-[11px] text-white/50 leading-relaxed">
@@ -752,8 +789,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           排在两个音量之后、兼容模式之前：音量 → 时序 → 同步引擎，层级顺。 */}
       {audioOffsetSection}
       <section className="space-y-1.5">
-        <label className="flex items-center gap-2 text-sm font-bold text-cyan-300 cursor-pointer select-none" onClick={() => setCompatMode(!compatMode)}>
-          <input type="checkbox" checked={compatMode} onChange={() => setCompatMode(!compatMode)} className="w-4 h-4 rounded border-white/30 bg-white/10 focus:outline-none cursor-pointer" />
+        <label className="flex items-center gap-2 text-sm font-bold text-cyan-300 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={useAnswerSoundFlag}
+            onChange={(e) => setAnswerSoundEnabled(e.target.checked)}
+            className="w-4 h-4 rounded border-white/30 bg-white/10 focus:outline-none cursor-pointer"
+          />
+          {t('settings.answerSound')}
+        </label>
+        <p className="text-[11px] text-white/50 leading-relaxed">
+          {t('settings.answerSoundHint')}
+        </p>
+      </section>
+      <section className="space-y-1.5">
+        <label className="flex items-center gap-2 text-sm font-bold text-cyan-300 cursor-pointer select-none">
+          <input type="checkbox" checked={compatMode} onChange={(e) => setCompatMode(e.target.checked)} className="w-4 h-4 rounded border-white/30 bg-white/10 focus:outline-none cursor-pointer" />
           {t('settings.compatMode')}
         </label>
         <p className="text-[11px] text-white/50 leading-relaxed">
@@ -796,52 +847,68 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       <div aria-hidden className="absolute inset-0 bg-black/70 backdrop-blur-md" />
       <div className="glass-panel-strong settings-modal relative w-full max-w-3xl rounded-2xl border border-white/15 overflow-hidden flex flex-col text-white font-rajdhani">
 
-        {/* 顶部栏：标题 + 右上角固定关闭按钮 */}
-        <div className="shrink-0 flex items-center justify-between gap-3 px-5 py-3.5 border-b border-white/10 bg-white/[0.03]">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-400/40 flex items-center justify-center text-cyan-300 shrink-0">
-              <Sliders size={16} />
+        {/* 顶部栏：标题 + 右上角固定关闭按钮（收窄高度，为矮横屏留出更多内容空间） */}
+        <div className="shrink-0 flex items-center justify-between gap-2.5 px-4 py-3 border-b border-white/10 bg-white/[0.03]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-cyan-500/15 border border-cyan-400/40 flex items-center justify-center text-cyan-300 shrink-0">
+              <Sliders size={14} />
             </div>
-            <h2 className="text-lg font-bold font-orbitron tracking-wider text-white/90 truncate">{t('settings.title')}</h2>
+            <h2 className="text-base font-bold font-orbitron tracking-wider text-white/90 truncate">{t('settings.title')}</h2>
           </div>
-          <button
-            onClick={onClose}
-            aria-label="Close"
-            className="shrink-0 p-1.5 rounded-lg hover:bg-white/10 text-white/55 hover:text-white transition"
-          >
-            <X size={20} />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onOpenVisualSettings && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenVisualSettings();
+                }}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 hover:bg-cyan-500/25 transition cursor-pointer whitespace-nowrap"
+              >
+                <Eye size={14} />
+                <span>{t('settings.visualMode')}</span>
+              </button>
+            )}
+            <button
+              onClick={onClose}
+              aria-label="Close"
+              className="shrink-0 p-1 rounded-lg hover:bg-white/10 text-white/55 hover:text-white transition"
+            >
+              <X size={18} />
+            </button>
+          </div>
         </div>
 
-        {/* 双栏主体：窄屏(竖屏)上下堆叠，桌面左右双栏 */}
-        <div className="flex flex-col sm:flex-row flex-1 min-h-0">
-          {/* 左侧边栏导航 */}
-          <aside className="w-full sm:w-52 shrink-0 border-b sm:border-b-0 sm:border-r border-white/10 bg-white/[0.03] flex sm:flex-col overflow-x-auto sm:overflow-y-auto">
-            <nav className="flex sm:flex-col p-2 gap-1">
+        {/* 双栏主体：纯 CSS @media (min-width: 520px) 控制左右双栏，避免 iOS Safari 旋转/非全屏下 JS innerWidth 滞后 */}
+        <div className="settings-modal-body flex flex-1 min-h-0">
+          {/* 左侧边栏导航（横屏收窄至 9rem / 10rem，保证小屏横屏右侧内容可用宽度） */}
+          <aside className="settings-modal-sidebar shrink-0 bg-white/[0.03] flex">
+            <nav className="settings-modal-nav flex p-1.5 gap-1">
               {tabs.map(({ key, label, icon: Icon }) => (
                 <button
                   key={key}
                   onClick={() => setTab(key)}
-                  className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-bold transition cursor-pointer whitespace-nowrap ${
+                  className={`flex items-center gap-2 px-2.5 py-2 rounded-xl text-[13px] font-bold transition cursor-pointer whitespace-nowrap ${
                     tab === key
                       ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-400/40'
                       : 'text-white/60 hover:bg-white/5 hover:text-white/80 border border-transparent'
                   }`}
                 >
-                  <Icon size={18} />
-                  {label}
+                  <Icon size={16} className="shrink-0" />
+                  <span className="truncate">{label}</span>
                 </button>
               ))}
             </nav>
           </aside>
 
           {/* 右侧内容区（独立滚动，X 固定不随内容滚动） */}
-          <div ref={contentRef} className="flex-1 min-w-0 min-h-0 overflow-y-auto p-5 sm:p-6">
+          <div ref={contentRef} className="flex-1 min-w-0 min-h-0 overflow-y-auto p-4 sm:p-5">
             {tab === 'game' && gameContent}
             {tab === 'graphics' && graphicsContent}
             {tab === 'skin' && skinContent}
             {tab === 'account' && accountContent}
             {tab === 'sound' && soundContent}
+            {tab === 'storage' && <StorageSettings selectedSkinId={selectedSkinId} onSelectSkin={setSelectedSkinId} />}
             {tab === 'network' && !canLink && <NetworkSettings />}
             {tab === 'language' && languageContent}
             {tab === 'about' && <DocContent />}

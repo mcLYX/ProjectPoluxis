@@ -190,7 +190,7 @@ export const LayerWatermark: React.FC<{
         {name}
       </div>
       <div className="mt-0.5 font-mono font-bold leading-tight text-white/[0.13] text-[clamp(0.8rem,1.7vw,1.3rem)]">
-        ({off.x.toFixed(1)}, {off.y.toFixed(1)}) {speed.toFixed(1)}x
+        ({off.x.toFixed(1)}, {off.y.toFixed(1)}) {off.angle.toFixed(1)}° {speed.toFixed(1)}x
       </div>
     </div>
   );

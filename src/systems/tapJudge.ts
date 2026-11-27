@@ -1,6 +1,6 @@
 import { HIT_WINDOW_MS, TAP_HIT_HALF, TOUCH_HIT_HALF } from '../gameplayConstants';
 import { isWithinBox, withinHitWindow } from './judge';
-import { evaluateJudgement } from '../utils/scoring';
+import { evaluateJudgement, getActiveJudgeMode } from '../utils/scoring';
 import {
   createTouchJudgeState,
   judgeTapCore,
@@ -28,6 +28,7 @@ export const tapJudgeDeps: TapJudgeDeps = {
   isWithinBox,
   withinHitWindow,
   evaluateJudgement,
+  missOutsideGrade: () => getActiveJudgeMode() === 'strict',
 };
 
 export { createTouchJudgeState, judgeTapCore, processTouchCore };

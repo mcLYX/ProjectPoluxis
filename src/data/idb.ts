@@ -45,6 +45,42 @@ export function generateId(prefix = 'id'): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+export function stripIdbPrefix(ref: string): string {
+  return ref.startsWith('idb://') ? ref.slice('idb://'.length) : ref;
+}
+
+export interface FileEntryMeta {
+  id: string;
+  size: number;
+  mime: string;
+}
+
+export async function listFileEntries(): Promise<FileEntryMeta[]> {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const out: FileEntryMeta[] = [];
+    const t = db.transaction(STORE_FILES, 'readonly');
+    const req = t.objectStore(STORE_FILES).openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) {
+        resolve(out);
+        return;
+      }
+      const val = cursor.value as StoredFile | undefined;
+      if (val && typeof val.id === 'string') {
+        out.push({
+          id: val.id,
+          size: val.blob && typeof val.blob.size === 'number' ? val.blob.size : 0,
+          mime: val.mime || val.blob?.type || 'application/octet-stream',
+        });
+      }
+      cursor.continue();
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
 export async function putFile(id: string, blob: Blob, mime = blob.type || 'application/octet-stream'): Promise<void> {
   const db = await openDB();
   await new Promise<void>((resolve, reject) => {
@@ -67,18 +103,64 @@ export async function getFile(id: string): Promise<Blob | null> {
 }
 
 export async function deleteFile(id: string): Promise<void> {
+  return deleteFiles([id]);
+}
+
+export async function deleteFiles(ids: string[]): Promise<void> {
+  const cleanIds = Array.from(new Set(ids.map(stripIdbPrefix).filter(Boolean)));
+  if (cleanIds.length === 0) return;
   const db = await openDB();
   await new Promise<void>((resolve, reject) => {
-    const t = db.transaction(STORE_FILES, 'readwrite');
-    t.objectStore(STORE_FILES).delete(id);
+    const t = db.transaction([STORE_FILES, STORE_HASHES], 'readwrite');
+    const fileStore = t.objectStore(STORE_FILES);
+    const hashStore = t.objectStore(STORE_HASHES);
+    for (const id of cleanIds) {
+      fileStore.delete(id);
+    }
+    const targetRefs = new Set(cleanIds.map((id) => `idb://${id}`));
+    const cursorReq = hashStore.openCursor();
+    cursorReq.onsuccess = () => {
+      const cursor = cursorReq.result;
+      if (!cursor) return;
+      const val = cursor.value as { hash?: string; ref?: string } | undefined;
+      if (val?.ref && targetRefs.has(val.ref)) {
+        cursor.delete();
+      }
+      cursor.continue();
+    };
     t.oncomplete = () => resolve();
     t.onerror = () => reject(t.error);
   });
-  const cached = idbUrlCache.get(id);
-  if (cached) {
-    idbUrlCache.delete(id);
-    try { URL.revokeObjectURL(cached); } catch { /* 已失效 */ }
+  for (const id of cleanIds) {
+    const cached = idbUrlCache.get(id);
+    if (cached) {
+      idbUrlCache.delete(id);
+      try { URL.revokeObjectURL(cached); } catch { /* 已失效 */ }
+    }
   }
+}
+
+export async function pruneDanglingHashes(): Promise<number> {
+  const db = await openDB();
+  const entries = await listFileEntries();
+  const validRefs = new Set(entries.map((e) => `idb://${e.id}`));
+  return new Promise((resolve, reject) => {
+    let removed = 0;
+    const t = db.transaction(STORE_HASHES, 'readwrite');
+    const cursorReq = t.objectStore(STORE_HASHES).openCursor();
+    cursorReq.onsuccess = () => {
+      const cursor = cursorReq.result;
+      if (!cursor) return;
+      const val = cursor.value as { ref?: string } | undefined;
+      if (!val?.ref || !validRefs.has(val.ref)) {
+        cursor.delete();
+        removed += 1;
+      }
+      cursor.continue();
+    };
+    t.oncomplete = () => resolve(removed);
+    t.onerror = () => reject(t.error);
+  });
 }
 
 // ---- Object URL cache (idb://<fileId> -> blob: URL) ----
@@ -162,7 +244,10 @@ export async function storeFileDedup(file: Blob): Promise<string> {
     const hash = await sha256Hex(buf);
     if (hash) {
       const existing = await getHashRef(hash);
-      if (existing) return existing;
+      if (existing) {
+        const exists = await getFile(stripIdbPrefix(existing));
+        if (exists) return existing;
+      }
       const ref = await storeFile(new Blob([buf], { type: file.type || 'application/octet-stream' }));
       await putHashRef(hash, ref);
       return ref;

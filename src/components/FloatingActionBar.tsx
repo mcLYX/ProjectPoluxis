@@ -10,14 +10,10 @@ import {
   FolderPlus,
   Music,
   FileUp,
-  AudioLines,
-  Image as ImageIcon,
   FileJson,
   FileArchive,
 } from 'lucide-react';
 import type { BeatmapItem } from '../types/beatmap';
-import { SafeTextInput, waitForTextSafety } from './SafeTextInput';
-import { TEXT_SAFETY_SCENES } from '../utils/textSafety';
 import { useI18n } from '../i18n';
 import { GlassDropdown } from './GlassDropdown';
 
@@ -33,8 +29,8 @@ export interface FloatingActionBarProps {
   expandedItem: BeatmapItem | null;
   inEditMode: boolean;
   onPickFiles: (files: File[], kind: 'import' | 'chart' | 'audio' | 'cover') => void;
-  onNewAlbum: (name: string) => void;
-  onNewSong: (name: string) => void;
+  onNewAlbum: () => void;
+  onNewSong: () => void;
   onEdit: () => void;
   onEditChart: () => void;
   onNewChart: () => void;
@@ -72,8 +68,6 @@ export default function FloatingActionBar(props: FloatingActionBarProps) {
 
   const { t } = useI18n();
   const [pickKind, setPickKind] = useState<'import' | 'chart' | 'audio' | 'cover' | null>(null);
-  const [promptKind, setPromptKind] = useState<'album' | 'song' | null>(null);
-  const [promptValue, setPromptValue] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -91,20 +85,6 @@ export default function FloatingActionBar(props: FloatingActionBarProps) {
     e.target.value = '';
     setPickKind(null);
     if (kind && files.length) onPickFiles(files, kind);
-  };
-
-  const openPrompt = (kind: 'album' | 'song') => {
-    setPromptKind(kind);
-    setPromptValue('');
-  };
-
-  const submitPrompt = async (audited?: string) => {
-    await waitForTextSafety();
-    const name = (audited ?? promptValue).trim() || (promptKind === 'album' ? t('fab.newAlbum') : t('fab.newSong'));
-    if (promptKind === 'album') onNewAlbum(name);
-    else onNewSong(name);
-    setPromptKind(null);
-    setPromptValue('');
   };
 
   // 编辑态：直接显示保存 / 取消，不显示菜单。
@@ -138,8 +118,8 @@ export default function FloatingActionBar(props: FloatingActionBarProps) {
   if (mode === 'add') {
     items = [
       { key: 'import', label: t('fab.import'), icon: <FileUp size={18} />, onClick: () => pick('import') },
-      { key: 'newAlbum', label: t('fab.newAlbum'), icon: <FolderPlus size={18} />, onClick: () => openPrompt('album') },
-      { key: 'newSong', label: t('fab.newSong'), icon: <Music size={18} />, onClick: () => openPrompt('song') },
+      { key: 'newAlbum', label: t('fab.newAlbum'), icon: <FolderPlus size={18} />, onClick: onNewAlbum },
+      { key: 'newSong', label: t('fab.newSong'), icon: <Music size={18} />, onClick: onNewSong },
     ];
   } else if (mode === 'edit') {
     if (expandedItem && expandedItem.type === 'song') {
@@ -150,15 +130,11 @@ export default function FloatingActionBar(props: FloatingActionBarProps) {
         ...(onExportZip
           ? [{ key: 'exportZip', label: exportingZip ? t('fab.exportingZip') : t('songcard.exportZip'), icon: <FileArchive size={18} />, onClick: onExportZip }]
           : []),
-        { key: 'changeAudio', label: t('fab.changeAudio'), icon: <AudioLines size={18} />, onClick: () => pick('audio') },
-        { key: 'changeCover', label: t('fab.changeCover'), icon: <ImageIcon size={18} />, onClick: () => pick('cover') },
         { key: 'editChart', label: t('fab.editChart'), icon: <FileJson size={18} />, onClick: onEditChart },
         { key: 'newChart', label: t('fab.newChart'), icon: <Plus size={18} />, onClick: onNewChart },
       ];
     } else {
-      items = [
-        { key: 'changeCover', label: t('fab.changeCover'), icon: <ImageIcon size={18} />, onClick: () => pick('cover') },
-      ];
+      items = [];
     }
     items.push(
       { key: 'edit', label: t('fab.editInfo'), icon: <Pencil size={18} />, onClick: onEdit },
@@ -176,46 +152,21 @@ export default function FloatingActionBar(props: FloatingActionBarProps) {
     <>
       <input ref={fileRef} type="file" multiple className="hidden" onChange={onFileChange} />
 
-      {promptKind && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50" data-ui-click="1" onClick={() => setPromptKind(null)}>
-          <div className="glass-panel-strong rounded-2xl p-5 w-[300px] flex flex-col gap-3" onClick={(e) => e.stopPropagation()}>
-            <div className="text-sm font-bold text-white/90">
-              {promptKind === 'album' ? t('fab.nameAlbum') : t('fab.nameSong')}
-            </div>
-            <SafeTextInput
-              autoFocus
-              value={promptValue}
-              scene={promptKind === 'album' ? TEXT_SAFETY_SCENES.albumName : TEXT_SAFETY_SCENES.songTitle}
-              label={promptKind === 'album' ? t('fab.nameAlbum') : t('fab.nameSong')}
-              onChange={setPromptValue}
-              onCommit={(v) => submitPrompt(v)}
-              placeholder={promptKind === 'album' ? t('fab.newAlbum') : t('fab.newSong')}
-              className="glass-input rounded-xl px-3 py-2 text-sm text-white/90 outline-none"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                data-ui-click="1"
-                onClick={() => setPromptKind(null)}
-                className="glass-btn px-3 py-1.5 rounded-xl text-xs font-bold"
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                data-ui-click="1"
-                onClick={() => submitPrompt()}
-                className="glass-btn px-3 py-1.5 rounded-xl text-xs font-bold text-cyan-200"
-              >
-                {t('fab.create')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {confirmDelete && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50" data-ui-click="1" onClick={() => setConfirmDelete(false)}>
-          <div className="glass-panel-strong rounded-2xl p-5 w-[300px] flex flex-col gap-3" onClick={(e) => e.stopPropagation()}>
-            <div className="text-sm font-bold text-white/90">{t('fab.confirmDeleteTitle')}</div>
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50" data-ui-click="1">
+          <div className="glass-panel-strong rounded-2xl p-5 w-[300px] flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-sm font-bold text-white/90">{t('fab.confirmDeleteTitle')}</div>
+              <button
+                type="button"
+                data-ui-click="1"
+                aria-label={t('common.cancel')}
+                onClick={() => setConfirmDelete(false)}
+                className="glass-btn h-7 w-7 shrink-0 grid place-items-center rounded-lg text-white/70 hover:text-white"
+              >
+                <X size={14} />
+              </button>
+            </div>
             <div className="text-xs text-white/60">
               {expandedItem?.type === 'album' ? t('fab.confirmDeleteAlbum') : t('fab.confirmDeleteSong')}
             </div>

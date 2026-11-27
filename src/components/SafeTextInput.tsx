@@ -53,6 +53,8 @@ interface CommonProps {
   onDraft?: (value: string) => void;
   /** 只有审核通过后才触发；不传则等价于 onChange。 */
   onCommit?: (value: string) => void;
+  /** 单行输入按 Enter 时触发（失焦不触发）。 */
+  onEnter?: () => void;
 }
 
 type SafeInputProps = CommonProps & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange'>;
@@ -107,7 +109,7 @@ function useSafeText(value: string | number, scene: string, label: string | unde
 
 /** 普通单行输入的审核包装：业务侧只声明 scene，不写审核调用。 */
 export const SafeTextInput: React.FC<SafeInputProps> = ({
-  scene, label, value, onChange, onDraft, onCommit, onFocus, onBlur, onKeyDown, ...rest
+  scene, label, value, onChange, onDraft, onCommit, onEnter, onFocus, onBlur, onKeyDown, ...rest
 }) => {
   const { draft, commit, handleChange, focusedRef } = useSafeText(value, scene, label, onChange, onDraft, onCommit);
   return (
@@ -121,6 +123,7 @@ export const SafeTextInput: React.FC<SafeInputProps> = ({
         if (e.key === 'Enter') {
           e.preventDefault();
           trackAudit(commit());
+          onEnter?.();
           return;
         }
         onKeyDown?.(e);

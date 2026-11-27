@@ -8,7 +8,7 @@ import { _tapOutlineGeo, _touchOutlineGeo, _slideOutlineGeo } from './softShapeT
 export const SLIDE_PIPE_HALF = SLIDE_HALF * 0.82;
 export const SLIDE_RED = '#ff0000';
 /** 图层偏移的零值（旧谱面恒为此），避免热路径分配。 */
-export const ZERO_OFF = { x: 0, y: 0 };
+export const ZERO_OFF = { x: 0, y: 0, angle: 0 };
 /** 指针桥的"空指针集"：故事板未挂载 / 组件卸载后桥上挂这个，宿主无需判空。 */
 export const EMPTY_POINTERS: ReadonlyMap<number, StoryboardRawPointer> = new Map();
 /** 桥的默认"立即脱手"实现（无桥时的空操作）。 */
@@ -47,8 +47,8 @@ export function q4(v: number): number {
 }
 export const _geoSig: number[] = [];
 
-export const _landingOff = { x: 0, y: 0 };
-export const _layerOffTmp = { x: 0, y: 0 };
+export const _landingOff = { x: 0, y: 0, angle: 0 };
+export const _layerOffTmp = { x: 0, y: 0, angle: 0 };
 
 // Ultra dynamic light pool top-N closest slots (zero-allocation).
 const _lightAZ: number[] = [];

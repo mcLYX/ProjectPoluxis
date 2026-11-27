@@ -62,10 +62,10 @@ export function getScoreKey(songId: string, source?: string): string {
   return `${source}:${songId}`;
 }
 
-/** 根据成绩计算当前达成的最高徽章 */
+/** 根据成绩计算当前达成的最高徽章（必须打完全部音符才可获得徽章）。 */
 export function calcBadgeFromStats(stats: GameStats): ClearBadge | null {
   const judgedTotal = stats.sPerfectCount + stats.perfectCount + stats.goodCount + stats.missCount;
-  if (judgedTotal === 0) return null;
+  if (stats.totalNotes <= 0 || judgedTotal === 0 || judgedTotal < stats.totalNotes) return null;
   if (stats.missCount > 0) return null;
   // 全 S-Perfect → AP+
   if (stats.sPerfectCount === judgedTotal) return 'AP+';
@@ -107,12 +107,13 @@ export function submitScore(
   scoreKey: string,
   difficultyName: string,
   stats: GameStats,
+  opts?: { allowBadge?: boolean },
 ): SubmitResult | null {
   const all = loadFromStorage();
   const key = makeKey(scoreKey, difficultyName);
   const prev = all[key];
 
-  const newBadge = calcBadgeFromStats(stats);
+  const newBadge = opts?.allowBadge === false ? null : calcBadgeFromStats(stats);
   const bestBadge = higherBadge(prev?.bestBadge, newBadge || undefined);
 
   const isNewScore = !prev || stats.score > prev.score;

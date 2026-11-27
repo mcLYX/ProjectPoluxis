@@ -14,8 +14,10 @@ const EDIT_INPUT_STYLE: React.CSSProperties = {
 import { resolveBeatmapUrl, isFallbackSong, countLeafSongs, albumHasPlayableSong } from '../data/beatmapLoader';
 import { SafeTextInput } from './SafeTextInput';
 import { TEXT_SAFETY_SCENES } from '../utils/textSafety';
-import { Play, ChevronRight, Loader2, Music, Award, ArrowLeft, Save, Trash2, RotateCcw } from 'lucide-react';
+import { Play, ChevronRight, Loader2, Award, ArrowLeft, Save, Trash2, RotateCcw, AudioLines, Image as ImageIcon, X } from 'lucide-react';
+import { DefaultCoverArt, type DefaultCoverVariant } from './DefaultCoverArt';
 import { getHighScore, HighScoreEntry, ClearBadge } from '../utils/scoreStore';
+import { hasActiveMods, type ModsState } from '../modsStore';
 import { GameStats } from '../types/game';
 import { useI18n } from '../i18n';
 
@@ -25,6 +27,8 @@ export interface SongCardResultData {
   badge: ClearBadge | null;
   isNewHighScore: boolean;
   isNewBadge: boolean;
+  aborted?: boolean;
+  mods?: ModsState;
 }
 
 interface SongCardProps {
@@ -58,9 +62,19 @@ interface SongCardProps {
     bpm: number;
     accentColor: string;
     difficulties: DifficultyEntry[];
+    audioFile?: File | null;
+    coverFile?: File | null;
+    coverPreviewUrl?: string | null;
+    openInEditorAfterSave?: boolean;
   };
   /** Called when an inline edit field changes (title/artist/bpm/accentColor). */
   onEditFieldChange?: (field: 'title' | 'artist' | 'bpm' | 'accentColor', value: string | number) => void;
+  /** Called when picking or clearing an audio file during inline edit (song cards only). */
+  onEditPickAudio?: (file: File | null) => void;
+  /** Called when picking or clearing a cover image during inline edit. */
+  onEditPickCover?: (file: File | null) => void;
+  /** Called when toggling "make chart after save" during inline edit (song cards only). */
+  onEditToggleMakeChart?: (checked: boolean) => void;
   /** Called to delete a single difficulty chart by index (song cards only). */
   onDeleteDifficulty?: (index: number) => void;
   /** Called to save the current edit. */
@@ -216,6 +230,9 @@ export const SongCard: React.FC<SongCardProps> = ({
   editMode,
   editValues,
   onEditFieldChange,
+  onEditPickAudio,
+  onEditPickCover,
+  onEditToggleMakeChart,
   onDeleteDifficulty,
   onSave,
   }) => {
@@ -228,18 +245,30 @@ export const SongCard: React.FC<SongCardProps> = ({
   // 结算卡片：点击 PERFECT/GOOD 在「数量」与「early/late 拆分」间切换。
   const [split, setSplit] = useState<'perfect' | 'good' | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
+  const audioInputRef = useRef<HTMLInputElement>(null);
+  const coverInputRef = useRef<HTMLInputElement>(null);
 
   // 每次结算结果变化时重置拆分视图，避免切歌后残留旧状态。
   useEffect(() => { setSplit(null); }, [resultData]);
 
-  const accent = getAccent(item);
+  const accent = (editMode && editValues?.accentColor) || getAccent(item);
   const inResult = isExpanded && !!resultData;
   /** 结算评级配色（渐变填充 + 外发光）。 */
   const rv = rankVisual(resultData ? resultData.stats.rank : 'F');
   // The result card represents a chart that was just played — always startable.
   const available = !!resultData || isAvailable(item);
-  const coverUrl = item.cover ? resolveBeatmapUrl(item.cover) : '';
+  const coverUrl = (editMode && editValues?.coverPreviewUrl) || (item.cover ? resolveBeatmapUrl(item.cover) : '');
   const showCover = !!coverUrl && !coverError;
+  const defaultCoverVariant: DefaultCoverVariant = (() => {
+    if (item.type === 'song') return 'song';
+    const normalized = item.title.trim().toLowerCase();
+    if (item.id === 'builtin-album' || normalized === 'built-in' || normalized === 'builtin') return 'builtin';
+    if (item.id === 'downloads' || normalized === 'downloads') return 'downloads';
+    if (item.id === 'editor' || normalized === 'editor') return 'editor';
+    return 'album';
+  })();
+
+  useEffect(() => { setCoverError(false); }, [coverUrl]);
 
   // Center this card in the carousel when entering result mode, or (in normal
   // mode) right after leaving it so the played song stays in view.
@@ -366,12 +395,7 @@ export const SongCard: React.FC<SongCardProps> = ({
         />
       )}
       {!showCover && (
-        <div
-          className="absolute inset-0 flex items-center justify-center opacity-20"
-          style={{ background: `radial-gradient(circle at 30% 30%, ${accent}, transparent 70%)` }}
-        >
-          <Music size={48} />
-        </div>
+        <DefaultCoverArt variant={defaultCoverVariant} accent={accent} />
       )}
 
       {/* 可读性底衬。
@@ -505,6 +529,114 @@ export const SongCard: React.FC<SongCardProps> = ({
               )}
             </div>
           </div>
+
+          {/* 音频与封面上传（直接在卡片内完成新建/编辑） */}
+          {(onEditPickAudio || onEditPickCover) && (
+            <div className="flex flex-wrap items-center gap-1.5 mt-1">
+              {item.type === 'song' && onEditPickAudio && (
+                <>
+                  <input
+                    ref={audioInputRef}
+                    type="file"
+                    accept="audio/*,.mp3,.ogg,.wav,.m4a,.flac,.aac"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0] ?? null;
+                      if (file) onEditPickAudio(file);
+                      e.target.value = '';
+                    }}
+                  />
+                  <div className="flex items-center gap-1 min-w-0 max-w-full">
+                    <button
+                      type="button"
+                      data-action="edit-field"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        audioInputRef.current?.click();
+                      }}
+                      className="glass-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold text-white/90 max-w-[180px]"
+                      style={EDIT_INPUT_STYLE}
+                    >
+                      <AudioLines size={13} className="shrink-0 text-cyan-300" />
+                      <span className="truncate">
+                        {editValues?.audioFile
+                          ? editValues.audioFile.name
+                          : (item.audio ? t('fab.changeAudio') : t('fab.uploadAudio'))}
+                      </span>
+                    </button>
+                    {editValues?.audioFile && (
+                      <button
+                        type="button"
+                        data-action="edit-field"
+                        title={t('fab.removeAudio')}
+                        aria-label={t('fab.removeAudio')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onEditPickAudio(null);
+                        }}
+                        className="glass-btn h-7 w-7 shrink-0 grid place-items-center rounded-lg text-white/75 hover:text-white"
+                        style={EDIT_INPUT_STYLE}
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+              {onEditPickCover && (
+                <>
+                  <input
+                    ref={coverInputRef}
+                    type="file"
+                    accept="image/*,.png,.jpg,.jpeg,.webp,.gif"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0] ?? null;
+                      if (file) onEditPickCover(file);
+                      e.target.value = '';
+                    }}
+                  />
+                  <div className="flex items-center gap-1 min-w-0 max-w-full">
+                    <button
+                      type="button"
+                      data-action="edit-field"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        coverInputRef.current?.click();
+                      }}
+                      className="glass-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold text-white/90 max-w-[180px]"
+                      style={EDIT_INPUT_STYLE}
+                    >
+                      <ImageIcon size={13} className="shrink-0 text-cyan-300" />
+                      <span className="truncate">
+                        {editValues?.coverFile
+                          ? editValues.coverFile.name
+                          : (item.cover
+                              ? t('fab.changeCover')
+                              : (item.type === 'album' ? t('fab.uploadAlbumCover') : t('fab.uploadSongCover')))}
+                      </span>
+                    </button>
+                    {editValues?.coverFile && (
+                      <button
+                        type="button"
+                        data-action="edit-field"
+                        title={t('fab.removeCover')}
+                        aria-label={t('fab.removeCover')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onEditPickCover(null);
+                        }}
+                        className="glass-btn h-7 w-7 shrink-0 grid place-items-center rounded-lg text-white/75 hover:text-white"
+                        style={EDIT_INPUT_STYLE}
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
         </div>
       ) : (
         <div
@@ -560,7 +692,7 @@ export const SongCard: React.FC<SongCardProps> = ({
       {item.type === 'song' && resultData && (
         <div
           className={`
-            absolute left-1/2 -translate-x-1/2 top-[84px] bottom-[92px] short:top-[72px] short:bottom-[88px]
+            absolute left-1/2 -translate-x-1/2 top-[92px] bottom-[80px] short:top-[84px] short:bottom-[76px]
             flex flex-col justify-end
             transition-opacity duration-400
             ${isExpanded ? 'opacity-100' : 'opacity-0 pointer-events-none'}
@@ -579,7 +711,7 @@ export const SongCard: React.FC<SongCardProps> = ({
               纵向已由 clamp 尺寸 + 横屏单行布局压到最小，正常不会溢出。 */}
           <div>
             {/* ① 眉标：关卡完成 */}
-            <div className="result-rise flex items-center gap-2 mb-1.5" style={{ animationDelay: '40ms' }}>
+            <div className="result-rise flex items-center gap-2 mb-1.5 short:mb-1" style={{ animationDelay: '40ms' }}>
               <span
                 className="w-[3px] h-3 rounded-full"
                 style={{
@@ -589,10 +721,12 @@ export const SongCard: React.FC<SongCardProps> = ({
               />
               <Award size={12} className="text-white/75" />
               <span
-                className="text-[10px] font-bold font-orbitron tracking-[0.32em] uppercase text-white/85"
+                className={`text-[10px] font-bold font-orbitron tracking-[0.32em] uppercase ${
+                  resultData.aborted ? 'text-rose-300' : 'text-white/85'
+                }`}
                 style={{ textShadow: RESULT_TEXT_SHADOW_SM }}
               >
-                {t('songcard.trackCleared')}
+                {t(resultData.aborted ? 'songcard.trackAborted' : 'songcard.trackCleared')}
               </span>
               {/* 新纪录提示挪到眉标行右端：它和"关卡完成"是同一层级的状态标记，
                   挤在评级旁边会把主视觉挤成一团（横屏尤其明显）。 */}
@@ -646,26 +780,58 @@ export const SongCard: React.FC<SongCardProps> = ({
                 )}
               </div>
 
-              <div
-                className="result-rise mt-1 wide:mt-0 wide:ml-auto flex items-baseline gap-2"
-                style={{ animationDelay: '150ms' }}
-              >
-                <span
-                  className="text-[9px] font-orbitron tracking-[0.3em] text-white/55"
-                  style={{ textShadow: RESULT_TEXT_SHADOW_SM }}
+              <div className="mt-1 wide:mt-0 wide:ml-auto flex flex-col wide:items-end">
+                <div
+                  className="result-rise order-1 wide:order-2 flex items-baseline gap-2"
+                  style={{ animationDelay: '150ms' }}
                 >
-                  SCORE
-                </span>
-                <span
-                  className="font-orbitron font-black leading-none tracking-tight gradient-text"
-                  style={{
-                    fontSize: 'clamp(24px, min(7.6vw, 6.2vh), 40px)',
-                    backgroundImage: 'linear-gradient(96deg, #a5f3fc 0%, #ffffff 46%, #fcd34d 100%)',
-                    filter: 'drop-shadow(0 2px 8px rgba(0,0,0,0.9)) drop-shadow(0 0 18px rgba(103,232,249,0.35))',
-                  }}
-                >
-                  {Math.round(resultData.stats.score).toLocaleString()}
-                </span>
+                  <span
+                    className="text-[9px] font-orbitron tracking-[0.3em] text-white/55"
+                    style={{ textShadow: RESULT_TEXT_SHADOW_SM }}
+                  >
+                    SCORE
+                  </span>
+                  <span
+                    className="font-orbitron font-black leading-none tracking-tight gradient-text"
+                    style={{
+                      fontSize: 'clamp(24px, min(7.6vw, 6.2vh), 40px)',
+                      backgroundImage: 'linear-gradient(96deg, #a5f3fc 0%, #ffffff 46%, #fcd34d 100%)',
+                      filter: 'drop-shadow(0 2px 8px rgba(0,0,0,0.9)) drop-shadow(0 0 18px rgba(103,232,249,0.35))',
+                    }}
+                  >
+                    {Math.round(resultData.stats.score).toLocaleString()}
+                  </span>
+                </div>
+                {resultData.mods && hasActiveMods(resultData.mods) && (
+                  <div
+                    className="result-rise order-2 wide:order-1 mt-1.5 wide:mt-0 wide:mb-1 flex flex-wrap items-center gap-1 wide:justify-end font-mono text-[9px] font-bold"
+                    style={{ animationDelay: '190ms' }}
+                  >
+                    {resultData.mods.auto && (
+                      <span className="px-1.5 py-[1px] rounded bg-amber-500/20 border border-amber-400/45 text-amber-200">AUTO</span>
+                    )}
+                    {resultData.mods.flip !== 'none' && (
+                      <span className="px-1.5 py-[1px] rounded bg-cyan-500/20 border border-cyan-400/45 text-cyan-200">
+                        {resultData.mods.flip.toUpperCase()}
+                      </span>
+                    )}
+                    {Math.abs(resultData.mods.speed - 1) > 1e-6 && (
+                      <span className="px-1.5 py-[1px] rounded bg-emerald-500/20 border border-emerald-400/45 text-emerald-200">
+                        {resultData.mods.speed.toFixed(2)}x
+                      </span>
+                    )}
+                    {resultData.mods.goal !== 'none' && (
+                      <span className="px-1.5 py-[1px] rounded bg-fuchsia-500/20 border border-fuchsia-400/45 text-fuchsia-200">
+                        {resultData.mods.goal.toUpperCase()}
+                      </span>
+                    )}
+                    {resultData.mods.judge !== 'standard' && (
+                      <span className="px-1.5 py-[1px] rounded bg-rose-500/20 border border-rose-400/45 text-rose-200">
+                        {resultData.mods.judge === 'sloppy' ? 'SLP' : 'STR'}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -789,18 +955,36 @@ export const SongCard: React.FC<SongCardProps> = ({
             <span className="text-sm font-bold">{loadingLabel || t('songcard.loading')}</span>
           </div>
         ) : editMode ? (
-          <button
-            data-action="save"
-            onClick={(e) => {
-              e.stopPropagation();
-              onSave?.();
-            }}
-            className="px-5 py-2.5 rounded-xl glass-btn-primary font-bold text-sm hover:scale-105 active:scale-95 transition flex items-center gap-1.5"
-            style={cssVars({ '--hud-accent': '#22d3ee' })}
-          >
-            <Save size={14} />
-            {t('fab.save')}
-          </button>
+          <div className="flex items-center gap-2.5">
+            {item.type === 'song' && onEditToggleMakeChart && (
+              <label
+                data-action="edit-field"
+                onClick={(e) => e.stopPropagation()}
+                className="flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-bold text-white/85 cursor-pointer select-none border border-white/15"
+                style={EDIT_INPUT_STYLE}
+              >
+                <input
+                  type="checkbox"
+                  checked={!!editValues?.openInEditorAfterSave}
+                  onChange={(e) => onEditToggleMakeChart(e.target.checked)}
+                  className="accent-cyan-400 rounded cursor-pointer"
+                />
+                <span>{t('fab.makeChart')}</span>
+              </label>
+            )}
+            <button
+              data-action="save"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSave?.();
+              }}
+              className="px-5 py-2.5 rounded-xl glass-btn-primary font-bold text-sm hover:scale-105 active:scale-95 transition flex items-center gap-1.5"
+              style={cssVars({ '--hud-accent': '#22d3ee' })}
+            >
+              <Save size={14} />
+              {t('fab.save')}
+            </button>
+          </div>
         ) : item.type === 'album' ? (
           <button
             data-action="enter"
@@ -848,18 +1032,18 @@ export const SongCard: React.FC<SongCardProps> = ({
       {item.type === 'song' && (
         <div
           className={`
-            absolute bottom-5 left-5
+            absolute bottom-4 left-5
             transition-all duration-400
             ${isExpanded ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4 pointer-events-none'}
           `}
         >
           {highScore && (
-            <div className="mb-2">
+            <div className="mb-1.5">
               <div className="flex items-end gap-2">
-                <div className="text-amber-300 text-lg font-black font-orbitron tracking-tight drop-shadow-lg">
+                <div className="text-amber-300 text-lg font-black font-orbitron leading-none tracking-tight drop-shadow-lg">
                   {Math.round(highScore.score).toLocaleString()}
                 </div>
-                <div className="text-white/50 text-xs font-mono pb-1">
+                <div className="text-white/50 text-xs font-mono leading-none pb-0.5">
                   {highScore.rank}
                 </div>
                 {highScore.bestBadge && (
@@ -883,7 +1067,7 @@ export const SongCard: React.FC<SongCardProps> = ({
               // 结算态：难度是静态 tag（成绩已定，不允许中途换难度），但仍要显示
               // —— 玩家得知道自己刚打完的是哪一档。
               <div
-                className="px-3 py-1.5 rounded-lg text-xs font-bold font-orbitron tracking-wider border bg-black/30 border-white/20 text-white/80 cursor-default select-none"
+                className="inline-flex items-center w-fit px-3 py-1.5 rounded-lg text-xs font-bold font-orbitron tracking-wider border bg-black/30 border-white/20 text-white/80 cursor-default select-none"
                 style={{ textShadow: RESULT_TEXT_SHADOW_SM }}
               >
                 {currentDiff.name}

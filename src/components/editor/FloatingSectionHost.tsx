@@ -13,6 +13,7 @@ import { clampFloatingPos } from '../../utils/chartHistory';
 const SECTION_TITLE_KEYS: Record<EditorSectionKey, string> = {
   view: 'editor.view',
   tools: 'editor.modeTools',
+  brainwave: 'editor.brainwave.title',
   playtest: 'editor.playTestMode',
   layers: 'editor.layers',
   events: 'editor.events',
@@ -68,6 +69,12 @@ function beginSectionDrag(
   let detached = !fromSidebar;
   let moved = false;
   floatingSectionPos.set(key, basePos);
+  const floatingId = `section:${key}`;
+  if (!fromSidebar) {
+    editorLayoutStore.bringToFront(floatingId);
+    const curEl = floatingSectionNodes.get(key);
+    if (curEl) curEl.style.zIndex = String(editorLayoutStore.getZIndex(floatingId));
+  }
 
   const applyPos = (): void => {
     floatingSectionPos.set(key, lastPos);
@@ -75,6 +82,7 @@ function beginSectionDrag(
     if (el) {
       el.style.left = `${lastPos.x}px`;
       el.style.top = `${lastPos.y}px`;
+      el.style.zIndex = String(editorLayoutStore.getZIndex(floatingId));
     }
   };
 
@@ -136,7 +144,10 @@ function FloatingSection({
   sectionClass: string;
   children: React.ReactNode;
 }) {
+  const layout = useEditorLayout();
   const ref = useRef<HTMLDivElement | null>(null);
+  const floatingId = `section:${sectionKey}`;
+  const zIndex = editorLayoutStore.getZIndex(floatingId);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -151,6 +162,7 @@ function FloatingSection({
     };
   }, [sectionKey]);
   const initialPos = floatingSectionPos.get(sectionKey) ?? editorLayoutStore.getPos(sectionKey);
+  void layout;
   const body = React.isValidElement(children)
     ? (children.props as { children?: React.ReactNode }).children
     : children;
@@ -158,9 +170,12 @@ function FloatingSection({
     <div
       ref={ref}
       data-floating-section="1"
-      className="floating-section-panel glass-panel-strong fixed z-[45] pointer-events-auto w-80 font-rajdhani text-white text-xs select-none rounded-2xl max-h-[70vh] overflow-y-auto overflow-x-hidden border-white/15"
-      style={{ left: initialPos?.x ?? 400, top: initialPos?.y ?? 96 }}
+      className="floating-section-panel glass-panel-strong fixed pointer-events-auto w-80 font-rajdhani text-white text-xs select-none rounded-2xl max-h-[70vh] overflow-y-auto overflow-x-hidden border-white/15"
+      style={{ left: initialPos?.x ?? 400, top: initialPos?.y ?? 96, zIndex }}
       onContextMenu={(ev) => ev.preventDefault()}
+      onPointerDownCapture={() => {
+        editorLayoutStore.bringToFront(floatingId);
+      }}
       onPointerDown={(ev) => {
         if (shouldIgnoreSectionDrag(ev.target, sectionClass)) return;
         beginSectionDrag(ev, sectionKey, false);

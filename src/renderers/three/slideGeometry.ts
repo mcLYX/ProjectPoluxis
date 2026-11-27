@@ -40,10 +40,12 @@ export function getAllNodes(note: PreparedNote): SlideNodeSnapshot[] {
   }
   cached[0].x = note.x;
   cached[0].y = note.y;
+  cached[0].angle = note.angle ?? 0;
   if (note.resolvedNodes) {
     for (let i = 0; i < note.resolvedNodes.length; i++) {
       cached[i + 1].x = note.resolvedNodes[i].x;
       cached[i + 1].y = note.resolvedNodes[i].y;
+      cached[i + 1].angle = note.resolvedNodes[i].angle;
     }
   }
   return cached;

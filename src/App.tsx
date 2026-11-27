@@ -3,7 +3,9 @@ import { useState, useEffect, useRef, useCallback, useMemo, lazy, Suspense } fro
 /* 渲染器代码块加载器：lazy 挂载与开局预热共用同一 promise（模块去重），
  * 开局流程用它确保 chunk 下载+解析完成后才启动游戏时钟，消除首局黑屏竞走。 */
 const VisualChartEditor = lazy(() => import('./components/VisualChartEditor').then(m => ({ default: m.VisualChartEditor })));
+const VisualSettingsSidebar = lazy(() => import('./components/VisualSettingsSidebar').then(m => ({ default: m.VisualSettingsSidebar })));
 const SettingsModal = lazy(() => import('./components/SettingsModal').then(m => ({ default: m.SettingsModal })));
+import { createVisualSettingsChart } from './utils/visualSettingsChart';
 import type { EditorTool, BatchSelection, MarqueeMode } from './components/VisualChartEditor';
 import { GameStageViewports, loadRenderer2D, loadRenderer3D } from './components/GameStageViewports';
 import { GameplayHud, ClearBannerOverlay, WaitingEndButton } from './components/GameplayOverlay';
@@ -32,6 +34,10 @@ import { getPlatform, hasPlatformIdentity } from './platform';
 import { usePlatform } from './platform/PlatformContext';
 import { accountStore } from './accountStore';
 import { globalAudio } from './audio/AudioManager';
+import { AnswerSoundScheduler, isAnswerSoundEnabled, setAnswerSoundEnabled, useAnswerSound } from './utils/answerSound';
+import { getJudgeOffsetMs, setJudgeOffsetMs } from './utils/judgeOffset';
+import { setActiveJudgeMode } from './utils/scoring';
+import { applyFlipModToChart, getEffectiveMods, isModsRanked, modsStore, useMods } from './modsStore';
 import { useI18n } from './i18n';
 import { loadEditorDsl, saveEditorDsl } from './utils/editorRules';
 import { TEXT_SAFETY_ERROR_EVENT } from './components/SafeTextInput';
@@ -130,6 +136,14 @@ export function App() {
     appToastTimer.current = window.setTimeout(() => setAppToast(null), 2600);
   }, []);
 
+  const dismissAppToast = useCallback(() => {
+    if (appToastTimer.current) {
+      window.clearTimeout(appToastTimer.current);
+      appToastTimer.current = null;
+    }
+    setAppToast(null);
+  }, []);
+
   useEffect(() => {
     const onUnsafe = (e: Event) => showAppToast((e as CustomEvent<string>).detail);
     window.addEventListener(TEXT_SAFETY_ERROR_EVENT, onUnsafe);
@@ -155,7 +169,34 @@ export function App() {
   const gameStateRef = useRef(gameState);
   useEffect(() => { gameStateRef.current = gameState; }, [gameState]);
   const [gameTime, setGameTime] = useState(0);
-  const [autoPlay, setAutoPlay] = useState(false);
+  const mods = useMods();
+  const prevModsRankedRef = useRef(isModsRanked(mods));
+  useEffect(() => {
+    const rankedNow = isModsRanked(mods);
+    if (prevModsRankedRef.current && !rankedNow) {
+      showAppToast(t('mods.unrankedToast'));
+    }
+    prevModsRankedRef.current = rankedNow;
+  }, [mods, showAppToast, t]);
+  const [isPlayTestMode, setIsPlayTestMode] = useState(false);
+  const [isVisualSettingsMode, setIsVisualSettingsMode] = useState(false);
+  const isVisualSettingsModeRef = useRef(false);
+  isVisualSettingsModeRef.current = isVisualSettingsMode;
+  const [visualAutoDemo, setVisualAutoDemo] = useState(false);
+  const [wizardStep, setWizardStep] = useState<'idle' | 'step1' | 'step2'>('idle');
+  const wizardStepRef = useRef<'idle' | 'step1' | 'step2'>('idle');
+  wizardStepRef.current = wizardStep;
+  const [wizardDts, setWizardDts] = useState<number[]>([]);
+  const wizardSavedRef = useRef<{
+    answerSound: boolean;
+    effectVolume: number;
+    autoDemo: boolean;
+    audioOffsetMs: number;
+    judgeOffsetMs: number;
+  } | null>(null);
+  const step2SavedRef = useRef<{ audioOffsetMs: number; judgeOffsetMs: number } | null>(null);
+  const effectiveMods = getEffectiveMods(mods, gameState === 'editor' || isVisualSettingsMode, isPlayTestMode);
+  const autoPlay = isVisualSettingsMode ? visualAutoDemo : effectiveMods.auto;
   const {
     speedMultiplier, setSpeedMultiplier,
     audioOffsetMs, setAudioOffsetMs,
@@ -232,6 +273,8 @@ export function App() {
   const [snapSubdivision, setSnapSubdivision] = useState<number>(0.25);
   const [editorPreviewPlaying, setEditorPreviewPlaying] = useState(false);
   const [editorPlaybackRate, setEditorPlaybackRate] = useState<number>(1);
+  const editorPlaybackRateRef = useRef(editorPlaybackRate);
+  editorPlaybackRateRef.current = editorPlaybackRate;
   const [editorVlineCount, setEditorVlineCount] = useState<number>(13);
   const [editorPxPerBeat, setEditorPxPerBeat] = useState<number>(100);
   const [editorViewMode, setEditorViewMode] = useState<'3d' | '2d'>('3d');
@@ -244,7 +287,8 @@ export function App() {
   const editorNoteSpeed = editorSpeedOverride ?? speedMultiplier;
   /** 2D 编辑器画布上是否叠加音频波形（需已加载真实音频，非自带合成器）。 */
   const [editorShowWaveform, setEditorShowWaveform] = useState(false);
-  const [isPlayTestMode, setIsPlayTestMode] = useState(false);
+  const isPlayTestModeRef = useRef(false);
+  isPlayTestModeRef.current = isPlayTestMode;
   const playTestStartBeatRef = useRef(0);
   // 试玩起点（秒 / 拍）与“是否从当前位置开始”，用于暂停后重试时回到
   // 记录到的试玩起点，而不是整首曲子从头开始。
@@ -538,6 +582,10 @@ export function App() {
     globalAudio.setEffectVolume(effectVolume);
   }, [effectVolume]);
 
+  useEffect(() => {
+    globalAudio.setOffset(audioOffsetMs / 1000);
+  }, [audioOffsetMs]);
+
   // ====== Result-screen music volume ducking ====================================
   // When the result card is shown, duck the BGM to 50% of the user-set volume.
   // This makes the post-play music feel less intrusive while the player reads
@@ -734,6 +782,8 @@ export function App() {
   }, [songAssetBase, storyUrl]);
 
   const handleStartGame = useCallback((chartData: ChartData = currentChart, useCustomAudio = hasCustomAudio, songId?: string, scoreKey?: string, diffName?: string, bgMedia?: { image?: string; video?: string }, storyboardUrl?: string, assetBase?: string, assets?: Record<string, string>, origin?: ChartOrigin) => {
+    setIsVisualSettingsMode(false);
+    setVisualAutoDemo(false);
     // 记下来源快照：游玩退出后经头像/FAB 进入编辑器时，据此加载同一首谱面与音频。
     // 重开/试玩等「同一首继续」的调用不带 origin，此时保留既有快照。
     if (origin) chartOriginRef.current = origin;
@@ -783,6 +833,7 @@ export function App() {
         countdownTimerRef.current = null;
       }
       setCountdownVal(null);
+      globalAudio.setPlaybackRate(modsStore.getSnapshot().speed);
       globalAudio.setOffset(audioOffsetMs / 1000);
       if (!useCustomAudio) {
         globalAudio.setSynthesizedTrack(chartData.metadata.bpm);
@@ -857,9 +908,9 @@ export function App() {
     setIsSongEnded(false);
     setCountdownVal(null);
     setEditorPreviewPlaying(false);
-    // Restore 1x playback for actual playtest/gameplay.
-    setEditorPlaybackRate(1);
-    globalAudio.setPlaybackRate(1);
+    // Apply Mods playback speed for playtest without overwriting editorPlaybackRate.
+    const testSpeed = modsStore.getSnapshot().speed;
+    globalAudio.setPlaybackRate(testSpeed);
 
     // Resolve the start position. On a recorded restart this is the point where
     // the current play-test started; otherwise it's the live editor playhead (or 0).
@@ -927,6 +978,7 @@ export function App() {
     setTransitionPhase('fade-out');
     transitionTimerRef.current = window.setTimeout(() => {
       globalAudio.stop();
+      globalAudio.setPlaybackRate(editorPlaybackRateRef.current);
       setIsPlayTestMode(false);
       setGameState('editor');
       // Clear the end-of-song lock (set when the play-test finished) so the
@@ -940,6 +992,201 @@ export function App() {
         transitionTimerRef.current = null;
       }, 300);
     }, 200);
+  }, []);
+
+  const handleStartVisualSettings = useCallback(() => {
+    songEndedRef.current = false;
+    setIsSongEnded(false);
+    waitingForAudioRef.current = false;
+    setWaitingForAudio(false);
+    setShowEndButton(false);
+    setClearBanner(null);
+    setClearBannerExiting(false);
+    if (endButtonTimerRef.current !== null) {
+      window.clearTimeout(endButtonTimerRef.current);
+      endButtonTimerRef.current = null;
+    }
+    if (bannerExitTimerRef.current !== null) {
+      window.clearTimeout(bannerExitTimerRef.current);
+      bannerExitTimerRef.current = null;
+    }
+    if (transitionTimerRef.current) {
+      window.clearTimeout(transitionTimerRef.current);
+      transitionTimerRef.current = null;
+    }
+    if (countdownTimerRef.current) {
+      window.clearInterval(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+    }
+    setCountdownVal(null);
+    setIsPlayTestMode(false);
+    setVisualAutoDemo(false);
+    setWizardStep('idle');
+    setWizardDts([]);
+    wizardSavedRef.current = null;
+    step2SavedRef.current = null;
+    setIsVisualSettingsMode(true);
+    setBgMedia(undefined);
+    setStoryUrl(undefined);
+    setSongAssetBase('');
+    setSongAssets(undefined);
+
+    const lite = quality.qualityMode === 'lite';
+    const rendererReady = (lite ? loadRenderer2D() : loadRenderer3D()).catch((e) => {
+      console.error('渲染器加载失败，仍尝试进入可视化设置', e);
+    });
+    const skinReady = ensureSkinAssets(lite).catch(() => {});
+    const visualChart = createVisualSettingsChart();
+
+    void (async () => {
+      await Promise.all([rendererReady, skinReady]);
+      globalAudio.stop();
+      globalAudio.setPlaybackRate(1);
+      globalAudio.setOffset(audioOffsetMs / 1000);
+      globalAudio.setSynthesizedTrack(visualChart.metadata.bpm);
+      globalAudio.resetClock();
+      firstFrameRef.current = false;
+      storyboardReadyRef.current = true;
+      pendingAudioStartRef.current = { startSec: 0, leadIn: 0 };
+      audioStartFallbackRef.current = window.setTimeout(startPendingAudio, 5000);
+
+      setCurrentChart(visualChart, { reset: true, labelKey: 'editor.historyLoadChart' });
+      setHasCustomAudio(false);
+      setStats({
+        score: 0, combo: 0, maxCombo: 0, sPerfectCount: 0, perfectCount: 0,
+        perfectEarly: 0, perfectLate: 0, goodEarly: 0, goodLate: 0,
+        goodCount: 0, missCount: 0, totalNotes: countPlayableNotes(visualChart), accuracy: 100, rank: calculateRank(0),
+      });
+      resetComboBurst();
+      judgementQueueRef.current.length = 0;
+      setResultInfo(null);
+      setCurrentSongInfo(null);
+      setGameTime(0);
+      setPlaySession((s) => s + 1);
+      setGameState('playing');
+      setTransitionPhase('idle');
+    })();
+  }, [audioOffsetMs, quality.qualityMode, ensureSkinAssets, resetComboBurst]);
+
+  const handleExitVisualSettings = useCallback(() => {
+    clearPendingAudioStart();
+    if (transitionTimerRef.current) {
+      window.clearTimeout(transitionTimerRef.current);
+      transitionTimerRef.current = null;
+    }
+    if (countdownTimerRef.current) {
+      window.clearInterval(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+    }
+    setCountdownVal(null);
+    if (wizardSavedRef.current) {
+      setAnswerSoundEnabled(wizardSavedRef.current.answerSound);
+      setEffectVolume(wizardSavedRef.current.effectVolume);
+      wizardSavedRef.current = null;
+    }
+    step2SavedRef.current = null;
+    setWizardStep('idle');
+    setWizardDts([]);
+    globalAudio.stop();
+    songEndedRef.current = false;
+    setIsSongEnded(false);
+    setIsVisualSettingsMode(false);
+    setVisualAutoDemo(false);
+    setGameState('menu');
+    setShowSettings(true);
+  }, [clearPendingAudioStart, setEffectVolume]);
+
+  const handleStartWizard = useCallback(() => {
+    wizardSavedRef.current = {
+      answerSound: isAnswerSoundEnabled(),
+      effectVolume,
+      autoDemo: visualAutoDemo,
+      audioOffsetMs,
+      judgeOffsetMs: getJudgeOffsetMs(),
+    };
+    setAnswerSoundEnabled(true);
+    setEffectVolume(1.0);
+    setVisualAutoDemo(true);
+    setWizardDts([]);
+    setWizardStep('step1');
+  }, [effectVolume, visualAutoDemo, audioOffsetMs, setEffectVolume]);
+
+  const handleWizardNext = useCallback(() => {
+    step2SavedRef.current = {
+      audioOffsetMs,
+      judgeOffsetMs: getJudgeOffsetMs(),
+    };
+    if (Math.abs(audioOffsetMs) <= 100 && wizardSavedRef.current) {
+      setAnswerSoundEnabled(wizardSavedRef.current.answerSound);
+    }
+    setVisualAutoDemo(false);
+    setWizardDts([]);
+    setWizardStep('step2');
+    const tapChart = createVisualSettingsChart(300, 'tapOnly');
+    setCurrentChart(tapChart, { reset: true, labelKey: 'editor.historyLoadChart' });
+  }, [audioOffsetMs, setCurrentChart]);
+
+  const handleWizardResetStep2 = useCallback(() => {
+    if (step2SavedRef.current) {
+      setAudioOffsetMs(step2SavedRef.current.audioOffsetMs);
+      setJudgeOffsetMs(step2SavedRef.current.judgeOffsetMs);
+    }
+    setWizardDts([]);
+  }, [setAudioOffsetMs]);
+
+  const handleWizardFinish = useCallback(() => {
+    if (wizardSavedRef.current) {
+      setEffectVolume(wizardSavedRef.current.effectVolume);
+      // Step 2 exposes the Answer Sound toggle directly; if still in step 1, restore it too.
+      if (wizardStepRef.current === 'step1') {
+        setAnswerSoundEnabled(wizardSavedRef.current.answerSound);
+      }
+      wizardSavedRef.current = null;
+    }
+    step2SavedRef.current = null;
+    const mixedChart = createVisualSettingsChart(300, 'mixed');
+    setCurrentChart(mixedChart, { reset: true, labelKey: 'editor.historyLoadChart' });
+    setVisualAutoDemo(false);
+    setWizardStep('idle');
+    setWizardDts([]);
+  }, [setEffectVolume, setCurrentChart]);
+
+  const handleWizardCancel = useCallback(() => {
+    if (wizardSavedRef.current) {
+      setAnswerSoundEnabled(wizardSavedRef.current.answerSound);
+      setEffectVolume(wizardSavedRef.current.effectVolume);
+      setVisualAutoDemo(wizardSavedRef.current.autoDemo);
+      setAudioOffsetMs(wizardSavedRef.current.audioOffsetMs);
+      setJudgeOffsetMs(wizardSavedRef.current.judgeOffsetMs);
+      wizardSavedRef.current = null;
+    }
+    step2SavedRef.current = null;
+    if (wizardStepRef.current === 'step2') {
+      const mixedChart = createVisualSettingsChart(300, 'mixed');
+      setCurrentChart(mixedChart, { reset: true, labelKey: 'editor.historyLoadChart' });
+    }
+    setWizardStep('idle');
+    setWizardDts([]);
+  }, [setEffectVolume, setAudioOffsetMs, setCurrentChart]);
+
+  const handleWizardApplyAudio = useCallback((avgDt: number) => {
+    const next = Math.max(-600, Math.min(400, Math.round(audioOffsetMs - avgDt)));
+    setAudioOffsetMs(next);
+    setWizardDts([]);
+  }, [audioOffsetMs, setAudioOffsetMs]);
+
+  const handleWizardApplyJudge = useCallback((avgDt: number) => {
+    setJudgeOffsetMs(getJudgeOffsetMs() + Math.round(avgDt));
+    setWizardDts([]);
+  }, []);
+
+  const handleValidHitDelta = useCallback((dtMs: number) => {
+    if (!isVisualSettingsModeRef.current || wizardStepRef.current !== 'step2') return;
+    setWizardDts((prev) => [...prev.slice(-3), dtMs]);
+  }, []);
+
+  const handleWizardClearDts = useCallback(() => {
+    setWizardDts([]);
   }, []);
 
   const handleReturnToMenu = useCallback(() => {
@@ -997,6 +1244,10 @@ export function App() {
     handleDetachEditorMedia,
     handleSaveChartToLocal,
     handleEditorImportFile,
+    handleAutoDetectBpm,
+    detectingBpm,
+    handleGenerateBrainwave,
+    generatingBrainwave,
     requestExitEditor,
   } = useEditorProject({
     t,
@@ -1046,6 +1297,7 @@ export function App() {
     setGameTime,
     isPlayTestMode,
     setIsPlayTestMode,
+    isVisualSettingsMode,
     currentSongInfo,
     autoPlay,
     currentChart,
@@ -1077,6 +1329,7 @@ export function App() {
     triggerComboBurst,
     writeHudFromStats,
     clearPendingAudioStart,
+    onValidHitDelta: handleValidHitDelta,
   });
 
   // 账号：具备平台账号能力的构建，每次启动（且用户未手动登出）尝试拉取平台身份
@@ -1117,8 +1370,8 @@ export function App() {
   // 幂等，visibilitychange 与 blur 同时触发时第二次调用直接返回，不会误开恢复倒计时。
   // 注意这里刻意**只暂停不恢复**——回到前台需玩家手动点"继续"（与常规游戏手感一致）。
   useEffect(() => {
-    const onVisibility = () => { if (document.hidden) pauseGame(); };
-    const onBlur = () => pauseGame();
+    const onVisibility = () => { if (document.hidden && !isVisualSettingsModeRef.current) pauseGame(); };
+    const onBlur = () => { if (!isVisualSettingsModeRef.current) pauseGame(); };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('blur', onBlur);
     return () => {
@@ -1244,8 +1497,22 @@ export function App() {
     if (!batchActive) setMarqueeMode('normal');
   }, [effectiveMultiSelect, selectedNoteIds]);
 
+  const answerSoundRef = useRef(new AnswerSoundScheduler());
+  const useAnswerSoundFlag = useAnswerSound();
+
+  useEffect(() => {
+    const curAudioTime = globalAudio.isRunning()
+      ? globalAudio.toAudioTime(globalAudio.getCurrentTime())
+      : undefined;
+    answerSoundRef.current.setChart(currentChart, curAudioTime);
+  }, [currentChart, playSession]);
+
   useEffect(() => {
     if (gameState === 'playing' || (gameState === 'editor' && editorPreviewPlaying)) {
+      if (useAnswerSoundFlag) {
+        const initAudioTime = globalAudio.toAudioTime(globalAudio.getCurrentTime());
+        answerSoundRef.current.seek(initAudioTime, globalAudio.getSeekSerial());
+      }
       // Throttle HUD updates to ~20fps. The 3D canvas (GameCanvas) reads audio
       // time DIRECTLY from globalAudio in its own rAF, so it is completely
       // independent of this throttle.
@@ -1268,6 +1535,17 @@ export function App() {
       let lastCompatCheck = 0;
 
       const tick = () => {
+        if (isAnswerSoundEnabled() && globalAudio.isRunning()) {
+          const audioTime = globalAudio.toAudioTime(globalAudio.getCurrentTime());
+          answerSoundRef.current.update(
+            audioTime,
+            (noteType) => globalAudio.playHitSound(noteType),
+            {
+              playbackRate: globalAudio.getPlaybackRate(),
+              seekSerial: globalAudio.getSeekSerial(),
+            },
+          );
+        }
         const nowMs = performance.now();
         // 帧率上限（设置-图形）：超出的帧直接跳过，但 rAF 链继续。
         if (!hudGateRef.current(nowMs, quality.maxFps)) {
@@ -1317,12 +1595,24 @@ export function App() {
     return () => {
       if (gameTimerRef.current) cancelAnimationFrame(gameTimerRef.current);
     };
-  }, [gameState, editorPreviewPlaying, quality, compatMode]);
+  }, [gameState, editorPreviewPlaying, quality, compatMode, useAnswerSoundFlag]);
 
 
 
   const chartDuration = useMemo(() => getChartDuration(currentChart), [currentChart]);
   chartDurationRef.current = chartDuration;
+  const stageChart = useMemo(
+    () => applyFlipModToChart(editorChart, effectiveMods.flip),
+    [editorChart, effectiveMods.flip],
+  );
+
+  useEffect(() => {
+    const inRun = gameState === 'playing' || gameState === 'paused';
+    setActiveJudgeMode(inRun ? effectiveMods.judge : 'standard');
+    if (gameState === 'editor') {
+      globalAudio.setPlaybackRate(editorPlaybackRateRef.current);
+    }
+  }, [gameState, effectiveMods.judge]);
 
   // Paint the ambient background for the current chart. It is a STATIC radial
   // gradient (set once per chart, never touched per frame), so it costs nothing
@@ -1369,7 +1659,7 @@ export function App() {
         editorPreview3D={editorPreview3D}
         editorShowWaveform={editorShowWaveform}
         editorPreviewPlaying={editorPreviewPlaying}
-        editorChart={editorChart}
+        editorChart={stageChart}
         currentChartRef={currentChartRef}
         bgMedia={bgMedia}
         disableExtraContent={disableExtraContent}
@@ -1502,6 +1792,12 @@ export function App() {
             globalAudio.setPlaybackRate(rate);
           }}
           onImportFile={handleEditorImportFile}
+          onAutoDetectBpm={handleAutoDetectBpm}
+          detectingBpm={detectingBpm}
+          hasAudio={hasCustomAudio && !!globalAudio.getBgmBuffer()}
+          audioDurationSec={globalAudio.getBgmBuffer()?.duration ?? 0}
+          generatingBrainwave={generatingBrainwave}
+          onGenerateBrainwave={handleGenerateBrainwave}
           onExitEditor={requestExitEditor}
           onSaveToLocal={handleSaveChartToLocal}
           onAttachMedia={handleAttachEditorMedia}
@@ -1516,6 +1812,57 @@ export function App() {
         </Suspense>
       )}
 
+      {/* Visual Settings Sidebar */}
+      {gameState === 'playing' && isVisualSettingsMode && (
+        <Suspense fallback={null}>
+          <VisualSettingsSidebar
+            onExit={handleExitVisualSettings}
+            autoDemo={visualAutoDemo}
+            onToggleAutoDemo={() => setVisualAutoDemo((v) => !v)}
+            speedMultiplier={speedMultiplier}
+            setSpeedMultiplier={setSpeedMultiplier}
+            audioOffsetMs={audioOffsetMs}
+            setAudioOffsetMs={setAudioOffsetMs}
+            projectionLeadMs={projectionLeadMs}
+            setProjectionLeadMs={setProjectionLeadMs}
+            noteRenderDistance={noteRenderDistance}
+            setNoteRenderDistance={setNoteRenderDistance}
+            noteSizeScale={noteSizeScale}
+            setNoteSizeScale={setNoteSizeScale}
+            musicVolume={musicVolume}
+            setMusicVolume={setMusicVolume}
+            effectVolume={effectVolume}
+            setEffectVolume={setEffectVolume}
+            compatMode={compatMode}
+            setCompatMode={setCompatMode}
+            selectedSkinId={selectedSkinId}
+            setSelectedSkinId={setSelectedSkinId}
+            defaultSkinInnerEnabled={defaultSkinInnerEnabled}
+            setDefaultSkinInnerEnabled={setDefaultSkinInnerEnabled}
+            defaultSkinOuterEnabled={defaultSkinOuterEnabled}
+            setDefaultSkinOuterEnabled={setDefaultSkinOuterEnabled}
+            defaultSkinOuterWidth={defaultSkinOuterWidth}
+            setDefaultSkinOuterWidth={setDefaultSkinOuterWidth}
+            defaultSkinOuterColor={defaultSkinOuterColor}
+            setDefaultSkinOuterColor={setDefaultSkinOuterColor}
+            defaultSkinOuterAlpha={defaultSkinOuterAlpha}
+            setDefaultSkinOuterAlpha={setDefaultSkinOuterAlpha}
+            defaultSkinJudgeWidth={defaultSkinJudgeWidth}
+            setDefaultSkinJudgeWidth={setDefaultSkinJudgeWidth}
+            wizardStep={wizardStep}
+            wizardDts={wizardDts}
+            onStartWizard={handleStartWizard}
+            onWizardNext={handleWizardNext}
+            onWizardResetStep2={handleWizardResetStep2}
+            onWizardFinish={handleWizardFinish}
+            onWizardCancel={handleWizardCancel}
+            onWizardApplyAudio={handleWizardApplyAudio}
+            onWizardApplyJudge={handleWizardApplyJudge}
+            onWizardClearDts={handleWizardClearDts}
+          />
+        </Suspense>
+      )}
+
       {/* Normal Gameplay In-Game HUD */}
       {(gameState === 'playing' || gameState === 'paused') && (
         <GameplayHud
@@ -1523,6 +1870,7 @@ export function App() {
           transitionPhase={transitionPhase}
           isLiteRenderer={isLiteRenderer}
           isPlayTestMode={isPlayTestMode}
+          isVisualSettingsMode={isVisualSettingsMode}
           isSongEnded={isSongEnded}
           countdownVal={countdownVal}
           playSession={playSession}
@@ -1551,12 +1899,10 @@ export function App() {
           transitionPhase === 'fade-out' ? 'opacity-0' : 'opacity-100'
         } ${transitionPhase === 'fade-in' ? 'animate-fade-in' : ''}`}>
           <SongSelect
-            autoPlay={autoPlay}
             initialState={songSelectState ?? undefined}
             result={resultInfo}
             onClearResult={() => setResultInfo(null)}
             onRetryCustom={() => handleStartGame(currentChart, hasCustomAudio)}
-            onToggleAutoPlay={() => setAutoPlay((v) => !v)}
             onOpenSettings={() => setShowSettings(true)}
             onOpenEditor={handleOpenVisualEditor}
             onLaunchChartEditor={handleLaunchChartEditor}
@@ -1603,6 +1949,7 @@ export function App() {
         setDefaultSkinOuterAlpha={setDefaultSkinOuterAlpha}
         defaultSkinJudgeWidth={defaultSkinJudgeWidth}
         setDefaultSkinJudgeWidth={setDefaultSkinJudgeWidth}
+        onOpenVisualSettings={handleStartVisualSettings}
       />
       </Suspense>
       <ClearBannerOverlay
@@ -1629,8 +1976,16 @@ export function App() {
 
       {/* 轻量 Toast（谱面保存反馈等） */}
       {appToast && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[120] px-4 py-2 rounded-xl glass-panel-strong text-sm font-bold text-white/90 shadow-2xl border border-white/15">
-          {appToast}
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[120] pl-4 pr-2.5 py-2 rounded-xl glass-panel-strong text-sm font-bold text-white/90 shadow-2xl border border-white/15 flex items-center gap-2.5 pointer-events-none">
+          <span>{appToast}</span>
+          <button
+            type="button"
+            onClick={dismissAppToast}
+            aria-label="Close"
+            className="pointer-events-auto p-0.5 rounded-lg text-white/55 hover:text-white hover:bg-white/10 transition cursor-pointer"
+          >
+            ✕
+          </button>
         </div>
       )}
 

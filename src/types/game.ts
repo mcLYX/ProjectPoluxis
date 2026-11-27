@@ -164,6 +164,8 @@ export interface EventData {
   offsetX?: number;
   /** offset_change: 目标偏移量 y（判定面坐标，单位同 note.y） */
   offsetY?: number;
+  /** offset_change: 目标旋转角度（度，顺时针为正，绕原点旋转） */
+  angle?: number;
   /** 时间过渡时长。缺省 0 = 瞬时跳变（等价于旧行为）。
    *  单位按事件类型区分：**offset_change 为拍数**（谱面以拍为主思维），
    *  其余（speed_change / bg_change / note_color_change）为秒。
@@ -342,6 +344,8 @@ export interface LayerData {
   /** 静态初始偏移（可选）。等价于在 beat 0 放一个瞬时 `offset_change`。 */
   offsetX?: number;
   offsetY?: number;
+  /** 静态初始角度（度，顺时针为正；可选）。 */
+  angle?: number;
   /** 图层流速倍率（参与树上的连乘；缺省 1）。 */
   speedMul?: number;
   /** 图层音符色（就近继承；缺省继续向上找，最终落到全局 noteColor）。 */

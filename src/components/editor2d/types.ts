@@ -99,15 +99,17 @@ export interface DragState {
   scrubStartBeat?: number;
   scrubStartPy?: number;
   layerId?: string;
-  multiSnapshot?: Array<{ id: string; beat: number; x: number; y: number; ox: number }>;
+  multiSnapshot?: Array<{ id: string; beat: number; x: number; y: number; scrX: number; scrY: number; layerId?: string }>;
   multiGrabId?: string;
   multiGrabBaseId?: string;
+  scrY0?: number;
   isPlacing?: boolean;
   placeStartPy?: number;
   placeY?: number;
   placeX?: number;
   placeBeat?: number;
-  placeOy?: number;
+  placeLayerId?: string;
+  placeScrX?: number;
 }
 
 export type LiveNotePos = { id: string; x: number; y: number; beat: number };

@@ -4,7 +4,8 @@ import { liveDragStore } from '../../liveDragStore';
 import { selectionStore } from '../../selectionStore';
 import type { ChartData } from '../../types/game';
 import { beatToSecondsMultiBpm } from '../../utils/beatTime';
-import { clampDisplayToBaseX, clampDisplayToBaseY, clampPlaneX, roundCoord, snapLaneX } from '../../utils/editorCoords';
+import { clampPlaneX, clampPlaneY, roundCoord, snapLaneX } from '../../utils/editorCoords';
+import { applyLayerTransform, unapplyLayerTransform, type LayerOffset } from '../../utils/layers';
 import { shouldDeselectOnRightClick } from '../../utils/editorPointer';
 import type { EditorTool, MarqueeMode } from '../VisualChartEditor';
 import {
@@ -46,7 +47,7 @@ export interface UseEditor2DPointerParams {
   marqueePointerRef: React.RefObject<MarqueePointer | null>;
   multiLiveRef: React.RefObject<Map<string, { x: number; y: number; beat: number }> | null>;
   commitMove: () => void;
-  offAt: (layerId: string | undefined, beat: number) => { x: number; y: number };
+  offAt: (layerId: string | undefined, beat: number) => LayerOffset;
   pixelToWorld: (px: number, py: number, w: number, h: number, curTime: number) => { t: number; worldX: number };
   worldToPixel: (t: number, worldX: number, w: number, h: number, curTime: number) => { px: number; py: number };
 }
@@ -95,10 +96,12 @@ export function useEditor2DPointer(p: UseEditor2DPointerParams) {
     const candidates: Hit[] = [];
     const consider = (id: string, beat: number, bx: number, by: number, layerId?: string) => {
       const off = offAt(layerId, beat);
+      const scr = { x: 0, y: 0 };
+      applyLayerTransform(bx, by, off, scr);
       const tb = beatToSecondsMultiBpm(beat, bpm, offset, bpmlist);
-      const { px: ix, py: iy } = worldToPixel(tb, bx + off.x, cssW, cssH, curTime);
+      const { px: ix, py: iy } = worldToPixel(tb, scr.x, cssW, cssH, curTime);
       const d = Math.hypot(ix - px, iy - py);
-      if (d <= NOTE_R + 6) candidates.push({ id, beat, x: bx + off.x, y: by + off.y, bx, by, layerId, d });
+      if (d <= NOTE_R + 6) candidates.push({ id, beat, x: scr.x, y: scr.y, bx, by, layerId, d });
     };
     for (const n of chart.notes) {
       consider(n.id, n.beat, n.x, n.y, n.layerId);
@@ -145,10 +148,12 @@ export function useEditor2DPointer(p: UseEditor2DPointerParams) {
           const alreadySelected = selectionStore.getSnapshot().ids.includes(hit.id);
           if (alreadySelected) {
             const selSet = new Set(selectionStore.getSnapshot().ids);
-            const snapshot: Array<{ id: string; beat: number; x: number; y: number; ox: number }> = [];
+            const snapshot: Array<{ id: string; beat: number; x: number; y: number; scrX: number; scrY: number; layerId?: string }> = [];
             const snapUnit = (id: string, beat: number, bx: number, by: number, layerId?: string) => {
               const o = offAt(layerId, beat);
-              snapshot.push({ id, beat, x: bx, y: by, ox: o.x });
+              const scr = { x: 0, y: 0 };
+              applyLayerTransform(bx, by, o, scr);
+              snapshot.push({ id, beat, x: bx, y: by, scrX: scr.x, scrY: scr.y, layerId });
             };
             for (const n of chartRef.current.notes) {
               if (selSet.has(n.id)) snapUnit(n.id, n.beat, n.x, n.y, n.layerId);
@@ -212,7 +217,7 @@ export function useEditor2DPointer(p: UseEditor2DPointerParams) {
       const hitSec = beatToSecondsMultiBpm(hit.beat, bpm, offset, bpmlist);
       dragRef.current = {
         id: hit.id, isNew: false, isScrub: false, isMarquee: false, isMultiDrag: false,
-        offBeat: t - hitSec, offX: worldX - hit.x, y0: hit.by, moved: false,
+        offBeat: t - hitSec, offX: worldX - hit.x, y0: hit.by, scrY0: hit.y, moved: false,
         layerId: hit.layerId, deselectOnClick: wasSelected,
       };
       dragLiveRef.current = { id: hit.id, x: hit.bx, y: hit.by, beat: hit.beat };
@@ -227,12 +232,11 @@ export function useEditor2DPointer(p: UseEditor2DPointerParams) {
     if (placed) {
       const headId = placed.id.split('#')[0];
       const pn = chartRef.current.notes.find((n) => n.id === headId);
-      const placeOy = offAt(pn?.layerId, placed.beat).y;
       dragRef.current = {
         id: placed.id, isNew: true, isScrub: false, isMarquee: false, isMultiDrag: false,
         offBeat: 0, offX: 0, y0: placed.y, moved: false,
         isPlacing: true, placeStartPy: py, placeY: placed.y, placeX: placed.x, placeBeat: placed.beat,
-        placeOy,
+        placeLayerId: pn?.layerId, placeScrX: x,
       };
     }
   };
@@ -260,13 +264,19 @@ export function useEditor2DPointer(p: UseEditor2DPointerParams) {
       const PX_PER_STEP = 20;
       const effDy = dy > 0 ? Math.max(0, dy - DEAD_ZONE) : Math.min(0, dy + DEAD_ZONE);
       const steps = -Math.trunc(effDy / PX_PER_STEP);
-      const oy = drag.placeOy ?? 0;
-      const y = roundCoord(clampDisplayToBaseY((drag.y0 ?? 0) + oy + steps * 0.1, oy));
-      if (y !== drag.placeY) {
-        drag.placeY = y;
+      const placeBeat = drag.placeBeat ?? 0;
+      const off = offAt(drag.placeLayerId, placeBeat);
+      const targetScrY = clampPlaneY(steps * 0.1);
+      const basePos = { x: 0, y: 0 };
+      unapplyLayerTransform(drag.placeScrX ?? 0, targetScrY, off, basePos);
+      const bx = roundCoord(basePos.x);
+      const by = roundCoord(basePos.y);
+      if (by !== drag.placeY || bx !== drag.placeX) {
+        drag.placeX = bx;
+        drag.placeY = by;
         drag.moved = true;
-        dragLiveRef.current = { id: drag.id, x: drag.placeX ?? 0, y, beat: drag.placeBeat ?? 0 };
-        liveDragStore.set({ id: drag.id, x: drag.placeX ?? 0, y, beat: drag.placeBeat ?? 0 });
+        dragLiveRef.current = { id: drag.id, x: bx, y: by, beat: placeBeat };
+        liveDragStore.set({ id: drag.id, x: bx, y: by, beat: placeBeat });
         const now = performance.now();
         if (now - lastCommitRef.current > 90) {
           lastCommitRef.current = now;
@@ -296,12 +306,14 @@ export function useEditor2DPointer(p: UseEditor2DPointerParams) {
       const grabSnap = drag.multiSnapshot.find((s) => s.id === drag.multiGrabId);
       if (!grabSnap) return;
       const dBeat = grabBeat - grabSnap.beat;
-      const dx = grabX - (grabSnap.x + grabSnap.ox);
+      const dx = grabX - grabSnap.scrX;
       drag.moved = true;
       const liveMap = new Map<string, { x: number; y: number; beat: number }>();
+      const basePos = { x: 0, y: 0 };
       for (const s of drag.multiSnapshot) {
-        const nx = roundCoord(clampDisplayToBaseX(s.x + s.ox + dx, s.ox));
-        liveMap.set(s.id, { x: nx, y: s.y, beat: s.beat + dBeat });
+        const nb = s.beat + dBeat;
+        unapplyLayerTransform(clampPlaneX(s.scrX + dx), s.scrY, offAt(s.layerId, nb), basePos);
+        liveMap.set(s.id, { x: roundCoord(basePos.x), y: roundCoord(basePos.y), beat: nb });
       }
       multiLiveRef.current = liveMap;
       for (const [id, pos] of liveMap) {
@@ -313,10 +325,15 @@ export function useEditor2DPointer(p: UseEditor2DPointerParams) {
     if (!drag.id) return;
     const { t, worldX } = pixelToWorld(px, py, w, h, curTime);
     const beat = round9(snap(timeToBeat(t - drag.offBeat, segsRef.current), snapRef.current));
-    const x = roundCoord(clampDisplayToBaseX(snapLaneX(worldX - drag.offX, vlineRef.current), offAt(drag.layerId, beat).x));
+    const targetScrX = clampPlaneX(snapLaneX(worldX - drag.offX, vlineRef.current));
+    const off = offAt(drag.layerId, beat);
+    const basePos = { x: 0, y: 0 };
+    unapplyLayerTransform(targetScrX, drag.scrY0 ?? drag.y0, off, basePos);
+    const x = roundCoord(basePos.x);
+    const y = roundCoord(basePos.y);
     drag.moved = true;
-    dragLiveRef.current = { id: drag.id, x, y: drag.y0, beat };
-    liveDragStore.set({ id: drag.id, x, y: drag.y0, beat });
+    dragLiveRef.current = { id: drag.id, x, y, beat };
+    liveDragStore.set({ id: drag.id, x, y, beat });
     const now = performance.now();
     if (now - lastCommitRef.current > 90) {
       lastCommitRef.current = now;
@@ -369,14 +386,17 @@ export function useEditor2DPointer(p: UseEditor2DPointerParams) {
         const cssW = rect.width;
         const cssH = rect.height;
         const hitIds: string[] = [];
+        const tmpScr = { x: 0, y: 0 };
         for (const n of chart.notes) {
           const tb = beatToSecondsMultiBpm(n.beat, bpm, offset, bpmlist);
-          const { px: ix, py: iy } = worldToPixel(tb, n.x + offAt(n.layerId, n.beat).x, cssW, cssH, curTime);
+          applyLayerTransform(n.x, n.y, offAt(n.layerId, n.beat), tmpScr);
+          const { px: ix, py: iy } = worldToPixel(tb, tmpScr.x, cssW, cssH, curTime);
           if (ix >= x0 && ix <= x1 && iy >= y0 && iy <= y1) hitIds.push(n.id);
           if (n.nodes) {
             n.nodes.forEach((nd, k) => {
               const ctb = beatToSecondsMultiBpm(nd.beat, bpm, offset, bpmlist);
-              const { px: cx, py: cy } = worldToPixel(ctb, nd.x + offAt(n.layerId, nd.beat).x, cssW, cssH, curTime);
+              applyLayerTransform(nd.x, nd.y, offAt(n.layerId, nd.beat), tmpScr);
+              const { px: cx, py: cy } = worldToPixel(ctb, tmpScr.x, cssW, cssH, curTime);
               if (cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1) hitIds.push(`${n.id}#${k + 1}`);
             });
           }

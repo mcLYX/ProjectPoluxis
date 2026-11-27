@@ -10,7 +10,7 @@ import {
   type ChartRuntime,
   type PreparedNote,
 } from '../../utils/chartRuntime';
-import { layerOffsetAt, layerOffsetAtInto, type LayerTree } from '../../utils/layers';
+import { layerOffsetAt, layerOffsetAtInto, applyLayerTransform, unapplyLayerTransform, type LayerTree, type LayerOffset } from '../../utils/layers';
 import {
   beatPlaneColor,
   clampPlaneX,
@@ -68,7 +68,7 @@ export interface CreateRenderTickDeps {
   currentNoteColorRef: React.MutableRefObject<string | null>;
   chartRef: React.MutableRefObject<ChartData>;
   layerTreeRef: React.MutableRefObject<LayerTree | null>;
-  layerOffsRef: React.MutableRefObject<Array<{ x: number; y: number }>>;
+  layerOffsRef: React.MutableRefObject<LayerOffset[]>;
   eventTextRef: React.MutableRefObject<HTMLDivElement | null>;
   currentTextRef: React.MutableRefObject<{
     text: string;
@@ -171,9 +171,9 @@ export interface CreateRenderTickDeps {
   pointerAtDepth: (x: number, y: number, z: number) => { x: number; y: number };
   noteDepthAt: (n: PreparedNote, timeSec: number) => number;
   layerIdxOf: (note: PreparedNote) => number;
-  offOf: (note: PreparedNote) => { x: number; y: number };
-  layerOffAtIdx: (layerIdx: number, t: number) => { x: number; y: number };
-  landingOffOfInto: (note: PreparedNote, out: { x: number; y: number }) => void;
+  offOf: (note: PreparedNote) => LayerOffset;
+  layerOffAtIdx: (layerIdx: number, t: number) => LayerOffset;
+  landingOffOfInto: (note: PreparedNote, out: LayerOffset) => void;
   retireNoteMeshes: (note: PreparedNote) => void;
   getAllNodesEff: (note: PreparedNote) => SlideNodeSnapshot[];
   processSlide: (note: PreparedNote, curTime: number) => void;
@@ -342,6 +342,7 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
         layerOffsetAtInto(layerTree, li, curTime, _layerOffTmp);
         layerOffs[li].x = _layerOffTmp.x;
         layerOffs[li].y = _layerOffTmp.y;
+        layerOffs[li].angle = _layerOffTmp.angle;
       }
     }
 
@@ -445,14 +446,18 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
               dragOff = offOf(dragHead);
             }
           }
-          const dragStoredX = roundCoord(clampedX - dragOff.x);
-          const dragStoredY = roundCoord(clampedY - dragOff.y);
+          const dragStoredTmp = { x: 0, y: 0 };
+          unapplyLayerTransform(clampedX, clampedY, dragOff, dragStoredTmp);
+          const dragStoredX = roundCoord(dragStoredTmp.x);
+          const dragStoredY = roundCoord(dragStoredTmp.y);
           if (multiUnits && multiUnits.length > 0) {
             const grab = multiUnits.find((u) => u.id === multiGrabId) ?? multiUnits[0];
             const grabHead = noteIndexRef.current.get(grab.id.split('#')[0]);
             const grabOff = grabHead ? offOf(grabHead) : ZERO_OFF;
-            const dx = clampedX - (grab.x + grabOff.x);
-            const dy = clampedY - (grab.y + grabOff.y);
+            const grabScr = { x: 0, y: 0 };
+            applyLayerTransform(grab.x, grab.y, grabOff, grabScr);
+            const dx = clampedX - grabScr.x;
+            const dy = clampedY - grabScr.y;
             const shifted = shiftMultiDragUnits(multiUnits, dx, dy, (u) => {
               const head = noteIndexRef.current.get(u.id.split('#')[0]);
               return head ? offOf(head) : ZERO_OFF;
@@ -527,14 +532,16 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
               Math.abs(normalizePlaceBeat(pb) - playheadBeat) > 1e-3;
           }
           const off = offOf(n);
+          const selPos = { x: 0, y: 0 };
+          applyLayerTransform(px, py, off, selPos);
           selGizmo.geometry = selGizmoGeoFor(n.type);
-          selGizmo.position.set(px + off.x, py + off.y, gz + 0.1);
+          selGizmo.position.set(selPos.x, selPos.y, gz + 0.1);
           selGizmo.visible = true;
           (selGizmo.material as THREE.LineBasicMaterial).opacity = 0.9;
           placed = true;
           const el = rendererRef.current?.domElement;
           if (camera && el) {
-            _selScreenProj.set(px + off.x, py + off.y, gz).project(camera);
+            _selScreenProj.set(selPos.x, selPos.y, gz).project(camera);
             const sx = (_selScreenProj.x * 0.5 + 0.5) * el.clientWidth;
             const sy = (1 - (_selScreenProj.y * 0.5 + 0.5)) * el.clientHeight;
             const anchorVisible =
@@ -548,7 +555,7 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
               sy <= el.clientHeight;
             if (anchorVisible) {
               const halfWorld = (TAP_SIZE / 2) * sizeScaleRef.current;
-              _selScreenProj.set(px + off.x + halfWorld, py + off.y, gz).project(camera);
+              _selScreenProj.set(selPos.x + halfWorld, selPos.y, gz).project(camera);
               const edgeX = (_selScreenProj.x * 0.5 + 0.5) * el.clientWidth;
               const rawW = Math.abs(edgeX - sx) * 2;
               const noteW = Number.isFinite(rawW) ? Math.min(400, rawW) : undefined;
@@ -603,9 +610,11 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
           : getScrollDistance(pt, speedPointsRef.current);
         const gz = JUDGE_Z - (noteScrollDist - layerCurDist[n.layerIdx]) * unitPerSecond;
         const off = offOf(n);
+        const gPos = { x: 0, y: 0 };
+        applyLayerTransform(px, py, off, gPos);
         const g = multiGizmos[mi++];
         g.geometry = selGizmoGeoFor(n.type);
-        g.position.set(px + off.x, py + off.y, gz + 0.1);
+        g.position.set(gPos.x, gPos.y, gz + 0.1);
         g.visible = true;
         if (mi >= multiGizmos.length) break;
       }

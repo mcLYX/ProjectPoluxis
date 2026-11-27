@@ -4,8 +4,10 @@ import { SongCard } from './SongCard';
 import { waitForTextSafety } from './SafeTextInput';
 import FloatingActionBar, { ClipboardItem } from './FloatingActionBar';
 import { AccountMenu } from './AccountMenu';
+import { ModsMenu } from './ModsMenu';
 import { ChartData, GameStats } from '../types/game';
 import type { ClearBadge } from '../utils/scoreStore';
+import type { ModsState } from '../modsStore';
 import { getScoreKey } from '../utils/scoreStore';
 import {
   assembleManifest,
@@ -47,7 +49,7 @@ import { specFromSong, downloadSongZip } from '../data/zipExport';
 import { onServersChanged } from '../data/onlineServers';
 import { globalAudio } from '../audio/AudioManager';
 import { useI18n } from '../i18n';
-import { ArrowLeft, Home, ClipboardPaste, Loader2, Tv } from 'lucide-react';
+import { ArrowLeft, Home, ClipboardPaste, Loader2, X } from 'lucide-react';
 
 /** Default accent color used when a beatmap item defines none. */
 const DEFAULT_ACCENT = '#0ea5e9';
@@ -82,6 +84,10 @@ export interface ResultInfo {
   songId: string | null;
   diffName: string | null;
   meta: { title: string; artist: string; difficulty: string; bpm: number };
+  /** 是否因 GOAL 未达成等原因中途结束（未打完谱面即结算）。 */
+  aborted?: boolean;
+  /** 本局生效的 Mod 快照。 */
+  mods?: ModsState;
 }
 
 /* ============================ 开始加载状态模型 ============================
@@ -134,14 +140,12 @@ function loadStageLabel(st: LoadState, t: (key: string) => string): string | nul
 }
 
 interface SongSelectProps {
-  autoPlay: boolean;
   initialState?: SongSelectNavState;
   /** When set, render in result mode: bars hidden, played song's card enlarged with stats. */
   result?: ResultInfo | null;
   onClearResult?: () => void;
   /** Retry for custom (non-manifest) charts. */
   onRetryCustom?: () => void;
-  onToggleAutoPlay: () => void;
   onOpenSettings: () => void;
   onOpenEditor: () => void;
   /** 由卡片发起"编辑谱面/新建谱面"，携带上下文信息。 */
@@ -168,12 +172,10 @@ export interface SongSelectNavState {
 }
 
 export const SongSelect: React.FC<SongSelectProps> = ({
-  autoPlay,
   initialState,
   result = null,
   onClearResult,
   onRetryCustom,
-  onToggleAutoPlay,
   onOpenSettings,
   onOpenEditor,
   onLaunchChartEditor,
@@ -202,12 +204,17 @@ export const SongSelect: React.FC<SongSelectProps> = ({
   const [selectedDifficulties, setSelectedDifficulties] = useState<Record<string, number>>(initialState?.selectedDifficulties ?? {});
   // Inline edit state (card-as-file-manager): the card currently being edited.
   const [editId, setEditId] = useState<string | null>(null);
+  const [creatingDraftId, setCreatingDraftId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<{
     title: string;
     artist: string;
     bpm: number;
     accentColor: string;
     difficulties: DifficultyEntry[];
+    audioFile?: File | null;
+    coverFile?: File | null;
+    coverPreviewUrl?: string | null;
+    openInEditorAfterSave?: boolean;
   } | null>(null);
   // In-memory clipboard for the "move" action (one item at a time).
   const [clipboard, setClipboard] = useState<ClipboardItem | null>(null);
@@ -421,12 +428,9 @@ export const SongSelect: React.FC<SongSelectProps> = ({
   }, [onClearResult]);
 
   const handleExpand = useCallback((id: string) => {
-    // Expanding any card exits result mode and cancels any inline edit.
+    // 创建/修改信息时禁止切换或关闭卡片。
+    if (editId) return;
     if (result) exitResultMode();
-    if (editId) {
-      setEditId(null);
-      setEditDraft(null);
-    }
     setExpandedId(id);
   }, [result, exitResultMode, editId]);
 
@@ -742,13 +746,11 @@ export const SongSelect: React.FC<SongSelectProps> = ({
 
   // Click outside to collapse (in result mode: exit result, keep card expanded)
   const handleContainerClick = useCallback((e: React.MouseEvent) => {
+    // 创建/修改信息时禁止点击空白处关闭或取消卡片。
+    if (editId) return;
     if (e.target === e.currentTarget || (e.target as HTMLElement).dataset.scrollContainer) {
       if (result) {
         exitResultMode();
-      } else if (editId) {
-        // Clicking empty space while editing cancels the inline edit (keeps the card expanded).
-        setEditId(null);
-        setEditDraft(null);
       } else if (expandedId) {
         handleCollapse();
       }
@@ -827,21 +829,31 @@ export const SongSelect: React.FC<SongSelectProps> = ({
     }
   };
 
-  const handleNewAlbum = async (name: string) => {
+  const handleNewAlbum = async () => {
     try {
       const created = await createAlbum({
-        title: name, artist: '', cover: '', accentColor: DEFAULT_ACCENT, basePath: '', songs: [],
+        title: t('fab.newAlbum'), artist: '', cover: '', accentColor: DEFAULT_ACCENT, basePath: '', songs: [],
       });
       if (currentAlbumId) await moveAlbum(null, currentAlbumId, created.id);
-      showToast(t('fab.created'));
+      setCreatingDraftId(created.id);
+      setExpandedId(created.id);
+      setEditId(created.id);
+      setEditDraft({
+        title: created.title,
+        artist: '',
+        bpm: 120,
+        accentColor: created.accentColor ?? DEFAULT_ACCENT,
+        difficulties: [],
+      });
     } catch (err) { console.error(err); }
   };
 
-  const handleNewSong = async (name: string) => {
+  const handleNewSong = async () => {
     try {
       const song: SongItem = {
-        type: 'song', id: generateId('song'), title: name, artist: '', bpm: 120,
+        type: 'song', id: generateId('song'), title: t('fab.newSong'), artist: '', bpm: 120,
         cover: '', accentColor: DEFAULT_ACCENT, audio: '', basePath: '', difficulties: [],
+        source: 'local',
       };
       if (currentAlbumId) {
         await addSong(currentAlbumId, song);
@@ -849,19 +861,31 @@ export const SongSelect: React.FC<SongSelectProps> = ({
         // 根目录直接创建为独立曲目，而不是用同名专辑包裹曲目
         await addSongToRoot(song);
       }
-      showToast(t('fab.created'));
+      setCreatingDraftId(song.id);
+      setExpandedId(song.id);
+      setEditId(song.id);
+      setEditDraft({
+        title: song.title,
+        artist: '',
+        bpm: song.bpm,
+        accentColor: song.accentColor ?? DEFAULT_ACCENT,
+        difficulties: [],
+        openInEditorAfterSave: false,
+      });
     } catch (err) { console.error(err); }
   };
 
   const handleEdit = () => {
     if (!expandedItem) return;
     const it = expandedItem;
+    setCreatingDraftId(null);
     setEditDraft({
       title: it.title,
       artist: it.artist ?? '',
       bpm: it.type === 'song' ? it.bpm : 120,
       accentColor: it.accentColor ?? '',
       difficulties: it.type === 'song' ? it.difficulties.map((d) => ({ ...d })) : [],
+      openInEditorAfterSave: false,
     });
     setEditId(it.id);
   };
@@ -871,6 +895,35 @@ export const SongSelect: React.FC<SongSelectProps> = ({
     value: string | number,
   ) => {
     setEditDraft((prev) => (prev ? { ...prev, [field]: value } : prev));
+  };
+
+  const handleEditPickAudio = (file: File | null) => {
+    setEditDraft((prev) => {
+      if (!prev) return prev;
+      const shouldAutoFill =
+        !!file && (!prev.title.trim() || prev.title.trim() === t('fab.newSong'));
+      return {
+        ...prev,
+        audioFile: file,
+        title: shouldAutoFill ? file.name.replace(/\.[^.]+$/, '') : prev.title,
+      };
+    });
+  };
+
+  const handleEditPickCover = (file: File | null) => {
+    setEditDraft((prev) => {
+      if (!prev) return prev;
+      if (prev.coverPreviewUrl) URL.revokeObjectURL(prev.coverPreviewUrl);
+      return {
+        ...prev,
+        coverFile: file,
+        coverPreviewUrl: file ? URL.createObjectURL(file) : null,
+      };
+    });
+  };
+
+  const handleEditToggleMakeChart = (checked: boolean) => {
+    setEditDraft((prev) => (prev ? { ...prev, openInEditorAfterSave: checked } : prev));
   };
 
   const handleDeleteDifficulty = (index: number) => {
@@ -933,41 +986,90 @@ export const SongSelect: React.FC<SongSelectProps> = ({
     await waitForTextSafety();
     if (!expandedItem || !editDraft) return;
     const it = expandedItem;
+    const draft = editDraft;
+    const wasCreating = creatingDraftId === it.id;
     try {
+      const [audioRef, coverRef] = await Promise.all([
+        draft.audioFile ? storeFile(draft.audioFile) : Promise.resolve(undefined),
+        draft.coverFile ? storeFile(draft.coverFile) : Promise.resolve(undefined),
+      ]);
+      if (draft.coverPreviewUrl) URL.revokeObjectURL(draft.coverPreviewUrl);
       if (it.type === 'album') {
         await updateAlbum(it.id, {
-          title: editDraft.title,
-          artist: editDraft.artist,
-          accentColor: editDraft.accentColor || undefined,
+          title: draft.title,
+          artist: draft.artist,
+          accentColor: draft.accentColor || undefined,
+          ...(coverRef !== undefined ? { cover: coverRef } : {}),
         });
       } else {
+        const nextBpm = Number(draft.bpm) || 120;
+        const patch = {
+          title: draft.title,
+          artist: draft.artist,
+          bpm: nextBpm,
+          accentColor: draft.accentColor || undefined,
+          difficulties: draft.difficulties,
+          ...(audioRef !== undefined ? { audio: audioRef } : {}),
+          ...(coverRef !== undefined ? { cover: coverRef } : {}),
+        };
         // 同一首歌可能同时存在于多个专辑（共用 id）。当前展开的歌曲一定位于
         // 当前视图专辑内，优先以 currentAlbumId 定位父专辑，避免改错副本。
         const albumId = currentAlbumId ?? (await getSongParentAlbumId(it.id));
-        if (albumId)
-          await updateSong(albumId, it.id, {
-            title: editDraft.title,
-            artist: editDraft.artist,
-            bpm: Number(editDraft.bpm) || 120,
-            accentColor: editDraft.accentColor || undefined,
-            difficulties: editDraft.difficulties,
+        if (albumId) await updateSong(albumId, it.id, patch);
+        else await updateSongById(it.id, patch);
+
+        if (draft.openInEditorAfterSave) {
+          const nextAudio = audioRef ?? it.audio;
+          const nextCover = coverRef ?? it.cover;
+          setCreatingDraftId(null);
+          setEditId(null);
+          setEditDraft(null);
+          showToast(t(wasCreating ? 'fab.created' : 'fab.saved'));
+          onLaunchChartEditor({
+            mode: 'new',
+            albumId: currentAlbumId,
+            songId: it.id,
+            songTitle: draft.title,
+            songArtist: draft.artist,
+            bpm: nextBpm,
+            accentColor: draft.accentColor || it.accentColor,
+            source: it.source ?? 'local',
+            audio: nextAudio,
+            storyboard: it.storyboard,
+            selectedDiffIndex: -1,
+            difficultiesCount: draft.difficulties.length,
+            song: { ...it, ...patch, audio: nextAudio, cover: nextCover },
           });
-        else
-          await updateSongById(it.id, {
-            title: editDraft.title,
-            artist: editDraft.artist,
-            bpm: Number(editDraft.bpm) || 120,
-            accentColor: editDraft.accentColor || undefined,
-            difficulties: editDraft.difficulties,
-          });
+          return;
+        }
       }
-      showToast(t('fab.saved'));
+      showToast(t(wasCreating ? 'fab.created' : 'fab.saved'));
     } catch (err) { console.error(err); }
+    setCreatingDraftId(null);
     setEditId(null);
     setEditDraft(null);
   };
 
-  const handleCancelEdit = () => { setEditId(null); setEditDraft(null); };
+  const handleCancelEdit = async () => {
+    if (editDraft?.coverPreviewUrl) URL.revokeObjectURL(editDraft.coverPreviewUrl);
+    const draftId = creatingDraftId;
+    const isDiscardingNew = !!draftId && editId === draftId;
+    const draftItem = isDiscardingNew ? findItemById(draftId) : null;
+    setCreatingDraftId(null);
+    setEditId(null);
+    setEditDraft(null);
+    if (isDiscardingNew && draftItem) {
+      setExpandedId(null);
+      try {
+        if (draftItem.type === 'album') await deleteAlbum(draftItem.id);
+        else {
+          const albumId = currentAlbumId ?? (await getSongParentAlbumId(draftItem.id));
+          if (albumId) await deleteSong(albumId, draftItem.id);
+          else await deleteSongById(draftItem.id);
+        }
+      } catch (err) { console.error(err); }
+    }
+  };
 
   /**
    * 卡片「导出 zip」：把整首本地歌曲打包下载。
@@ -1200,6 +1302,14 @@ export const SongSelect: React.FC<SongSelectProps> = ({
       </div>
       )}
 
+      {/* 创建/修改信息时的变暗遮罩：阻断背景及周围控件交互，仅保留当前编辑卡片与底部保存/取消按钮 */}
+      {editId && (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 z-20 bg-black/60 backdrop-blur-[2px] transition-opacity duration-200"
+        />
+      )}
+
       {/* Card Carousel */}
       {/*
         IMPORTANT: We always render the card list in the SAME flex container,
@@ -1224,7 +1334,7 @@ export const SongSelect: React.FC<SongSelectProps> = ({
         onClick={handleContainerClick}
         className={`
           song-carousel
-          relative z-10 flex-1 flex items-center overflow-x-auto overflow-y-hidden
+          relative ${editId ? 'z-30' : 'z-10'} flex-1 flex items-center overflow-x-auto overflow-y-hidden
           ${result ? 'justify-center' : 'justify-start'}
           gap-6
           py-8
@@ -1317,7 +1427,13 @@ export const SongSelect: React.FC<SongSelectProps> = ({
             // an extra translateY+scale cardFadeIn on top would duplicate the
             // easing curve and cause the old iPhone-SE "overshoot out of
             // viewport" bug.
-            const shouldCenterOnExpanded = justExitedResult && isExpanded;
+            const shouldCenterOnExpanded = (justExitedResult || editId === item.id) && isExpanded;
+
+            const isDimmedSibling = !!editId && editId !== item.id;
+            const cardClass = [
+              siblingSlideIn ? 'slide-in-card' : '',
+              isDimmedSibling ? 'opacity-35 brightness-50 pointer-events-none' : '',
+            ].filter(Boolean).join(' ');
 
             const card = (
               <SongCard
@@ -1335,11 +1451,14 @@ export const SongSelect: React.FC<SongSelectProps> = ({
                 highScoreKey={isCustomResultCard ? undefined : getScoreKey(item.id, item.source)}
                 resultData={hasResultPayload ? result : null}
                 onExitResult={hasResultPayload ? exitResultMode : undefined}
-                className={siblingSlideIn ? 'slide-in-card' : ''}
+                className={cardClass}
                 centerWhenExpanded={shouldCenterOnExpanded}
                 editMode={editId === item.id}
                 editValues={editId === item.id && editDraft ? editDraft : undefined}
                 onEditFieldChange={handleEditFieldChange}
+                onEditPickAudio={handleEditPickAudio}
+                onEditPickCover={handleEditPickCover}
+                onEditToggleMakeChart={handleEditToggleMakeChart}
                 onDeleteDifficulty={handleDeleteDifficulty}
                 onSave={handleSave}
               />
@@ -1359,8 +1478,8 @@ export const SongSelect: React.FC<SongSelectProps> = ({
 
       {/* Bottom Bar (hidden in result mode) */}
       {!result && (
-      <div className="absolute bottom-0 left-0 right-0 z-20 flex flex-wrap items-center justify-between gap-4 py-4 pointer-events-none" style={{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom, 0px))', paddingLeft: 'max(1.5rem, env(safe-area-inset-left, 0px))', paddingRight: 'max(1.5rem, env(safe-area-inset-right, 0px))' }}>
-        <div className="flex items-center gap-4 text-xs text-white/70 pointer-events-auto">
+      <div className={`absolute bottom-0 left-0 right-0 ${editId ? 'z-40' : 'z-20'} flex flex-wrap items-center justify-between gap-4 py-4 pointer-events-none`} style={{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom, 0px))', paddingLeft: 'max(1.5rem, env(safe-area-inset-left, 0px))', paddingRight: 'max(1.5rem, env(safe-area-inset-right, 0px))' }}>
+        <div className={`flex items-center gap-4 text-xs text-white/70 ${editId ? 'opacity-35 pointer-events-none' : 'pointer-events-auto'}`}>
           {/* 左下角账号入口（Auto-Play 左侧）：点击向上展开「设置 / 编辑器 / Lite 版」下拉列表 */}
           <AccountMenu
             placement="bottom-left"
@@ -1368,17 +1487,7 @@ export const SongSelect: React.FC<SongSelectProps> = ({
             onOpenEditor={onOpenEditor}
             onSwitchLite={onSwitchLite}
           />
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={autoPlay}
-              onChange={onToggleAutoPlay}
-              className="accent-cyan-400"
-            />
-            <span className="flex items-center gap-1">
-              <Tv size={14} className="text-amber-400" /> Auto-Play
-            </span>
-          </label>
+          <ModsMenu />
           {syncingOnline && (
             <span className="flex items-center gap-1.5 text-white/60 text-xs font-medium">
               <Loader2 size={13} className="animate-spin text-cyan-300" />
@@ -1422,10 +1531,23 @@ export const SongSelect: React.FC<SongSelectProps> = ({
 
       {toastMsg && (
         <div
-          className="fixed left-1/2 top-6 z-[60] -translate-x-1/2 glass-panel-strong rounded-xl px-4 py-2 text-sm font-semibold text-white/90 animate-fade-in"
-          style={{ pointerEvents: 'none' }}
+          className="fixed left-1/2 top-6 z-[60] -translate-x-1/2 glass-panel-strong rounded-xl pl-4 pr-2.5 py-2 text-sm font-semibold text-white/90 animate-fade-in flex items-center gap-2.5 pointer-events-none"
         >
-          {toastMsg}
+          <span>{toastMsg}</span>
+          <button
+            type="button"
+            onClick={() => {
+              if (toastTimer.current) {
+                window.clearTimeout(toastTimer.current);
+                toastTimer.current = null;
+              }
+              setToastMsg(null);
+            }}
+            aria-label="Close"
+            className="pointer-events-auto p-0.5 rounded-lg text-white/55 hover:text-white hover:bg-white/10 transition cursor-pointer"
+          >
+            <X size={14} />
+          </button>
         </div>
       )}
       </div>{/* /UI 框 */}

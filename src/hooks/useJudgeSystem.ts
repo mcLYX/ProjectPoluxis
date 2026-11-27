@@ -3,6 +3,7 @@ import type { PreparedNote } from '../utils/chartRuntime';
 import { noteHitZ } from '../systems/judge';
 import { calculateNoteScore } from '../utils/scoring';
 import { globalAudio } from '../audio/AudioManager';
+import { isAnswerSoundEnabled } from '../utils/answerSound';
 // 游戏常数统一收敛在 gameplayConstants（单一来源）；SlideRt 类型随 GameCanvas 定义。
 import type { SlideRt } from '../components/GameCanvas';
 import type { JudgeSystemContext } from './judgeContext';
@@ -59,7 +60,7 @@ export const useJudgeSystem = (ctx: JudgeSystemContext, spawnBurst: SpawnBurstFn
     const noScore = note.noScore === true;
     if (!noScore) ctx.judgedCountRef.current++;
     const sc = noScore ? 0 : calculateNoteScore(j, ctx.totalNotesRef.current);
-    if (j !== 'Miss') globalAudio.playHitSound(note.type);
+    if (j !== 'Miss' && !isAnswerSoundEnabled()) globalAudio.playHitSound(note.type);
     // Note color = per-note override, then layer color (inherit / layer events), then chart default.
     const noteColor = ctx.getNoteColor
       ? ctx.getNoteColor(note)
@@ -77,7 +78,8 @@ export const useJudgeSystem = (ctx: JudgeSystemContext, spawnBurst: SpawnBurstFn
       : ctx.getEffectivePos
         ? ctx.getEffectivePos(note)
         : note;
-    spawnBurst(ep.x, ep.y, j, note.type, noteColor, noteZ, note.angle ?? 0);
+    const noteAngle = ctx.getLandingAngle ? ctx.getLandingAngle(note) : (note.angle ?? 0);
+    spawnBurst(ep.x, ep.y, j, note.type, noteColor, noteZ, noteAngle);
     ctx.onJudgementRef.current?.({ id: note.id, type: j, x: ep.x, y: ep.y, deltaT: dtMs, scoreGained: sc, createdAt: performance.now(), noteType: note.type, noScore: noScore || undefined });
     // 音符触发器（§3.4）：判定提交后分发（幂等由 judgedNotesRef 保证每个音符只判一次）。
     ctx.dispatchNoteTrigger?.(note, j);
@@ -99,13 +101,14 @@ export const useJudgeSystem = (ctx: JudgeSystemContext, spawnBurst: SpawnBurstFn
     const noScore = slide.noScore === true;
     if (!noScore) ctx.judgedCountRef.current++;
     const sc = noScore ? 0 : calculateNoteScore(j, ctx.totalNotesRef.current);
-    if (j !== 'Miss') globalAudio.playHitSound('slide');
+    if (j !== 'Miss' && !isAnswerSoundEnabled()) globalAudio.playHitSound('slide');
     const noteColor = ctx.getNoteColor
       ? ctx.getNoteColor(slide)
       : slide.color || ctx.currentNoteColorRef.current || ctx.chartRef.current.metadata.noteColor;
     // Spawn at the slide node's actual z position (see commitJudgement).
     const noteZ = noteHitZ(dtMs, ctx.speedRef.current);
-    const nodeAngle = idx === 0 ? (slide.angle ?? 0) : (slide.resolvedNodes?.[idx - 1]?.angle ?? 0);
+    const rawNodeAngle = idx === 0 ? (slide.angle ?? 0) : (slide.resolvedNodes?.[idx - 1]?.angle ?? 0);
+    const nodeAngle = ctx.getLandingAngle ? ctx.getLandingAngle(slide, idx) : rawNodeAngle;
     // 特效/反馈钉落位：slide 子节点用各自 timeSec 求落点偏移（nx/ny 是嵌入
     // curTime 偏移后的坐标，仅作未注入时的回退）。
     const lp = ctx.getLandingPos ? ctx.getLandingPos(slide, idx) : { x: nx, y: ny };

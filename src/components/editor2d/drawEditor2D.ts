@@ -5,6 +5,7 @@ import type { ChartData, EasingType, EventData, NoteData } from '../../types/gam
 import { beatToSecondsMultiBpm } from '../../utils/beatTime';
 import { easingXY } from '../../utils/easing';
 import { laneStepOf } from '../../utils/editorCoords';
+import { applyLayerTransform, type LayerOffset } from '../../utils/layers';
 import { getWaveformPeaks, peakInRange } from '../../utils/waveform';
 import {
   CHIP_H,
@@ -84,7 +85,7 @@ export interface DrawEditor2DParams {
   marqueeRectRef: { current: MarqueeRect | null };
   caches: DrawCaches;
   worldToPixel: (t: number, worldX: number, w: number, h: number, curTime: number) => { px: number; py: number };
-  offAt: (layerId: string | undefined, beat: number) => { x: number; y: number };
+  offAt: (layerId: string | undefined, beat: number) => LayerOffset;
 }
 
 export function drawEditor2DFrame(p: DrawEditor2DParams): void {
@@ -261,6 +262,7 @@ export function drawEditor2DFrame(p: DrawEditor2DParams): void {
     lastN = lo;
   }
 
+  const tmpPos = { x: 0, y: 0 };
   for (let _k = firstN; _k < lastN; _k++) {
     const n = notes[order[_k]];
     const color = n.color || noteColor;
@@ -268,8 +270,11 @@ export function drawEditor2DFrame(p: DrawEditor2DParams): void {
     const mp = multiPos(n.id);
     const isLive = (dragLive != null && n.id === dragLive.id) || mp != null;
     const headXBase = mp ? mp.x : (dragLive != null && n.id === dragLive.id ? dragLive.x : n.x);
+    const headYBase = mp ? mp.y : (dragLive != null && n.id === dragLive.id ? dragLive.y : n.y);
     const headBeat = mp ? mp.beat : (dragLive != null && n.id === dragLive.id ? dragLive.beat : n.beat);
-    const headX = headXBase + offAt(n.layerId, headBeat).x;
+    const headOff = offAt(n.layerId, headBeat);
+    applyLayerTransform(headXBase, headYBase, headOff, tmpPos);
+    const headX = tmpPos.x;
     let inView = isLive || (headBeat >= winMin && headBeat <= winMax);
     if (!inView && n.nodes && n.nodes.length > 0) {
       for (const nd of n.nodes) {
@@ -277,7 +282,7 @@ export function drawEditor2DFrame(p: DrawEditor2DParams): void {
       }
     }
     if (!inView) continue;
-    items.push({ id: n.id, type: n.type, beat: headBeat, x: headX, color, angle: headAngle });
+    items.push({ id: n.id, type: n.type, beat: headBeat, x: headX, color, angle: headAngle + headOff.angle });
     if (n.nodes && n.nodes.length > 0) {
       const pts = [
         { x: headX, beat: headBeat, easing: n.easing ?? 'linear' },
@@ -286,8 +291,11 @@ export function drawEditor2DFrame(p: DrawEditor2DParams): void {
           const mc = multiPos(childId);
           const liveChild = dragLive != null && childId === dragLive.id ? dragLive : null;
           const cb = mc ? mc.beat : (liveChild ? liveChild.beat : nd.beat);
+          const bx = mc ? mc.x : (liveChild ? liveChild.x : nd.x);
+          const by = mc ? mc.y : (liveChild ? liveChild.y : nd.y);
+          applyLayerTransform(bx, by, offAt(n.layerId, cb), tmpPos);
           return {
-            x: (mc ? mc.x : (liveChild ? liveChild.x : nd.x)) + offAt(n.layerId, cb).x,
+            x: tmpPos.x,
             beat: cb,
             easing: nd.easing ?? n.easing ?? 'linear',
           };
@@ -299,13 +307,17 @@ export function drawEditor2DFrame(p: DrawEditor2DParams): void {
         const mc = multiPos(childId);
         const liveChild = dragLive != null && childId === dragLive.id ? dragLive : null;
         const cb = mc ? mc.beat : (liveChild ? liveChild.beat : nd.beat);
+        const bx = mc ? mc.x : (liveChild ? liveChild.x : nd.x);
+        const by = mc ? mc.y : (liveChild ? liveChild.y : nd.y);
+        const cOff = offAt(n.layerId, cb);
+        applyLayerTransform(bx, by, cOff, tmpPos);
         items.push({
           id: childId,
           type: n.type,
           beat: cb,
-          x: (mc ? mc.x : (liveChild ? liveChild.x : nd.x)) + offAt(n.layerId, cb).x,
+          x: tmpPos.x,
           color,
-          angle: nd.angle ?? headAngle,
+          angle: (nd.angle ?? headAngle) + cOff.angle,
         });
       });
     }

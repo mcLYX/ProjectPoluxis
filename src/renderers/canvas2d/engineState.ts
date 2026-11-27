@@ -2,6 +2,8 @@ import type React from 'react';
 import type { ChartData, EasingType, JudgementFeedback, JudgementType, NoteType } from '../../types/game';
 import type { SpeedPoint } from '../../utils/beatTime';
 import { globalAudio } from '../../audio/AudioManager';
+import { isAnswerSoundEnabled } from '../../utils/answerSound';
+import { applyJudgeOffset } from '../../utils/judgeOffset';
 import { HIT_WINDOW_MS } from '../../gameplayConstants';
 import { calculateNoteScore } from '../../utils/scoring';
 import { EASING_FNS } from '../../utils/easing';
@@ -15,7 +17,9 @@ import {
   buildLayerTree,
   layerOffsetAt,
   layerOffsetAtInto,
+  applyLayerTransform,
   noteLayerIdx,
+  type LayerOffset,
   type LayerTree,
 } from '../../utils/layers';
 import { resolveTriggerEvents, isTriggerEventUnsupported } from '../../shared/triggers';
@@ -124,7 +128,7 @@ export function createEngineState2D(deps: EngineState2DDeps) {
     bgTransEase: 'linear' as EasingType,
     noteColor: '#00f0ff',
     layerTree: null as LayerTree | null,
-    layerOffs: [{ x: 0, y: 0 }] as Array<{ x: number; y: number }>,
+    layerOffs: [{ x: 0, y: 0, angle: 0 }] as LayerOffset[],
   };
 
   let noteLayerCache = new WeakMap<object, number>();
@@ -141,25 +145,26 @@ export function createEngineState2D(deps: EngineState2DDeps) {
     return idx;
   }
 
-  const ZERO_OFF2D = { x: 0, y: 0 };
-  function offOf2D(n: object): { x: number; y: number } {
+  const ZERO_OFF2D: LayerOffset = { x: 0, y: 0, angle: 0 };
+  function offOf2D(n: object): LayerOffset {
     const idx = layerIdxOf2D(n);
     return idx >= 0 && idx < game.layerOffs.length ? game.layerOffs[idx] : ZERO_OFF2D;
   }
 
-  function layerOffAtIdx2D(idx: number, t: number): { x: number; y: number } {
+  function layerOffAtIdx2D(idx: number, t: number): LayerOffset {
     return game.layerTree ? layerOffsetAt(game.layerTree, idx, t) : ZERO_OFF2D;
   }
 
-  function landingOffOf2D(n: { timeSec?: number }): { x: number; y: number } {
+  function landingOffOf2D(n: { timeSec?: number }): LayerOffset {
     const t = typeof n.timeSec === 'number' ? n.timeSec : 0;
     return layerOffAtIdx2D(layerIdxOf2D(n), t);
   }
 
-  function landingOffOf2DInto(n: { timeSec?: number }, out: { x: number; y: number }): void {
+  function landingOffOf2DInto(n: { timeSec?: number }, out: LayerOffset): void {
     if (!game.layerTree) {
       out.x = 0;
       out.y = 0;
+      out.angle = 0;
       return;
     }
     const t = typeof n.timeSec === 'number' ? n.timeSec : 0;
@@ -252,7 +257,7 @@ export function createEngineState2D(deps: EngineState2DDeps) {
     game.runtime = rt;
     game.notes = rt.notes;
     game.layerTree = buildLayerTree(chart);
-    game.layerOffs = game.layerTree.nodes.map(() => ({ x: 0, y: 0 }));
+    game.layerOffs = game.layerTree.nodes.map(() => ({ x: 0, y: 0, angle: 0 }));
     noteLayerCache = new WeakMap();
     noteById.clear();
     for (const nn of rt.notes) noteById.set(nn.id, nn);
@@ -468,12 +473,14 @@ export function createEngineState2D(deps: EngineState2DDeps) {
       slideNodesCache.set(note, nodes);
     }
     const off = offOf2D(note);
-    nodes[0].x = note.x + off.x;
-    nodes[0].y = note.y + off.y;
+    const angRad = off.angle * (Math.PI / 180);
+    applyLayerTransform(note.x, note.y, off, nodes[0]);
+    nodes[0].angle = (note.angle ?? 0) + angRad;
     if (note.resolvedNodes) {
       for (let i = 0; i < note.resolvedNodes.length; i++) {
-        nodes[i + 1].x = note.resolvedNodes[i].x + off.x;
-        nodes[i + 1].y = note.resolvedNodes[i].y + off.y;
+        const rn = note.resolvedNodes[i];
+        applyLayerTransform(rn.x, rn.y, off, nodes[i + 1]);
+        nodes[i + 1].angle = (rn.angle ?? 0) + angRad;
       }
     }
     return nodes;
@@ -544,10 +551,13 @@ export function createEngineState2D(deps: EngineState2DDeps) {
         const nd = allNodes[idx];
         commitJudge(note.id + '#' + idx, j, dtMs);
         if (j !== 'Miss') {
-          globalAudio.playHitSound('slide');
-          const hd = offOf2D(note);
+          if (!isAnswerSoundEnabled()) globalAudio.playHitSound('slide');
+          const rawNode = idx === 0 ? note : note.resolvedNodes?.[idx - 1];
           const lo = layerOffAtIdx2D(layerIdxOf2D(note), nd.timeSec);
-          spawnBurst(nd.x - hd.x + lo.x, nd.y - hd.y + lo.y, j, 'slide', nd.angle);
+          const lp = { x: 0, y: 0 };
+          applyLayerTransform(rawNode ? rawNode.x : note.x, rawNode ? rawNode.y : note.y, lo, lp);
+          const lAng = (rawNode ? (rawNode.angle ?? 0) : (note.angle ?? 0)) + lo.angle * (Math.PI / 180);
+          spawnBurst(lp.x, lp.y, j, 'slide', lAng);
         }
       },
     });
@@ -565,7 +575,10 @@ export function createEngineState2D(deps: EngineState2DDeps) {
 
   function effectivePos2D(n: PreparedNote): { x: number; y: number } {
     const o = offOf2D(n);
-    return o.x === 0 && o.y === 0 ? n : { x: n.x + o.x, y: n.y + o.y };
+    if (o.x === 0 && o.y === 0 && o.angle === 0) return n;
+    const out = { x: 0, y: 0 };
+    applyLayerTransform(n.x, n.y, o, out);
+    return out;
   }
 
   const tapEnv2D: TapHitEnv<PreparedNote> = {
@@ -588,42 +601,50 @@ export function createEngineState2D(deps: EngineState2DDeps) {
     const dec = processTouchCore(note, curTime, game.autoPlay, track, touchEnv2D, tapJudgeDeps);
     if (!dec) return;
     const lo = landingOffOf2D(note);
+    const lp = { x: 0, y: 0 };
+    applyLayerTransform(note.x, note.y, lo, lp);
+    const lAng = (note.angle ?? 0) + lo.angle * (Math.PI / 180);
     if (dec.judgement === 'Miss') {
       commitJudge(
         note.id,
         'Miss',
         dec.dtMs,
-        note.x + lo.x,
-        note.y + lo.y,
+        lp.x,
+        lp.y,
         'touch',
-        note.angle ?? 0,
+        lAng,
       );
       return;
     }
     commitJudge(note.id, dec.judgement, dec.dtMs);
-    globalAudio.playHitSound('touch');
-    spawnBurst(note.x + lo.x, note.y + lo.y, dec.judgement, 'touch', note.angle ?? 0);
+    if (!isAnswerSoundEnabled()) globalAudio.playHitSound('touch');
+    spawnBurst(lp.x, lp.y, dec.judgement, 'touch', lAng);
   }
 
   function processAllNotes(curTime: number): void {
     const win = timeWindow(curTime, -game.renderDist);
+    const judgeTime = applyJudgeOffset(curTime);
     for (let i = win.first; i < win.last; i++) {
       const n = game.notes[i];
       if (n.fake) continue;
       if (n.type === 'slide') {
-        processSlide(n, curTime);
+        processSlide(n, judgeTime);
       } else if (n.type === 'touch') {
-        if (!game.judged[n.id]) processTouchNote(n, curTime);
+        if (!game.judged[n.id]) processTouchNote(n, judgeTime);
       } else {
-        if (!game.autoPlay && !game.judged[n.id] && curTime > n.timeSec + HIT_WINDOW_MS / 1000) {
+        if (!game.autoPlay && !game.judged[n.id] && judgeTime > n.timeSec + HIT_WINDOW_MS / 1000) {
           const lo = landingOffOf2D(n);
-          commitJudge(n.id, 'Miss', 0, n.x + lo.x, n.y + lo.y, 'tap', n.angle ?? 0);
-        } else if (game.autoPlay && !game.judged[n.id] && curTime >= n.timeSec) {
-          const dt = (curTime - n.timeSec) * 1000;
+          const lp = { x: 0, y: 0 };
+          applyLayerTransform(n.x, n.y, lo, lp);
+          commitJudge(n.id, 'Miss', 0, lp.x, lp.y, 'tap', (n.angle ?? 0) + lo.angle * (Math.PI / 180));
+        } else if (game.autoPlay && !game.judged[n.id] && judgeTime >= n.timeSec) {
+          const dt = (judgeTime - n.timeSec) * 1000;
           const lo = landingOffOf2D(n);
+          const lp = { x: 0, y: 0 };
+          applyLayerTransform(n.x, n.y, lo, lp);
           commitJudge(n.id, 'S-Perfect', dt);
-          globalAudio.playHitSound('tap');
-          spawnBurst(n.x + lo.x, n.y + lo.y, 'S-Perfect', 'tap', n.angle ?? 0);
+          if (!isAnswerSoundEnabled()) globalAudio.playHitSound('tap');
+          spawnBurst(lp.x, lp.y, 'S-Perfect', 'tap', (n.angle ?? 0) + lo.angle * (Math.PI / 180));
         }
       }
     }
@@ -677,20 +698,23 @@ export function createEngineState2D(deps: EngineState2DDeps) {
     game.pointers[pid] = { x: w.x, y: w.y, down: true, active: true, type };
     const curTime = game.curTime;
     const tapNotes = getTapNotes();
+    const judgeTime = applyJudgeOffset(curTime);
     const win = timeWindowOf(tapNotes, curTime, -game.renderDist);
     const dec = judgeTapCore(
       tapNotes.slice(win.first, win.last),
       w.x,
       w.y,
-      curTime,
+      judgeTime,
       tapEnv2D,
       tapJudgeDeps,
     );
     if (!dec) return;
     commitJudge(dec.note.id, dec.judgement, dec.dtMs);
-    globalAudio.playHitSound('tap');
+    if (!isAnswerSoundEnabled()) globalAudio.playHitSound('tap');
     const lo = landingOffOf2D(dec.note);
-    spawnBurst(dec.note.x + lo.x, dec.note.y + lo.y, dec.judgement, 'tap', dec.note.angle ?? 0);
+    const lp = { x: 0, y: 0 };
+    applyLayerTransform(dec.note.x, dec.note.y, lo, lp);
+    spawnBurst(lp.x, lp.y, dec.judgement, 'tap', (dec.note.angle ?? 0) + lo.angle * (Math.PI / 180));
   }
 
   function handleReleaseInput(pid: string): void {

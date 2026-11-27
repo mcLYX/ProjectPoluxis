@@ -19,7 +19,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import type { BpmPoint, ChartData, EventData, EventType, NoteData } from '../../types/game';
+import type { BpmPoint, ChartData, ChartMetadata, EventData, EventType, NoteData } from '../../types/game';
 import { beatToSecondsMultiBpm } from '../../utils/beatTime';
 import { cssVars } from '../../utils/style';
 import { TEXT_SAFETY_SCENES } from '../../utils/textSafety';
@@ -345,11 +345,14 @@ export const LayersSectionBody: React.FC<{
 export const EventsSectionBody: React.FC<{
   eventTargetName: string;
   events: EventData[];
+  bpm?: number;
+  offset?: number;
+  bpmlist?: ChartMetadata['bpmlist'];
   onAddEvent: (type: EventType) => void;
   onSeekBeat: (beat: number) => void;
   onUpdateEvent: (id: string, updates: Partial<EventData>) => void;
   onDeleteEvent: (id: string) => void;
-}> = ({ eventTargetName, events, onAddEvent, onSeekBeat, onUpdateEvent, onDeleteEvent }) => {
+}> = ({ eventTargetName, events, bpm, offset, bpmlist, onAddEvent, onSeekBeat, onUpdateEvent, onDeleteEvent }) => {
   const { t } = useI18n();
   return (
     <div className="p-3 space-y-2 border-t border-white/10">
@@ -388,6 +391,9 @@ export const EventsSectionBody: React.FC<{
           <EventRow
             key={evt.id}
             event={evt}
+            bpm={bpm}
+            offset={offset}
+            bpmlist={bpmlist}
             onSeek={() => onSeekBeat(evt.beat)}
             onUpdate={(updates) => onUpdateEvent(evt.id, updates)}
             onDelete={() => onDeleteEvent(evt.id)}
@@ -468,6 +474,8 @@ export const TimingSectionBody: React.FC<{
   onAddBpmPoint: () => void;
   onUpdateBpmPoint: (idx: number, patch: { beat?: number; bpm?: number }) => void;
   onDeleteBpmPoint: (idx: number) => void;
+  onAutoDetectBpm?: () => void;
+  detectingBpm?: boolean;
 }> = ({
   chart,
   snapSubdivision,
@@ -478,6 +486,8 @@ export const TimingSectionBody: React.FC<{
   onAddBpmPoint,
   onUpdateBpmPoint,
   onDeleteBpmPoint,
+  onAutoDetectBpm,
+  detectingBpm,
 }) => {
   const { t } = useI18n();
   return (
@@ -486,6 +496,16 @@ export const TimingSectionBody: React.FC<{
         <div><label className="text-[10px] text-white/50">{t('editor.bpmBase')}</label><NumField value={chart.metadata.bpm} placeholder="120" min={30} max={999} step={1} onCommit={(v) => onUpdateMeta('bpm', v ?? 0)} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 font-mono" /></div>
         <div><label className="text-[10px] text-white/50">{t('editor.offsetSec')}</label><NumField value={chart.metadata.offset} placeholder="0" step="0.01" onCommit={(v) => onUpdateMeta('offset', v ?? 0)} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 font-mono" /></div>
       </div>
+      {onAutoDetectBpm && (
+        <button
+          type="button"
+          onClick={onAutoDetectBpm}
+          disabled={detectingBpm}
+          className="w-full text-[11px] px-2.5 py-1.5 rounded bg-cyan-600/35 hover:bg-cyan-600/60 border border-cyan-400/30 text-cyan-100 font-bold transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+        >
+          {detectingBpm ? t('editor.bpmDetecting') : t('editor.autoDetectBpm')}
+        </button>
+      )}
       <div className="border-t border-white/10 pt-2">
         <div className="flex items-center justify-between mb-2">
           <span className="text-[11px] text-cyan-300 font-bold">{t('editor.bpmChanges')}</span>

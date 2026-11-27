@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import type React from 'react';
 import { globalAudio } from '../audio/AudioManager';
 import type { ResultInfo } from '../components/SongSelect';
@@ -7,8 +7,9 @@ import type { TimingBarHandle, TimingMarker } from '../components/TimingBar';
 import { getPlatform } from '../platform';
 import type { ChartData, GameStats, JudgementFeedback } from '../types/game';
 import { setProgressScale } from '../utils/appHelpers';
-import { calcBadgeFromStats, getAllHighScores, submitScore } from '../utils/scoreStore';
+import { calcBadgeFromStats, getAllHighScores, getHighScore, submitScore } from '../utils/scoreStore';
 import { calculateRank } from '../utils/scoring';
+import { getEffectiveMods, isGoalFailed, isModsRanked, modsStore } from '../modsStore';
 
 export interface UseGameplaySessionParams {
   gameState: 'menu' | 'playing' | 'paused' | 'editor';
@@ -18,6 +19,7 @@ export interface UseGameplaySessionParams {
   setGameTime: React.Dispatch<React.SetStateAction<number>>;
   isPlayTestMode: boolean;
   setIsPlayTestMode: React.Dispatch<React.SetStateAction<boolean>>;
+  isVisualSettingsMode?: boolean;
   currentSongInfo: { songId: string; scoreKey: string; diffName: string } | null;
   autoPlay: boolean;
   currentChart: ChartData;
@@ -49,6 +51,7 @@ export interface UseGameplaySessionParams {
   triggerComboBurst: (combo: number) => void;
   writeHudFromStats: () => void;
   clearPendingAudioStart: () => void;
+  onValidHitDelta?: (dtMs: number) => void;
 }
 
 export function useGameplaySession(p: UseGameplaySessionParams) {
@@ -60,8 +63,8 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
     setGameTime,
     isPlayTestMode,
     setIsPlayTestMode,
+    isVisualSettingsMode = false,
     currentSongInfo,
-    autoPlay,
     currentChart,
     hasCustomAudioRef,
     statsRef,
@@ -91,10 +94,14 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
     triggerComboBurst,
     writeHudFromStats,
     clearPendingAudioStart,
+    onValidHitDelta,
   } = p;
 
   const applyJudgement = useCallback((fb: JudgementFeedback) => {
     if (fb.noScore) return;
+    if (fb.type !== 'Miss' && Number.isFinite(fb.deltaT)) {
+      onValidHitDelta?.(fb.deltaT);
+    }
     const prev = statsRef.current;
     const isHit = fb.type !== 'Miss';
     const newCombo = isHit ? prev.combo + 1 : 0;
@@ -145,7 +152,22 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
     const marker = { id: `${fb.id}-${fb.createdAt}`, dt: fb.deltaT, type: fb.type };
     timingBarRef.current?.push(marker);
     judgeSinkRef.current?.(marker);
-  }, [triggerComboBurst, statsRef, storyboardHostRef, timingBarRef, judgeSinkRef]);
+  }, [triggerComboBurst, statsRef, storyboardHostRef, timingBarRef, judgeSinkRef, onValidHitDelta]);
+
+  const goalFailEndRef = useRef<(() => void) | null>(null);
+
+  const checkGoalFailure = useCallback(() => {
+    if (isPlayTestMode || isVisualSettingsMode || songEndedRef.current || gameStateRef.current !== 'playing') return;
+    const effective = getEffectiveMods(modsStore.getSnapshot(), false, isPlayTestMode);
+    if (effective.goal === 'none') return;
+    const targetHi =
+      effective.goal === 'hi' && currentSongInfo
+        ? (getHighScore(currentSongInfo.scoreKey, currentSongInfo.diffName)?.score ?? 0)
+        : 0;
+    if (isGoalFailed(effective.goal, statsRef.current, targetHi)) {
+      goalFailEndRef.current?.();
+    }
+  }, [isPlayTestMode, isVisualSettingsMode, songEndedRef, gameStateRef, currentSongInfo, statsRef]);
 
   const flushJudgements = useCallback(() => {
     judgementFlushScheduledRef.current = false;
@@ -154,13 +176,16 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
     judgementQueueRef.current = [];
     for (let i = 0; i < q.length; i++) applyJudgement(q[i]);
     writeHudFromStats();
-  }, [applyJudgement, writeHudFromStats, judgementFlushScheduledRef, judgementQueueRef]);
+    checkGoalFailure();
+  }, [applyJudgement, writeHudFromStats, checkGoalFailure, judgementFlushScheduledRef, judgementQueueRef]);
 
   const handleSongEnd = useCallback((immediate = false) => {
-    flushJudgements();
     if (gameState !== 'editor') {
       songEndedRef.current = true;
       setIsSongEnded(true);
+    }
+    flushJudgements();
+    if (gameState !== 'editor') {
 
       const shouldWaitForAudio = !immediate
         && !isPlayTestMode
@@ -193,16 +218,21 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
           if (gameStateRef.current === 'editor') globalAudio.stop();
         }, 1100);
       } else {
-        const badge = calcBadgeFromStats(statsRef.current);
+        const s = statsRef.current;
+        const judgedTotal = s.sPerfectCount + s.perfectCount + s.goodCount + s.missCount;
+        const isIncomplete = s.totalNotes > 0 && judgedTotal < s.totalNotes;
+        const badge = calcBadgeFromStats(s);
+        const runMods = getEffectiveMods(modsStore.getSnapshot(), false, isPlayTestMode);
+        const ranked = isModsRanked(runMods);
         let isNewScore = false;
         let isNewB = false;
-        if (currentSongInfo && !autoPlay) {
-          const result = submitScore(currentSongInfo.scoreKey, currentSongInfo.diffName, statsRef.current);
+        if (currentSongInfo && ranked) {
+          const result = submitScore(currentSongInfo.scoreKey, currentSongInfo.diffName, s);
           isNewScore = result?.isNewScore ?? false;
           isNewB = result?.isNewBadge ?? false;
         }
 
-        if (currentSongInfo && !autoPlay) {
+        if (currentSongInfo && ranked) {
           getPlatform()
             .then((plat) => {
               plat.submitScore({
@@ -233,6 +263,8 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
           songId: currentSongInfo?.songId ?? null,
           diffName: currentSongInfo?.diffName ?? null,
           meta,
+          aborted: isIncomplete || undefined,
+          mods: runMods,
         };
 
         const showResult = () => {
@@ -260,7 +292,8 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
         }
       }
     }
-  }, [gameState, isPlayTestMode, currentSongInfo, autoPlay, currentChart, flushJudgements, clearPendingAudioStart, songEndedRef, setIsSongEnded, hasCustomAudioRef, waitingForAudioRef, setWaitingForAudio, statsRef, setClearBanner, endButtonTimerRef, setShowEndButton, setIsPlayTestMode, setGameState, gameStateRef, setResultInfo, setTransitionPhase, transitionTimerRef]);
+  }, [gameState, isPlayTestMode, currentSongInfo, currentChart, flushJudgements, clearPendingAudioStart, songEndedRef, setIsSongEnded, hasCustomAudioRef, waitingForAudioRef, setWaitingForAudio, statsRef, setClearBanner, endButtonTimerRef, setShowEndButton, setIsPlayTestMode, setGameState, gameStateRef, setResultInfo, setTransitionPhase, transitionTimerRef]);
+  goalFailEndRef.current = () => handleSongEnd(true);
 
   const finishWaitingSong = useCallback(() => {
     if (!waitingForAudioRef.current) return;
@@ -317,8 +350,9 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
       judgementQueueRef.current = [];
       for (let i = 0; i < q.length; i++) applyJudgement(q[i]);
       writeHudFromStats();
+      checkGoalFailure();
     });
-  }, [applyJudgement, writeHudFromStats, judgementQueueRef, judgementFlushScheduledRef]);
+  }, [applyJudgement, writeHudFromStats, checkGoalFailure, judgementQueueRef, judgementFlushScheduledRef]);
 
   const pauseGame = useCallback(() => {
     if (gameStateRef.current !== 'playing' || songEndedRef.current) return;

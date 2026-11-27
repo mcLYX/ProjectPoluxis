@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
-import type { EasingType, EventData, EventType } from '../../types/game';
+import type { ChartMetadata, EasingType, EventData, EventType } from '../../types/game';
+import { beatToSecondsMultiBpm, secondsToBeatMultiBpm } from '../../utils/beatTime';
 import { EASING_TYPES, SCALAR_EASING_TYPES } from '../../utils/easing';
 import { TEXT_SAFETY_SCENES } from '../../utils/textSafety';
 import { useI18n } from '../../i18n';
@@ -10,14 +11,32 @@ import { NumField } from './EditorControls';
 
 export interface EventRowProps {
   event: EventData;
+  bpm?: number;
+  offset?: number;
+  bpmlist?: ChartMetadata['bpmlist'];
   onSeek: () => void;
   onUpdate: (updates: Partial<EventData>) => void;
   onDelete: () => void;
 }
 
-export const EventRow: React.FC<EventRowProps> = ({ event, onSeek, onUpdate, onDelete }) => {
+export const EventRow: React.FC<EventRowProps> = ({ event, bpm = 140, offset = 0, bpmlist, onSeek, onUpdate, onDelete }) => {
   const [expanded, setExpanded] = useState(false);
   const { t } = useI18n();
+
+  const secToBeats = (sec: number): number => {
+    if (!(sec > 0)) return 0;
+    const b0 = event.beat ?? 0;
+    const t0 = beatToSecondsMultiBpm(b0, bpm, offset, bpmlist);
+    const raw = secondsToBeatMultiBpm(t0 + sec, bpm, offset, bpmlist) - b0;
+    return Math.round(raw * 1e6) / 1e6 || 0;
+  };
+  const beatsToSec = (beats: number): number => {
+    if (!(beats > 0)) return 0;
+    const b0 = event.beat ?? 0;
+    const t0 = beatToSecondsMultiBpm(b0, bpm, offset, bpmlist);
+    const s = beatToSecondsMultiBpm(b0 + beats, bpm, offset, bpmlist) - t0;
+    return s > 0 ? s : 0;
+  };
 
   const typeLabel: Record<EventType, string> = {
     speed_change: t('editor.evt.speed'),
@@ -63,16 +82,44 @@ export const EventRow: React.FC<EventRowProps> = ({ event, onSeek, onUpdate, onD
       </div>
       {expanded && (
         <div className="px-2 pb-2 space-y-1.5 border-t border-white/10">
-          <div>
-            <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldBeat')}</label>
-            <NumField
-              value={event.beat}
-              placeholder="0"
-              step="0.25"
-              onCommit={(v) => onUpdate({ beat: v ?? 0 })}
-              className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 text-xs font-mono"
-            />
-          </div>
+          {event.eventType === 'offset_change' ? (
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldBeat')}</label>
+                <NumField
+                  value={event.beat}
+                  placeholder="0"
+                  step="0.25"
+                  onCommit={(v) => onUpdate({ beat: v ?? 0 })}
+                  className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] text-white/50 block mb-0.5">
+                  {t('editor.fieldTransDuration')}
+                </label>
+                <NumField
+                  value={event.duration ?? 0}
+                  placeholder="0"
+                  step="any"
+                  min={0}
+                  onCommit={(v) => onUpdate({ duration: Math.max(0, v ?? 0) })}
+                  className="w-full glass-input border border-white/12 rounded px-2 py-1 text-pink-200 text-xs font-mono"
+                />
+              </div>
+            </div>
+          ) : (
+            <div>
+              <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fieldBeat')}</label>
+              <NumField
+                value={event.beat}
+                placeholder="0"
+                step="0.25"
+                onCommit={(v) => onUpdate({ beat: v ?? 0 })}
+                className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 text-xs font-mono"
+              />
+            </div>
+          )}
           {event.eventType === 'speed_change' && (
             <>
               <div>
@@ -93,11 +140,11 @@ export const EventRow: React.FC<EventRowProps> = ({ event, onSeek, onUpdate, onD
                     {t('editor.fieldSpeedTrans')}
                   </label>
                   <NumField
-                    value={event.duration ?? 0}
+                    value={secToBeats(event.duration ?? 0)}
                     placeholder="0"
                     step="any"
                     min={0}
-                    onCommit={(v) => onUpdate({ duration: Math.max(0, v ?? 0) })}
+                    onCommit={(v) => onUpdate({ duration: beatsToSec(Math.max(0, v ?? 0)) })}
                     className="w-full glass-input border border-white/12 rounded px-2 py-1 text-purple-200 text-xs font-mono"
                   />
                 </div>
@@ -135,11 +182,19 @@ export const EventRow: React.FC<EventRowProps> = ({ event, onSeek, onUpdate, onD
                   {t('editor.fieldDuration')}
                 </label>
                 <NumField
-                  value={event.textDuration}
-                  placeholder="2"
+                  value={
+                    event.textDuration == null
+                      ? undefined
+                      : secToBeats(event.textDuration)
+                  }
+                  placeholder="4"
                   step="0.5"
                   min={0}
-                  onCommit={(v) => onUpdate({ textDuration: v ?? undefined })}
+                  onCommit={(v) =>
+                    onUpdate({
+                      textDuration: v == null ? undefined : beatsToSec(Math.max(0, v)),
+                    })
+                  }
                   className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 text-xs font-mono"
                 />
               </div>
@@ -268,14 +323,13 @@ export const EventRow: React.FC<EventRowProps> = ({ event, onSeek, onUpdate, onD
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="text-[10px] text-white/50 block mb-0.5">
-                    {t('editor.fieldTransDuration')}
+                    {t('editor.fieldOffsetAngle')}
                   </label>
                   <NumField
-                    value={event.duration ?? 0}
+                    value={event.angle ?? 0}
                     placeholder="0"
                     step="any"
-                    min={0}
-                    onCommit={(v) => onUpdate({ duration: Math.max(0, v ?? 0) })}
+                    onCommit={(v) => onUpdate({ angle: v ?? 0 })}
                     className="w-full glass-input border border-white/12 rounded px-2 py-1 text-pink-200 text-xs font-mono"
                   />
                 </div>

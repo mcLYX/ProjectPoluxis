@@ -1,4 +1,5 @@
 import { NOTE_X_RANGE, NOTE_Y_RANGE, type ChartData } from '../types/game';
+import { applyLayerTransform, unapplyLayerTransform } from '../shared/layers';
 import { clamp } from './math';
 
 /**
@@ -262,14 +263,18 @@ export function shiftMultiDragUnits(
   units: MultiDragUnit[],
   dx: number,
   dy: number,
-  offsetOf?: (u: MultiDragUnit) => { x: number; y: number },
+  offsetOf?: (u: MultiDragUnit) => { x: number; y: number; angle?: number },
 ): MultiDragUnit[] {
+  const scr = { x: 0, y: 0 };
+  const base = { x: 0, y: 0 };
   return units.map((u) => {
-    const off = offsetOf ? offsetOf(u) : { x: 0, y: 0 };
+    const off = offsetOf ? offsetOf(u) : { x: 0, y: 0, angle: 0 };
+    applyLayerTransform(u.x, u.y, off, scr);
+    unapplyLayerTransform(clampPlaneX(scr.x + dx), clampPlaneY(scr.y + dy), off, base);
     return {
       id: u.id,
-      x: roundCoord(clampDisplayToBaseX(u.x + off.x + dx, off.x)),
-      y: roundCoord(clampDisplayToBaseY(u.y + off.y + dy, off.y)),
+      x: roundCoord(base.x),
+      y: roundCoord(base.y),
       beat: u.beat,
     };
   });

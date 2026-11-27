@@ -20,7 +20,9 @@
     /* 投影引导 = 落点提示，钉在「最终落位」（base + 音符自己 timeSec 的图层偏移），
      * 不随播放中的整列平移跑动（与完整版一致）。 */
     landingOffOfLiteInto(note, _projOffLite);
-    if (!projectInto(_projP2, note.x + _projOffLite.x, note.y + _projOffLite.y, 0, -1000)) return;
+    var _projPos = { x: 0, y: 0 };
+    applyLayerTransform(note.x, note.y, _projOffLite, _projPos);
+    if (!projectInto(_projP2, _projPos.x, _projPos.y, 0, -1000)) return;
     ctx.save();
     ctx.globalAlpha = po;
     ctx.strokeStyle = color;
@@ -29,7 +31,8 @@
      * degrees, +angle = clockwise) so the player can read the orientation
      * before the note falls. */
     ctx.translate(_projP2.x, _projP2.y);
-    if (note.angle) ctx.rotate(note.angle * Math.PI / 180);
+    var _projAngle = (note.angle || 0) + _projOffLite.angle;
+    if (_projAngle) ctx.rotate(_projAngle * Math.PI / 180);
     if (note.type === 'tap') {
       var sz = TAP_SIZE * view.pxPerUnit * _projP2.scale * vScale;
       ctx.strokeRect(-sz / 2, -sz / 2, sz, sz);
@@ -305,9 +308,11 @@
         if (game.judged[tkey]) continue;
         var tz = noteZPos(note.timeSec, curTime, baseSpeed, note.scrollDist, layerCurDistOf(note));
         var tOff = offOfLite(note);
-        var tp = project(note.x + tOff.x, note.y + tOff.y, tz, spawnLimit);
+        var _tPos = { x: 0, y: 0 };
+        applyLayerTransform(note.x, note.y, tOff, _tPos);
+        var tp = project(_tPos.x, _tPos.y, tz, spawnLimit);
         if (tp) {
-          toDrawNotes.push({ p: tp, kind: note.type, color: nc, noteId: note.id, wx: note.x, wy: note.y, timeSec: note.timeSec, angle: note.angle });
+          toDrawNotes.push({ p: tp, kind: note.type, color: nc, noteId: note.id, wx: note.x, wy: note.y, timeSec: note.timeSec, angle: (note.angle || 0) + tOff.angle });
           /* Landing projection guide at the judge plane. */
           drawProjection(note, nc, vScale, curTime);
         }

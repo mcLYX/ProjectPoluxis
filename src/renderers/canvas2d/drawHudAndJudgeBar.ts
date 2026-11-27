@@ -1,5 +1,5 @@
-import { JUDGEMENT_COLORS } from '../../utils/scoring';
-import { BAND_STOPS, BAR_HEIGHT_PX, markerT, mixWhite, type TimingMarker } from '../../components/timingBarShared';
+import { JUDGEMENT_COLORS, JUDGEMENT_THRESHOLDS } from '../../utils/scoring';
+import { BAR_HEIGHT_PX, buildTimingBandStops, markerT, mixWhite, type TimingMarker } from '../../components/timingBarShared';
 import { rgbaHex } from './typesAndPools';
 import type { ViewMetrics2D } from './drawPrimitives';
 
@@ -68,8 +68,11 @@ export function createHudAndJudgeBar(opts: {
     ctx.restore();
   }
 
+  let lastBandSig = '';
   function getJudgeBarCache(w: number): HTMLCanvasElement | null {
-    if (judgeBarCache && judgeBarCacheW === w) return judgeBarCache;
+    const sig = `${w}|${JUDGEMENT_THRESHOLDS.S_PERFECT}|${JUDGEMENT_THRESHOLDS.PERFECT}|${JUDGEMENT_THRESHOLDS.GOOD}`;
+    if (judgeBarCache && judgeBarCacheW === w && lastBandSig === sig) return judgeBarCache;
+    lastBandSig = sig;
     const c = judgeBarCache ?? document.createElement('canvas');
     c.width = Math.max(1, Math.round(w));
     c.height = BAR_HEIGHT_PX;
@@ -77,7 +80,12 @@ export function createHudAndJudgeBar(opts: {
     if (!g) return null;
     g.clearRect(0, 0, c.width, c.height);
     const lg = g.createLinearGradient(0, 0, c.width, 0);
-    for (let i = 0; i < BAND_STOPS.length; i++) lg.addColorStop(BAND_STOPS[i][0], BAND_STOPS[i][1]);
+    const stops = buildTimingBandStops(
+      JUDGEMENT_THRESHOLDS.S_PERFECT,
+      JUDGEMENT_THRESHOLDS.PERFECT,
+      JUDGEMENT_THRESHOLDS.GOOD,
+    );
+    for (let i = 0; i < stops.length; i++) lg.addColorStop(stops[i][0], stops[i][1]);
     g.fillStyle = lg;
     g.fillRect(0, 0, c.width, c.height);
     g.globalCompositeOperation = 'lighter';

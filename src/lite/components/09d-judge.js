@@ -33,7 +33,10 @@
    * 音符本身，省一次分配。 */
   function _effectivePosLite(n) {
     var o = offOfLite(n);
-    return (o.x === 0 && o.y === 0) ? n : { x: n.x + o.x, y: n.y + o.y };
+    if (o.x === 0 && o.y === 0 && o.angle === 0) return n;
+    var out = { x: 0, y: 0 };
+    applyLayerTransform(n.x, n.y, o, out);
+    return out;
   }
   var _tapEnvLite = {
     getEffectivePos: _effectivePosLite,
@@ -62,25 +65,26 @@
   function getAllSlideNodes(note) {
     var cached = slideViewCache[note.id];
     if (!cached) {
-      cached = [{ x: note.x, y: note.y, timeSec: note.timeSec, scrollDist: note.scrollDist }];
+      cached = [{ x: note.x, y: note.y, timeSec: note.timeSec, scrollDist: note.scrollDist, angle: note.angle || 0 }];
       if (note.resolvedNodes) {
         for (var s = 0; s < note.resolvedNodes.length; s++) {
           var rn = note.resolvedNodes[s];
-          cached.push({ x: rn.x, y: rn.y, timeSec: rn.timeSec, scrollDist: rn.scrollDist });
+          cached.push({ x: rn.x, y: rn.y, timeSec: rn.timeSec, scrollDist: rn.scrollDist, angle: rn.angle || 0 });
         }
       }
       slideViewCache[note.id] = cached;
     }
-    /* 每帧重同步：base + 当前帧图层偏移（与完整版 getAllNodesEff 同构——
-     * 渲染（节点/管线采样/截面/端帽）与判定共用同一份「合成后坐标」）。
+    /* 每帧重同步：图层变换(base)（与完整版 getAllNodesEff 同构——
+     * 渲染（节点/管线采样/截面/端帽）与判定共用同一份「合成后坐标与角度」）。
      * 注意不能直接改写 resolvedNodes 原对象（那是谱面数据），这里全是副本。 */
     var off = offOfLite(note);
-    cached[0].x = note.x + off.x;
-    cached[0].y = note.y + off.y;
+    applyLayerTransform(note.x, note.y, off, cached[0]);
+    cached[0].angle = (note.angle || 0) + off.angle;
     if (note.resolvedNodes) {
       for (var i = 0; i < note.resolvedNodes.length; i++) {
-        cached[i + 1].x = note.resolvedNodes[i].x + off.x;
-        cached[i + 1].y = note.resolvedNodes[i].y + off.y;
+        var rni = note.resolvedNodes[i];
+        applyLayerTransform(rni.x, rni.y, off, cached[i + 1]);
+        cached[i + 1].angle = (rni.angle || 0) + off.angle;
       }
     }
     return cached;
@@ -134,8 +138,9 @@
   function _slideLanding(note, nd) {
     layerOffAtIdxLiteInto(layerIdxOfLite(note), nd.timeSec, _slideLandTmp);
     var hoff = offOfLite(note);
-    _slideLandOut.x = nd.x - hoff.x + _slideLandTmp.x;
-    _slideLandOut.y = nd.y - hoff.y + _slideLandTmp.y;
+    unapplyLayerTransform(nd.x, nd.y, hoff, _slideLandOut);
+    applyLayerTransform(_slideLandOut.x, _slideLandOut.y, _slideLandTmp, _slideLandOut);
+    _slideLandOut.angle = (nd.angle || 0) - hoff.angle + _slideLandTmp.angle;
     return _slideLandOut;
   }
   /* ---------------------------------------------------------------------------
@@ -209,13 +214,13 @@
     var cnd = _slideCurNodes[idx];
     if (j === 'Miss') {
       var lm = _slideLanding(note, cnd);
-      commitJudge(note.id + '#' + idx, 'Miss', dt, lm.x, lm.y, 'slide', cnd.angle);
+      commitJudge(note.id + '#' + idx, 'Miss', dt, lm.x, lm.y, 'slide', lm.angle);
       return;
     }
     commitJudge(note.id + '#' + idx, j, dt);
     audio.playHitSound('slide');
     var lp = _slideLanding(note, cnd);
-    spawnBurst(lp.x, lp.y, j, 'slide', cnd.angle);
+    spawnBurst(lp.x, lp.y, j, 'slide', lp.angle);
   }
 
   /* Per-frame slide judgment — faithful port of GameCanvas.processSlide.
@@ -260,13 +265,16 @@
     if (!dec) return;
     landingOffOfLiteInto(note, _touchOffLite);
     var lo = _touchOffLite; /* 落点 = 自身 timeSec 的图层偏移 */
+    var _tlp = { x: 0, y: 0 };
+    applyLayerTransform(note.x, note.y, lo, _tlp);
+    var _tAng = (note.angle || 0) + lo.angle;
     if (dec.judgement === 'Miss') {
       /* 超窗 Miss：带落点提交，不播音效、不爆花（与抽出前一致）。 */
-      commitJudge(note.id, 'Miss', dec.dtMs, note.x + lo.x, note.y + lo.y, 'touch', note.angle);
+      commitJudge(note.id, 'Miss', dec.dtMs, _tlp.x, _tlp.y, 'touch', _tAng);
       return;
     }
     commitJudge(note.id, dec.judgement, dec.dtMs);
-    audio.playHitSound('touch'); spawnBurst(note.x + lo.x, note.y + lo.y, dec.judgement, 'touch', note.angle);
+    audio.playHitSound('touch'); spawnBurst(_tlp.x, _tlp.y, dec.judgement, 'touch', _tAng);
   }
 
   /* Per-frame judgment pass for ALL notes (slides + touch + tap miss).
@@ -316,12 +324,16 @@
         /* tap: only miss detection here; hits via judgeTapCore on pointerdown */
         if (!game.autoPlay && !game.judged[n.id] && curTime > n.timeSec + HIT_WINDOW_MS / 1000) {
           var lo = landingOffOfLite(n);
-          commitJudge(n.id, 'Miss', 0, n.x + lo.x, n.y + lo.y, 'tap', n.angle);
+          var _mp = { x: 0, y: 0 };
+          applyLayerTransform(n.x, n.y, lo, _mp);
+          commitJudge(n.id, 'Miss', 0, _mp.x, _mp.y, 'tap', (n.angle || 0) + lo.angle);
         } else if (game.autoPlay && !game.judged[n.id] && curTime >= n.timeSec) {
           var dt = (curTime - n.timeSec) * 1000;
           var lo = landingOffOfLite(n);
+          var _ap = { x: 0, y: 0 };
+          applyLayerTransform(n.x, n.y, lo, _ap);
           commitJudge(n.id, 'S-Perfect', dt);
-          audio.playHitSound('tap'); spawnBurst(n.x + lo.x, n.y + lo.y, 'S-Perfect', 'tap', n.angle);
+          audio.playHitSound('tap'); spawnBurst(_ap.x, _ap.y, 'S-Perfect', 'tap', (n.angle || 0) + lo.angle);
         }
       }
     }

@@ -1,4 +1,5 @@
 import type { ChartData } from '../../types/game';
+import { applyLayerTransform, unapplyLayerTransform, type LayerOffset } from '../../utils/layers';
 import { globalAudio } from '../../audio/AudioManager';
 import { secondsToBeatMultiBpm } from '../../utils/beatTime';
 import type { PreparedNote } from '../../utils/chartRuntime';
@@ -44,8 +45,8 @@ export interface InputAndEditor2DDeps {
   worldAtDepth: (wx: number, wy: number, nz: number) => { x: number; y: number };
   noteDepth2D: (n: PreparedNote, timeSec: number) => number;
   layerIdxOf2D: (n: object) => number;
-  offOf2D: (n: object) => { x: number; y: number };
-  layerOffAtIdx2D: (idx: number, t: number) => { x: number; y: number };
+  offOf2D: (n: object) => LayerOffset;
+  layerOffAtIdx2D: (idx: number, t: number) => LayerOffset;
   handleTapInput: (sx: number, sy: number, pid: string, type: string) => void;
   handleReleaseInput: (pid: string) => void;
 }
@@ -138,24 +139,30 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
     let bestDist = Infinity;
     for (const n of notes) {
       const off = offOf2D(n);
+      const scr = { x: 0, y: 0 };
+      applyLayerTransform(n.x, n.y, off, scr);
       const cands =
         n.type === 'slide'
           ? [
-              { id: n.id, x: n.x + off.x, y: n.y + off.y, beat: n.beat, timeSec: n.timeSec, r: 0.7 },
-              ...(n.resolvedNodes ?? []).map((sn, i) => ({
-                id: `${n.id}#${i + 1}`,
-                x: sn.x + off.x,
-                y: sn.y + off.y,
-                beat: sn.beat,
-                timeSec: sn.timeSec,
-                r: 0.7,
-              })),
+              { id: n.id, x: scr.x, y: scr.y, beat: n.beat, timeSec: n.timeSec, r: 0.7 },
+              ...(n.resolvedNodes ?? []).map((sn, i) => {
+                const sScr = { x: 0, y: 0 };
+                applyLayerTransform(sn.x, sn.y, off, sScr);
+                return {
+                  id: `${n.id}#${i + 1}`,
+                  x: sScr.x,
+                  y: sScr.y,
+                  beat: sn.beat,
+                  timeSec: sn.timeSec,
+                  r: 0.7,
+                };
+              }),
             ]
           : [
               {
                 id: n.id,
-                x: n.x + off.x,
-                y: n.y + off.y,
+                x: scr.x,
+                y: scr.y,
                 beat: n.beat,
                 timeSec: n.timeSec,
                 r: n.type === 'tap' ? 0.85 : 0.65,
@@ -391,24 +398,27 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
           const safeY = Number.isFinite(at.y) ? at.y : w.y;
           const cx = roundCoord(clampPlaneX(safeX));
           const cy = roundCoord(clampPlaneY(safeY));
-          let dragOffX = 0;
-          let dragOffY = 0;
+          let dragOff: LayerOffset = { x: 0, y: 0, angle: 0 };
           if (dragHead) {
-            const dragOff = layerOffAtIdx2D(layerIdxOf2D(dragHead), dragT);
-            dragOffX = dragOff.x;
-            dragOffY = dragOff.y;
+            dragOff = layerOffAtIdx2D(layerIdxOf2D(dragHead), dragT);
           }
-          const bx = roundCoord(cx - dragOffX);
-          const by = roundCoord(cy - dragOffY);
+          const basePos = { x: 0, y: 0 };
+          unapplyLayerTransform(cx, cy, dragOff, basePos);
+          const bx = roundCoord(basePos.x);
+          const by = roundCoord(basePos.y);
           if (editorMultiDragUnits && editorMultiDragUnits.length > 0) {
             const grab =
               editorMultiDragUnits.find((u) => u.id === editorMultiDragGrabId) ??
               editorMultiDragUnits[0];
-            const dx = cx - (grab.x + dragOffX);
-            const dy = cy - (grab.y + dragOffY);
+            const grabHead = noteById.get(grab.id.split('#')[0]);
+            const grabOff = grabHead ? offOf2D(grabHead) : { x: 0, y: 0, angle: 0 };
+            const grabScr = { x: 0, y: 0 };
+            applyLayerTransform(grab.x, grab.y, grabOff, grabScr);
+            const dx = cx - grabScr.x;
+            const dy = cy - grabScr.y;
             const shifted = shiftMultiDragUnits(editorMultiDragUnits, dx, dy, (u) => {
               const head = noteById.get(u.id.split('#')[0]);
-              return head ? offOf2D(head) : { x: 0, y: 0 };
+              return head ? offOf2D(head) : { x: 0, y: 0, angle: 0 };
             });
             for (const u of shifted) {
               liveMoveResolvedNote2D(u.id, u.x, u.y);

@@ -48,6 +48,8 @@ export interface TapJudgeDeps {
   withinHitWindow(deltaTMs: number, windowMs: number): boolean;
   /** 由绝对时间误差（毫秒）评定档位；`null` = 落在所有窗口之外。 */
   evaluateJudgement(deltaTMs: number): JudgementType | null;
+  /** 是否把落在 hitWindow 内但低于 Good 档的 Tap 判为 Miss（strict 档 Early/Late Window Miss）。 */
+  missOutsideGrade?: () => boolean;
 }
 
 /** tap 命中检索所需的环境能力（各端注入）。 */
@@ -172,10 +174,16 @@ export function judgeTapCore<TNote extends TapJudgeNote>(
 
   if (!best) return null;
 
-  // 先评档：无档位 = 该 tap 未被消费 → 不合并（见函数头说明）。
+  // 先评档：无档位 = 该 tap 未被消费 → 不合并（strict 档下允许在总窗口内直接判 Miss）。
   var bestDt = (curTime - best.timeSec) * 1000;
   var bestJ = deps.evaluateJudgement(bestDt);
-  if (!bestJ) return null;
+  if (!bestJ) {
+    if (deps.missOutsideGrade && deps.missOutsideGrade()) {
+      bestJ = 'Miss';
+    } else {
+      return null;
+    }
+  }
 
   // 方案二：把被消费 tap 的判定盒合并进同刻其它可命中 tap。
   var bp = env.getEffectivePos(best);

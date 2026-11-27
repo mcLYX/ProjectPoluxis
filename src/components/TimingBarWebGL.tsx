@@ -1,9 +1,9 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { JUDGEMENT_COLORS } from '../utils/scoring';
+import { JUDGEMENT_COLORS, JUDGEMENT_THRESHOLDS } from '../utils/scoring';
 import {
   BAR_HEIGHT_PX,
-  BAND_STOPS,
   X_INSET,
+  buildTimingBandStops,
   hexToRgb,
   markerT,
   type TimingBarHandle,
@@ -232,24 +232,38 @@ export const TimingBarWebGL = forwardRef<TimingBarHandle, { accentColor?: string
       gl.enableVertexAttribArray(aPos);
       gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
 
-      // 语义渐变 → 1D 纹理（断点与 CSS 版同源）
+      // 语义渐变 → 1D 纹理（按当前 JUDGE 档位动态生成）
       const tex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, tex);
       const gc = document.createElement('canvas');
       gc.width = 512;
       gc.height = 1;
       const c2 = gc.getContext('2d');
-      if (c2) {
+      let lastBandSig = '';
+      const syncGradientTexture = () => {
+        if (!c2) return;
+        const sig = `${JUDGEMENT_THRESHOLDS.S_PERFECT}|${JUDGEMENT_THRESHOLDS.PERFECT}|${JUDGEMENT_THRESHOLDS.GOOD}`;
+        if (sig === lastBandSig) return;
+        lastBandSig = sig;
+        const stops = buildTimingBandStops(
+          JUDGEMENT_THRESHOLDS.S_PERFECT,
+          JUDGEMENT_THRESHOLDS.PERFECT,
+          JUDGEMENT_THRESHOLDS.GOOD,
+        );
         const lg = c2.createLinearGradient(0, 0, 512, 0);
-        BAND_STOPS.forEach(([p, c]) => lg.addColorStop(p, c));
+        stops.forEach(([p, c]) => lg.addColorStop(p, c));
+        c2.clearRect(0, 0, 512, 1);
         c2.fillStyle = lg;
         c2.fillRect(0, 0, 512, 1);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, tex);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gc);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      }
+      };
+      syncGradientTexture();
 
       const uTime = gl.getUniformLocation(prog, 'uTime');
       const uGrad = gl.getUniformLocation(prog, 'uGradient');
@@ -285,6 +299,7 @@ export const TimingBarWebGL = forwardRef<TimingBarHandle, { accentColor?: string
       let raf = 0;
       const render = () => {
         raf = requestAnimationFrame(render);
+        syncGradientTexture();
         const now = (performance.now() - startRef.current) / 1000;
 
         if (hitsRef.current.length) {

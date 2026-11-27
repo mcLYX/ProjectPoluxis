@@ -2,7 +2,7 @@ import type { ChartData } from '../../types/game';
 import { SLIDE_HIT_HALF, TAP_SIZE } from '../../gameplayConstants';
 import { easingXY } from '../../utils/easing';
 import { layerDistAt, updateLayerCurDist, type ChartRuntime, type PreparedNote } from '../../utils/chartRuntime';
-import { layerColorAt, layerOffsetAtInto, type LayerTree } from '../../utils/layers';
+import { layerColorAt, layerOffsetAtInto, applyLayerTransform, type LayerOffset, type LayerTree } from '../../utils/layers';
 import { beatPlaneColor, normalizePlaceBeat } from '../../utils/editorCoords';
 import { selectionStore } from '../../selectionStore';
 import { noteAnchorStore } from '../../noteAnchorStore';
@@ -59,7 +59,7 @@ export interface RenderFrame2DDeps {
     judgedCount: number;
     lastNoteTime: number;
     layerTree: LayerTree | null;
-    layerOffs: Array<{ x: number; y: number }>;
+    layerOffs: LayerOffset[];
   };
   getProps: () => {
     isEditorMode?: boolean;
@@ -87,7 +87,7 @@ export interface RenderFrame2DDeps {
     order: Int32Array | null;
   };
   layerIdxOf2D: (n: object) => number;
-  offOf2D: (n: object) => { x: number; y: number };
+  offOf2D: (n: object) => LayerOffset;
   getAllSlideNodes: (note: PreparedNote) => SlideNodeView[];
   noteZPos: (baseSpeed: number, noteDist: number, curDist: number) => number;
   projectInto: (out: P2, nx: number, ny: number, nz: number, spawnLimit: number) => boolean;
@@ -403,14 +403,16 @@ export function createRenderFrame2D(deps: RenderFrame2DDeps): () => void {
         const tz = noteZPos(baseSpeed, note.scrollDist, layerCurDist[note.layerIdx]);
         const off = offOf2D(note);
         const ent = toDrawAt(toDraw.length);
-        if (projectInto(ent.p, note.x + off.x, note.y + off.y, tz, spawnLimit)) {
+        const tpPos = { x: 0, y: 0 };
+        applyLayerTransform(note.x, note.y, off, tpPos);
+        if (projectInto(ent.p, tpPos.x, tpPos.y, tz, spawnLimit)) {
           ent.kind = note.type;
           ent.color = nc;
           ent.id = note.id;
           ent.noteId = note.id;
           ent.nodeIdx = 0;
           ent.isHead = true;
-          ent.angle = note.angle ?? 0;
+          ent.angle = (note.angle ?? 0) + off.angle * (Math.PI / 180);
           toDraw.push(ent);
           drawProjection(note, nc, vScale, curTime);
         }

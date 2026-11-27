@@ -1,5 +1,7 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { BoxSelect, Compass, Copy, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { editorLayoutStore, useEditorLayout } from '../../editorLayoutStore';
 import type {
   ChartData,
   LayerData,
@@ -78,10 +80,10 @@ export interface NoteChainPanelProps {
   setCoordFrame: (v: 'screen' | 'base') => void;
   snapSubdivision: number;
   liveDrag: { id: string; x: number; y: number; beat?: number } | null;
-  toFrameX: (b: number, layerId: string | undefined, beat: number) => number;
-  toFrameY: (b: number, layerId: string | undefined, beat: number) => number;
-  toBaseX: (v: number, layerId: string | undefined, beat: number) => number;
-  toBaseY: (v: number, layerId: string | undefined, beat: number) => number;
+  toFrameX: (b: number, layerId: string | undefined, beat: number, by?: number) => number;
+  toFrameY: (b: number, layerId: string | undefined, beat: number, bx?: number) => number;
+  toBaseX: (v: number, layerId: string | undefined, beat: number, curScreenY?: number) => number;
+  toBaseY: (v: number, layerId: string | undefined, beat: number, curScreenX?: number) => number;
   cycleType: () => void;
   handleModifySelected: (patch: Partial<NoteData>) => void;
   handleDeleteSelected: () => void;
@@ -124,14 +126,18 @@ export const NoteChainPanel: React.FC<NoteChainPanelProps> = ({
   setTriggerEvent,
 }) => {
   const { t } = useI18n();
-  return (
+  useEditorLayout();
+  const zIndex = editorLayoutStore.getZIndex('panel:chain');
+  return createPortal(
     <div
-      className="glass-panel-strong absolute pointer-events-auto border-cyan-400/40 rounded-2xl p-4 text-white z-40 w-[26rem] max-h-[50vh] overflow-y-auto select-none"
+      className="glass-panel-strong fixed pointer-events-auto border-cyan-400/40 rounded-2xl p-4 text-white font-rajdhani w-[26rem] max-h-[50vh] overflow-y-auto select-none"
       style={{
         transform: `translate(${panelPos.x}px, ${panelPos.y}px)`,
         left: '24rem',
         top: '1rem',
+        zIndex,
       }}
+      onPointerDownCapture={() => editorLayoutStore.bringToFront('panel:chain')}
     >
       <div className="flex items-center justify-between mb-3 border-b border-cyan-500/20 pb-2">
         <div className="flex items-center gap-2">
@@ -398,12 +404,21 @@ export const NoteChainPanel: React.FC<NoteChainPanelProps> = ({
             liveDrag && liveDrag.id === selectedNote.id ? liveDrag.x : selectedNote.x,
             selectedNote.layerId,
             selectedNote.beat,
+            liveDrag && liveDrag.id === selectedNote.id ? liveDrag.y : selectedNote.y,
           )}
-          onCommit={(v) =>
-            handleModifySelected({
-              x: toBaseX(v ?? 0, selectedNote.layerId, selectedNote.beat),
-            })
-          }
+          onCommit={(v) => {
+            const bx = liveDrag && liveDrag.id === selectedNote.id ? liveDrag.x : selectedNote.x;
+            const by = liveDrag && liveDrag.id === selectedNote.id ? liveDrag.y : selectedNote.y;
+            const sy = toFrameY(by, selectedNote.layerId, selectedNote.beat, bx);
+            handleModifySelected(
+              coordFrame === 'screen'
+                ? {
+                    x: toBaseX(v ?? 0, selectedNote.layerId, selectedNote.beat, sy),
+                    y: toBaseY(sy, selectedNote.layerId, selectedNote.beat, v ?? 0),
+                  }
+                : { x: toBaseX(v ?? 0, selectedNote.layerId, selectedNote.beat) },
+            );
+          }}
           step={0.1}
           {...(coordFrame === 'screen' ? { min: -2.4, max: 2.4 } : {})}
           placeholder="0"
@@ -414,12 +429,21 @@ export const NoteChainPanel: React.FC<NoteChainPanelProps> = ({
             liveDrag && liveDrag.id === selectedNote.id ? liveDrag.y : selectedNote.y,
             selectedNote.layerId,
             selectedNote.beat,
+            liveDrag && liveDrag.id === selectedNote.id ? liveDrag.x : selectedNote.x,
           )}
-          onCommit={(v) =>
-            handleModifySelected({
-              y: toBaseY(v ?? 0, selectedNote.layerId, selectedNote.beat),
-            })
-          }
+          onCommit={(v) => {
+            const bx = liveDrag && liveDrag.id === selectedNote.id ? liveDrag.x : selectedNote.x;
+            const by = liveDrag && liveDrag.id === selectedNote.id ? liveDrag.y : selectedNote.y;
+            const sx = toFrameX(bx, selectedNote.layerId, selectedNote.beat, by);
+            handleModifySelected(
+              coordFrame === 'screen'
+                ? {
+                    x: toBaseX(sx, selectedNote.layerId, selectedNote.beat, v ?? 0),
+                    y: toBaseY(v ?? 0, selectedNote.layerId, selectedNote.beat, sx),
+                  }
+                : { y: toBaseY(v ?? 0, selectedNote.layerId, selectedNote.beat) },
+            );
+          }}
           step={0.1}
           {...(coordFrame === 'screen' ? { min: -1.5, max: 1.5 } : {})}
           placeholder="0"
@@ -472,20 +496,42 @@ export const NoteChainPanel: React.FC<NoteChainPanelProps> = ({
               className="col-span-3 glass-input border border-white/12 rounded px-1.5 py-0.5 text-cyan-300 w-full placeholder:text-white/25"
             />
             <NumField
-              value={toFrameX(cl ? cl.x : sn.x, selectedNote.layerId, sn.beat)}
-              onCommit={(v) =>
-                handlePatchSlideNode(i, { x: toBaseX(v ?? 0, selectedNote.layerId, sn.beat) })
-              }
+              value={toFrameX(cl ? cl.x : sn.x, selectedNote.layerId, sn.beat, cl ? cl.y : sn.y)}
+              onCommit={(v) => {
+                const bx = cl ? cl.x : sn.x;
+                const by = cl ? cl.y : sn.y;
+                const sy = toFrameY(by, selectedNote.layerId, sn.beat, bx);
+                handlePatchSlideNode(
+                  i,
+                  coordFrame === 'screen'
+                    ? {
+                        x: toBaseX(v ?? 0, selectedNote.layerId, sn.beat, sy),
+                        y: toBaseY(sy, selectedNote.layerId, sn.beat, v ?? 0),
+                      }
+                    : { x: toBaseX(v ?? 0, selectedNote.layerId, sn.beat) },
+                );
+              }}
               step={0.1}
               {...(coordFrame === 'screen' ? { min: -2.4, max: 2.4 } : {})}
               placeholder="0"
               className="col-span-3 glass-input border border-white/12 rounded px-1.5 py-0.5 text-cyan-300 w-full placeholder:text-white/25"
             />
             <NumField
-              value={toFrameY(cl ? cl.y : sn.y, selectedNote.layerId, sn.beat)}
-              onCommit={(v) =>
-                handlePatchSlideNode(i, { y: toBaseY(v ?? 0, selectedNote.layerId, sn.beat) })
-              }
+              value={toFrameY(cl ? cl.y : sn.y, selectedNote.layerId, sn.beat, cl ? cl.x : sn.x)}
+              onCommit={(v) => {
+                const bx = cl ? cl.x : sn.x;
+                const by = cl ? cl.y : sn.y;
+                const sx = toFrameX(bx, selectedNote.layerId, sn.beat, by);
+                handlePatchSlideNode(
+                  i,
+                  coordFrame === 'screen'
+                    ? {
+                        x: toBaseX(sx, selectedNote.layerId, sn.beat, v ?? 0),
+                        y: toBaseY(v ?? 0, selectedNote.layerId, sn.beat, sx),
+                      }
+                    : { y: toBaseY(v ?? 0, selectedNote.layerId, sn.beat) },
+                );
+              }}
               step={0.1}
               {...(coordFrame === 'screen' ? { min: -1.5, max: 1.5 } : {})}
               placeholder="0"
@@ -534,7 +580,8 @@ export const NoteChainPanel: React.FC<NoteChainPanelProps> = ({
       >
         <Plus size={13} /> {t('editor.appendNode')}
       </button>
-    </div>
+    </div>,
+    document.body,
   );
 };
 
@@ -615,14 +662,18 @@ export const BatchEditPanel: React.FC<BatchEditPanelProps> = ({
     { value: 'intersect', label: t('editor.mmIntersect') },
   ];
 
-  return (
+  useEditorLayout();
+  const zIndex = editorLayoutStore.getZIndex('panel:batch');
+  return createPortal(
     <div
-      className="glass-panel-strong absolute pointer-events-auto border-amber-400/40 rounded-2xl p-4 text-white z-40 w-[24rem] select-none"
+      className="glass-panel-strong fixed pointer-events-auto border-amber-400/40 rounded-2xl p-4 text-white font-rajdhani w-[24rem] select-none"
       style={{
         transform: `translate(${panelPos.x}px, ${panelPos.y}px)`,
         left: '24rem',
         top: '1rem',
+        zIndex,
       }}
+      onPointerDownCapture={() => editorLayoutStore.bringToFront('panel:batch')}
     >
       <div className="flex items-center justify-between mb-3 border-b border-amber-500/20 pb-2">
         <div className="flex items-center gap-2">
@@ -725,6 +776,7 @@ export const BatchEditPanel: React.FC<BatchEditPanelProps> = ({
           />
         </div>
       )}
-    </div>
+    </div>,
+    document.body,
   );
 };

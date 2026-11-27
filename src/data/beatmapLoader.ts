@@ -117,11 +117,12 @@ export async function loadChartForDifficulty(
  * 纯净名称与等级数字。无 Lv 后缀时等级记为 0（即不强制显示等级）。
  */
 export function parseDifficultyMeta(raw: string): { name: string; level: number } {
-  const m = raw.match(/\s*[Ll]v\.?\s*(\d+(?:\.\d+)?)\s*$/);
+  const trimmed = raw.trim();
+  const m = trimmed.match(/\s*[Ll]v\.?\s*(\d+(?:\.\d+)?)\s*$/);
   if (m) {
-    return { name: raw.slice(0, m.index).trim(), level: Number(m[1]) };
+    return { name: trimmed.slice(0, m.index).trim(), level: Number(m[1]) };
   }
-  return { name: raw, level: 0 };
+  return { name: trimmed, level: 0 };
 }
 
 export function resolveBeatmapUrl(url?: string): string {

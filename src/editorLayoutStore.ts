@@ -16,7 +16,7 @@ import { clampFloatingPos } from './utils/chartHistory';
  */
 
 export type EditorSectionKey =
-  | 'view' | 'tools' | 'playtest' | 'layers' | 'events' | 'rules'
+  | 'view' | 'tools' | 'brainwave' | 'playtest' | 'layers' | 'events' | 'rules'
   | 'metadata' | 'timing' | 'batch' | 'importExport' | 'extraContent' | 'history';
 
 export interface FloatingPos { x: number; y: number }
@@ -26,12 +26,15 @@ export interface EditorLayoutState {
   floating: Partial<Record<EditorSectionKey, FloatingPos>>;
   /** 拖拽时是否处于「最左侧可收回」热区（用于显示吸附提示条）。 */
   dockHint: boolean;
+  /** 浮窗的全局叠放顺序（末尾为最上层），统一管理侧栏浮窗与检查器浮窗。 */
+  zOrder: string[];
 }
 
 export const DOCK_EDGE_PX = 24;
+export const FLOATING_Z_BASE = 32;
 
 /** 每个页面会话都从「全部停靠」开始。 */
-const INITIAL: EditorLayoutState = { floating: {}, dockHint: false };
+const INITIAL: EditorLayoutState = { floating: {}, dockHint: false, zOrder: [] };
 
 let state: EditorLayoutState = INITIAL;
 const listeners = new Set<() => void>();
@@ -48,23 +51,47 @@ export const editorLayoutStore = {
     return () => { listeners.delete(cb); };
   },
 
-  /** 浮出模块（pointerup 时提交最终位置）。 */
+  /** 浮出模块（pointerup 时提交最终位置，并置顶）。 */
   setFloating(key: EditorSectionKey, pos: FloatingPos): void {
     const w = typeof window === 'undefined' ? 1280 : window.innerWidth;
     const h = typeof window === 'undefined' ? 720 : window.innerHeight;
     const clamped = clampFloatingPos(pos.x, pos.y, w, h);
-    setState({ floating: { ...state.floating, [key]: clamped }, dockHint: false });
+    const id = `section:${key}`;
+    const zOrder = state.zOrder[state.zOrder.length - 1] === id
+      ? state.zOrder
+      : [...state.zOrder.filter((x) => x !== id), id];
+    setState({ floating: { ...state.floating, [key]: clamped }, dockHint: false, zOrder });
   },
 
   /** 收回侧栏（拖到屏幕最左侧，或点浮窗的收回按钮）。 */
   setDocked(key: EditorSectionKey): void {
+    const id = `section:${key}`;
     if (!(key in state.floating)) {
       if (state.dockHint) setState({ ...state, dockHint: false });
       return;
     }
     const floating = { ...state.floating };
     delete floating[key];
-    setState({ floating, dockHint: false });
+    setState({
+      floating,
+      dockHint: false,
+      zOrder: state.zOrder.filter((x) => x !== id),
+    });
+  },
+
+  /** 将指定浮窗置顶（已在最上层时忽略，避免多余重渲染）。 */
+  bringToFront(id: string): void {
+    if (state.zOrder[state.zOrder.length - 1] === id) return;
+    setState({
+      ...state,
+      zOrder: [...state.zOrder.filter((x) => x !== id), id],
+    });
+  },
+
+  /** 获取浮窗当前的 z-index（处于 32..46 区间，不遮挡 z-50 的全局模态框）。 */
+  getZIndex(id: string, base = FLOATING_Z_BASE): number {
+    const idx = state.zOrder.indexOf(id);
+    return idx >= 0 ? base + idx : base;
   },
 
   /** 拖拽过程中的热区提示；相同值不发通知。 */

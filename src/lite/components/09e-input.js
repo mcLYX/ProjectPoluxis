@@ -37,7 +37,9 @@
      * （与完整版及本文件 touch/slide 的落位口径一致）——漏掉会让命中的环出现在 base 处，
      * 与渲染中的音符（base+offset）错位。 */
     var lo = landingOffOfLite(dec.note);
-    audio.playHitSound('tap'); spawnBurst(dec.note.x + lo.x, dec.note.y + lo.y, dec.judgement, 'tap', dec.note.angle);
+    var _lp = { x: 0, y: 0 };
+    applyLayerTransform(dec.note.x, dec.note.y, lo, _lp);
+    audio.playHitSound('tap'); spawnBurst(_lp.x, _lp.y, dec.judgement, 'tap', (dec.note.angle || 0) + lo.angle);
   }
   function handleMoveInput(sx, sy, pid, type) {
     if (game.state !== STATE.PLAYING) return;

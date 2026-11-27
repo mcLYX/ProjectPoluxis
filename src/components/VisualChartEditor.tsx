@@ -1,9 +1,11 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
+import { editorLayoutStore, useEditorLayout } from '../editorLayoutStore';
 import { GlassDropdown } from './GlassDropdown';
 import { ChartData, NoteData, NoteType, SlideNodeData, NOTE_X_RANGE, NOTE_Y_RANGE, NoteTrigger, TriggerAction } from '../types/game';
 import { exportChartJson } from '../utils/chartParser';
 import { countPlayableNotes, getMaxBeat, beatToSecondsMultiBpm, extractSpeedPoints } from '../utils/beatTime';
-import { buildLayerTree, layerOffsetAt, noteLayerIdx, layerSpeedTimeline } from '../utils/layers';
+import { buildLayerTree, layerOffsetAt, applyLayerTransform, unapplyLayerTransform, noteLayerIdx, layerSpeedTimeline } from '../utils/layers';
 import { isFreeSnap, roundCoord } from '../utils/editorCoords';
 import { runBatchOp, resolveSelectedUnits, type BatchOp, type SelectedUnit } from '../utils/batchOps';
 import {
@@ -25,6 +27,7 @@ import {
   Layers,
   Paperclip,
   History,
+  Sparkles,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { lintDsl } from '../utils/editorRules';
@@ -51,6 +54,8 @@ import {
   type OffsetIssue,
 } from './editor/chartIntegrity';
 import { useEditorMutations } from './editor/useEditorMutations';
+import { BrainwaveSectionBody } from './editor/BrainwaveSectionBody';
+import type { BrainwaveOptions, BrainwaveResolvedSummary } from '../audio/brainwaveGenerator';
 import {
   NoteChainPanel,
   BatchEditPanel,
@@ -155,6 +160,14 @@ interface VisualChartEditorProps {
   onSetNoteSpeed: (n: number) => void;
   /** 统一导入入口：音频 / JSON / zip 的类型识别与后续弹窗由 App 负责。 */
   onImportFile: (file: File) => Promise<void>;
+  onAutoDetectBpm?: () => void;
+  detectingBpm?: boolean;
+  hasAudio?: boolean;
+  audioDurationSec?: number;
+  generatingBrainwave?: boolean;
+  onGenerateBrainwave?: (
+    req: Omit<BrainwaveOptions, 'layerId'> & { replaceInRange: boolean },
+  ) => Promise<BrainwaveResolvedSummary | null>;
   onExitEditor: () => void;
   /** 保存到本地：将当前谱面写入本地库（覆盖原谱面或存入 Editor 专辑）。 */
   onSaveToLocal?: () => void;
@@ -232,6 +245,12 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
   noteSpeed,
   onSetNoteSpeed,
   onImportFile,
+  onAutoDetectBpm,
+  detectingBpm,
+  hasAudio = false,
+  audioDurationSec = 0,
+  generatingBrainwave = false,
+  onGenerateBrainwave,
   onExitEditor,
   onSaveToLocal,
   onAttachMedia,
@@ -280,6 +299,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
   const [sectionOpen, setSectionOpen] = useState({
     view: true,
     tools: true,
+    brainwave: false,
     playtest: false,
     layers: false,
     events: false,
@@ -321,16 +341,28 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     return layerOffsetAt(layerTreeNow, noteLayerIdx(layerTreeNow, { layerId }), t);
   };
 
-  /** base → 面板显示值（屏幕参考系下加该单位自己时刻的合成偏移）。 */
-  const toFrameX = (b: number, layerId: string | undefined, beat: number) =>
-    coordFrame === 'base' ? b : b + chainOffsetAt(layerId, beat).x;
-  const toFrameY = (b: number, layerId: string | undefined, beat: number) =>
-    coordFrame === 'base' ? b : b + chainOffsetAt(layerId, beat).y;
-  /** 面板输入 → base（屏幕参考系下减去偏移；与放置同口径：全精度，仅抹浮点噪声）。 */
-  const toBaseX = (v: number, layerId: string | undefined, beat: number) =>
-    roundCoord(v - (coordFrame === 'screen' ? chainOffsetAt(layerId, beat).x : 0));
-  const toBaseY = (v: number, layerId: string | undefined, beat: number) =>
-    roundCoord(v - (coordFrame === 'screen' ? chainOffsetAt(layerId, beat).y : 0));
+  /** base → 面板显示值（屏幕参考系下应用该单位自己时刻的图层变换）。 */
+  const toFramePos = (bx: number, by: number, layerId: string | undefined, beat: number) => {
+    if (coordFrame === 'base') return { x: bx, y: by };
+    const out = { x: 0, y: 0 };
+    applyLayerTransform(bx, by, chainOffsetAt(layerId, beat), out);
+    return { x: roundCoord(out.x) || 0, y: roundCoord(out.y) || 0 };
+  };
+  const toFrameX = (bx: number, layerId: string | undefined, beat: number, by = 0) =>
+    toFramePos(bx, by, layerId, beat).x;
+  const toFrameY = (by: number, layerId: string | undefined, beat: number, bx = 0) =>
+    toFramePos(bx, by, layerId, beat).y;
+  /** 面板输入 → base（屏幕参考系下逆变换；与放置同口径：全精度，仅抹浮点噪声）。 */
+  const toBasePos = (sx: number, sy: number, layerId: string | undefined, beat: number) => {
+    if (coordFrame === 'base') return { x: roundCoord(sx), y: roundCoord(sy) };
+    const out = { x: 0, y: 0 };
+    unapplyLayerTransform(sx, sy, chainOffsetAt(layerId, beat), out);
+    return { x: roundCoord(out.x), y: roundCoord(out.y) };
+  };
+  const toBaseX = (v: number, layerId: string | undefined, beat: number, curScreenY = 0) =>
+    toBasePos(v, curScreenY, layerId, beat).x;
+  const toBaseY = (v: number, layerId: string | undefined, beat: number, curScreenX = 0) =>
+    toBasePos(curScreenX, v, layerId, beat).y;
   // 最新谱面引用：偏移复检在防抖回调里执行，不能闭包捕获旧的 chart。
   const chartRef = useRef(chart);
   chartRef.current = chart;
@@ -612,6 +644,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
       else handleModifySelected(p as Partial<NoteData>);
     };
     const scr = coordFrame === 'screen';
+    const framePos = toFramePos(rawX, rawY, selectedNote.layerId, unitBeat);
     return (
       <NoteFloatingToolbar
         /* 切换选中单位时重挂载：丢弃输入框里属于上一个音符的草稿值 */
@@ -619,8 +652,8 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
         viewMode={viewMode}
         selectedId={selectedNoteId ?? ''}
         beat={shownBeat}
-        x={toFrameX(rawX, selectedNote.layerId, unitBeat)}
-        y={toFrameY(rawY, selectedNote.layerId, unitBeat)}
+        x={framePos.x}
+        y={framePos.y}
         angle={(child ? child.angle : selectedNote.angle) ?? null}
         easing={(child ? child.easing : selectedNote.easing) ?? 'default'}
         inheritedEasing={child ? selectedNote.easing : undefined}
@@ -632,8 +665,8 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
         minY={scr ? Y_MIN : undefined}
         maxY={scr ? Y_MAX : undefined}
         onBeat={(v) => patch({ beat: v ?? 0 })}
-        onX={(v) => patch({ x: toBaseX(v ?? 0, selectedNote.layerId, unitBeat) })}
-        onY={(v) => patch({ y: toBaseY(v ?? 0, selectedNote.layerId, unitBeat) })}
+        onX={(v) => patch(scr ? toBasePos(v ?? 0, framePos.y, selectedNote.layerId, unitBeat) : { x: roundCoord(v ?? 0) })}
+        onY={(v) => patch(scr ? toBasePos(framePos.x, v ?? 0, selectedNote.layerId, unitBeat) : { y: roundCoord(v ?? 0) })}
         onAngle={(v) => patch({ angle: v ?? undefined })}
         onEasing={(v) => patch({ easing: v === 'default' ? undefined : v })}
         onColor={(v) => handleModifySelected({ color: v })}
@@ -963,6 +996,23 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
               )}
             </div>
 
+            {/* === Brainwave Section（脑电波写谱） === */}
+            <div className={sectionClass}>
+              <button onClick={() => toggleSection('brainwave')} className={sectionHeaderClass}>
+                <span className="flex items-center gap-1.5"><Sparkles size={12} /> {t('editor.brainwave.title')}</span>
+                <span className="text-cyan-300/80">{sectionOpen.brainwave ? '−' : '+'}</span>
+              </button>
+              {sectionOpen.brainwave && (
+                <BrainwaveSectionBody
+                  chart={chart}
+                  hasAudio={hasAudio}
+                  audioDurationSec={audioDurationSec}
+                  generating={generatingBrainwave}
+                  onGenerate={onGenerateBrainwave}
+                />
+              )}
+            </div>
+
             {/* === Play Test Section === */}
             <div className={sectionClass}>
               <button onClick={() => toggleSection('playtest')} className={sectionHeaderClass}>
@@ -1002,6 +1052,9 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                 <EventsSectionBody
                   eventTargetName={eventTargetName}
                   events={getEvents()}
+                  bpm={chart.metadata.bpm}
+                  offset={chart.metadata.offset || 0}
+                  bpmlist={chart.metadata.bpmlist}
                   onAddEvent={handleAddEvent}
                   onSeekBeat={onSeekBeat}
                   onUpdateEvent={handleUpdateEvent}
@@ -1051,6 +1104,8 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                   onAddBpmPoint={handleAddBpmPoint}
                   onUpdateBpmPoint={handleUpdateBpmPoint}
                   onDeleteBpmPoint={handleDeleteBpmPoint}
+                  onAutoDetectBpm={onAutoDetectBpm}
+                  detectingBpm={detectingBpm}
                 />
               )}
             </div>
@@ -1185,14 +1240,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
         />
       )}
       {/* 3. Draggable & Semi-Transparent Right Scrub & Snap Panel */}
-      <div
-        className="glass-panel absolute pointer-events-auto border-white/15 rounded-2xl p-2.5 flex flex-col items-center gap-2 z-30 transition-colors select-none"
-        style={{
-          transform: `translate(${snappingPos.x}px, ${snappingPos.y}px)`,
-          right: '1rem',
-          top: '25%',
-        }}
-      >
+      <FloatingSnappingPortal snappingPos={snappingPos}>
         <div
           onPointerDown={onSnapPointerDown}
           className="w-full h-3 flex items-center justify-center text-cyan-400/40 hover:text-cyan-400 active:text-cyan-300 cursor-grab active:cursor-grabbing border-b border-white/10 pb-1 select-none animate-pulse shrink-0"
@@ -1253,7 +1301,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
           ▼ +
         </button>
         </>)}</LiveBeatGate>
-      </div>
+      </FloatingSnappingPortal>
 
       {/* 4. Bottom Timeline Scrub Bar (Adjusts left offset based on expanded sidebar state to avoid overlap) */}
       {/* 左偏移用内联样式而非 left-[21rem] 任意值类：避免 Tailwind JIT 未编译
@@ -1281,6 +1329,29 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
         </div>
       </div>
     </div>
+  );
+};
+
+const FloatingSnappingPortal: React.FC<{
+  snappingPos: { x: number; y: number };
+  children: React.ReactNode;
+}> = ({ snappingPos, children }) => {
+  useEditorLayout();
+  const zIndex = editorLayoutStore.getZIndex('panel:snapping');
+  return createPortal(
+    <div
+      className="glass-panel fixed pointer-events-auto border-white/15 rounded-2xl p-2.5 flex flex-col items-center gap-2 font-rajdhani transition-colors select-none"
+      style={{
+        transform: `translate(${snappingPos.x}px, ${snappingPos.y}px)`,
+        right: '1rem',
+        top: '25%',
+        zIndex,
+      }}
+      onPointerDownCapture={() => editorLayoutStore.bringToFront('panel:snapping')}
+    >
+      {children}
+    </div>,
+    document.body,
   );
 };
 

@@ -104,7 +104,7 @@ export async function deleteAlbum(id: string): Promise<void> {
   if (album) {
     const refs = collectRefs(album);
     // 专辑内的歌曲可能与其它专辑共享 idb:// 文件；仅删除不再被引用的文件。
-    await deleteRefsSafely(refs, albums);
+    await deleteRefsSafely(refs, albums, undefined, new Set([id]));
   }
   await mutateLibrary((al) => removeAlbumFromTree(al, id) as AlbumItem[]);
 }
@@ -482,40 +482,62 @@ export async function downloadSongToLibrary(song: SongItem): Promise<void> {
 
 export function collectSongRefs(song: SongItem): string[] {
   const refs: string[] = [];
-  if (song.audio?.startsWith('idb://')) refs.push(song.audio.replace(/^idb:\/\//, ''));
-  if (song.cover?.startsWith('idb://')) refs.push(song.cover.replace(/^idb:\/\//, ''));
-  if (song.bgImage?.startsWith('idb://')) refs.push(song.bgImage.replace(/^idb:\/\//, ''));
-  if (song.bgVideo?.startsWith('idb://')) refs.push(song.bgVideo.replace(/^idb:\/\//, ''));
-  if (song.storyboard?.startsWith('idb://')) refs.push(song.storyboard.replace(/^idb:\/\//, ''));
-  song.difficulties.forEach((d) => {
-    if (d.chartFile?.startsWith('idb://')) refs.push(d.chartFile.replace(/^idb:\/\//, ''));
-  });
+  const pushRef = (ref?: string) => {
+    if (ref?.startsWith('idb://')) refs.push(ref.slice('idb://'.length));
+  };
+  pushRef(song.audio);
+  pushRef(song.cover);
+  pushRef(song.bgImage);
+  pushRef(song.bgVideo);
+  pushRef(song.storyboard);
+  if (song.assets) {
+    for (const val of Object.values(song.assets)) pushRef(val);
+  }
+  song.difficulties.forEach((d) => pushRef(d.chartFile));
   return refs;
 }
 
 export function collectRefs(album: AlbumItem): string[] {
   const refs: string[] = [];
-  if (album.cover?.startsWith('idb://')) refs.push(album.cover.replace(/^idb:\/\//, ''));
-  album.songs.forEach((s) => {
+  if (album.cover?.startsWith('idb://')) refs.push(album.cover.slice('idb://'.length));
+  for (const s of album.songs) {
     if (s.type === 'song') refs.push(...collectSongRefs(s));
-  });
+    else if (s.type === 'album') refs.push(...collectRefs(s));
+  }
   return refs;
 }
 
-// 统计整个库中每个 idb:// 引用被多少歌曲/难度使用（排除 exceptSongId）。
+// 统计整个库中每个 idb fileId 被多少资源位使用（排除指定专辑或歌曲）。
 // 用于删除时判断是否“被其它同名歌曲副本共享”，避免误删共享文件。
-function countRefUsage(albums: AlbumItem[], exceptSongId?: string): Map<string, number> {
+export function countRefUsage(
+  albums: AlbumItem[],
+  exceptSongId?: string,
+  exceptAlbumIds?: Set<string>,
+  exceptSongIds?: Set<string>,
+): Map<string, number> {
   const counts = new Map<string, number>();
   const bump = (ref?: string) => {
-    if (ref && ref.startsWith('idb://')) counts.set(ref, (counts.get(ref) || 0) + 1);
+    if (ref && ref.startsWith('idb://')) {
+      const id = ref.slice('idb://'.length);
+      counts.set(id, (counts.get(id) || 0) + 1);
+    }
   };
   const walk = (nodes: BeatmapItem[]) => {
     for (const n of nodes) {
-      if (n.type === 'album') walk(n.songs);
-      else {
-        if (n.id === exceptSongId) continue; // 跳过即将删除的歌曲自身
+      if (n.type === 'album') {
+        if (exceptAlbumIds?.has(n.id)) continue;
+        bump(n.cover);
+        walk(n.songs);
+      } else {
+        if (n.id === exceptSongId || exceptSongIds?.has(n.id)) continue;
         bump(n.audio);
         bump(n.cover);
+        bump(n.bgImage);
+        bump(n.bgVideo);
+        bump(n.storyboard);
+        if (n.assets) {
+          for (const val of Object.values(n.assets)) bump(val);
+        }
         n.difficulties.forEach((d) => bump(d.chartFile));
       }
     }
@@ -525,10 +547,15 @@ function countRefUsage(albums: AlbumItem[], exceptSongId?: string): Map<string, 
 }
 
 // 仅删除“无其他引用”的文件（共享资源会被保留）。
-async function deleteRefsSafely(refs: string[], albums: AlbumItem[], exceptSongId?: string): Promise<void> {
+async function deleteRefsSafely(
+  refs: string[],
+  albums: AlbumItem[],
+  exceptSongId?: string,
+  exceptAlbumIds?: Set<string>,
+): Promise<void> {
   if (!refs.length) return;
-  const usage = countRefUsage(albums, exceptSongId);
+  const usage = countRefUsage(albums, exceptSongId, exceptAlbumIds);
   await Promise.all(
-    refs.filter((r) => (usage.get(r) || 0) === 0).map((r) => deleteFile(r)),
+    Array.from(new Set(refs)).filter((r) => (usage.get(r) || 0) === 0).map((r) => deleteFile(r)),
   );
 }

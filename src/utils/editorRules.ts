@@ -1,7 +1,8 @@
 import type { NoteData, NoteType } from '../types/game';
 import { NOTE_X_RANGE, NOTE_Y_RANGE } from '../types/game';
 import { EASING_TYPES } from './easing';
-import { clampPlane } from './editorCoords';
+import { clampPlane, roundCoord } from './editorCoords';
+import { applyLayerTransform, unapplyLayerTransform } from './layers';
 import { safeStorage } from './storage';
 
 /**
@@ -577,7 +578,7 @@ const MAX_BEAT = 1e9;
 function sanitizeDslResult(
   note: NoteData,
   ctx: Ctx,
-  off?: { x: number; y: number },
+  off?: { x: number; y: number; angle?: number },
   assignOrder?: Map<string, number>,
 ): NoteData {
   // beat：须为有限数且 |beat| < MAX_BEAT，否则回退原数据。
@@ -588,29 +589,50 @@ function sanitizeDslResult(
       ? (ctx.beat as number)
       : note.beat;
 
-  const ox = off ? off.x : 0;
-  const oy = off ? off.y : 0;
-  /** 裁剪**屏幕坐标**到 ±range，换算回 base（夹取统一走 utils/editorCoords.clampPlane）。 */
-  const clampScreen = (v: number, range: number, o: number): number => {
-    if (!Number.isFinite(v)) return (v > 0 ? range : v < 0 ? -range : 0) - o;
-    return clampPlane(v, range) - o;
+  const layerOff = off ?? { x: 0, y: 0, angle: 0 };
+  const clampScreenVal = (v: number, range: number): number => {
+    if (!Number.isFinite(v)) return v > 0 ? range : v < 0 ? -range : 0;
+    return clampPlane(v, range);
   };
-  /** 裁剪 **base**（先转屏幕坐标再夹，最后换算回 base；等价旧的 clamp(base+o)−o）。 */
-  const clampBase = (v: number, range: number, o: number): number => clampScreen(v + o, range, o);
 
-  // x：屏幕坐标 ±2.4；basex（base）被赋值且晚于 x 时优先（后写者胜）。
-  let x = 0;
+  // x / y：屏幕坐标 ±2.4 / ±1.5；basex / basey 被赋值且晚于 x / y 时优先（后写者胜）。
   const ordX = assignOrder?.get('x') ?? -1;
   const ordBaseX = assignOrder?.get('basex') ?? -1;
-  if (ordBaseX > ordX && typeof ctx.basex === 'number') x = clampBase(ctx.basex, NOTE_X_RANGE, ox);
-  else if (typeof ctx.x === 'number') x = clampScreen(ctx.x, NOTE_X_RANGE, ox);
-
-  // y：屏幕坐标 ±1.5；basey 同上。
-  let y = 0;
   const ordY = assignOrder?.get('y') ?? -1;
   const ordBaseY = assignOrder?.get('basey') ?? -1;
-  if (ordBaseY > ordY && typeof ctx.basey === 'number') y = clampBase(ctx.basey, NOTE_Y_RANGE, oy);
-  else if (typeof ctx.y === 'number') y = clampScreen(ctx.y, NOTE_Y_RANGE, oy);
+  const useBaseX = ordBaseX > ordX && typeof ctx.basex === 'number';
+  const useBaseY = ordBaseY > ordY && typeof ctx.basey === 'number';
+
+  let x = 0;
+  let y = 0;
+  if (useBaseX && useBaseY) {
+    const scr = { x: 0, y: 0 };
+    applyLayerTransform(ctx.basex as number, ctx.basey as number, layerOff, scr);
+    const cx = clampScreenVal(scr.x, NOTE_X_RANGE);
+    const cy = clampScreenVal(scr.y, NOTE_Y_RANGE);
+    const base = { x: 0, y: 0 };
+    unapplyLayerTransform(cx, cy, layerOff, base);
+    x = roundCoord(base.x) || 0;
+    y = roundCoord(base.y) || 0;
+  } else {
+    const scr0 = { x: 0, y: 0 };
+    if (useBaseX || useBaseY) {
+      applyLayerTransform(
+        useBaseX ? (ctx.basex as number) : note.x,
+        useBaseY ? (ctx.basey as number) : note.y,
+        layerOff,
+        scr0,
+      );
+    }
+    const rawSx = useBaseX ? scr0.x : typeof ctx.x === 'number' ? ctx.x : 0;
+    const rawSy = useBaseY ? scr0.y : typeof ctx.y === 'number' ? ctx.y : 0;
+    const cx = clampScreenVal(rawSx, NOTE_X_RANGE);
+    const cy = clampScreenVal(rawSy, NOTE_Y_RANGE);
+    const base = { x: 0, y: 0 };
+    unapplyLayerTransform(cx, cy, layerOff, base);
+    x = roundCoord(base.x) || 0;
+    y = roundCoord(base.y) || 0;
+  }
 
   // type：非法时回退原类型。
   const type: NoteType =
@@ -647,13 +669,14 @@ function sanitizeDslResult(
  * `offset`：该音符所在图层在它自己时刻的**合成偏移**。给了它，出口裁剪才能在
  * 显示坐标上做（base 可合法越界，见 sanitizeDslResult 注释）。
  */
-export function applyDslToNote(note: NoteData, dsl: string, offset?: { x: number; y: number }): NoteData {
-  const ox = offset ? offset.x : 0;
-  const oy = offset ? offset.y : 0;
+export function applyDslToNote(note: NoteData, dsl: string, offset?: { x: number; y: number; angle?: number }): NoteData {
+  const layerOff = offset ?? { x: 0, y: 0, angle: 0 };
+  const scr = { x: 0, y: 0 };
+  applyLayerTransform(note.x, note.y, layerOff, scr);
   const ctx: Ctx = {
     beat: note.beat,
-    x: note.x + ox,
-    y: note.y + oy,
+    x: scr.x,
+    y: scr.y,
     basex: note.x,
     basey: note.y,
     type: note.type,

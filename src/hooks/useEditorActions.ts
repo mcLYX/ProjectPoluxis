@@ -8,7 +8,7 @@ import type { ChartData, NoteData } from '../types/game';
 import { beatToSecondsMultiBpm } from '../utils/beatTime';
 import { firstSlideNodeLaterThan, normalizePlaceBeat, roundCoord, shiftSelectedChildIds } from '../utils/editorCoords';
 import { applyDslToNote } from '../utils/editorRules';
-import { buildLayerTree, layerOffsetAt } from '../utils/layers';
+import { buildLayerTree, layerOffsetAt, unapplyLayerTransform, type LayerOffset } from '../utils/layers';
 
 type ChartUpdateOpts = { labelKey?: string; coalesceKey?: string; skipHistory?: boolean };
 
@@ -110,12 +110,13 @@ export function useEditorActions(p: UseEditorActionsParams) {
     handleEditorStepBeat(e.deltaY > 0 ? 1 : -1);
   }, [gameState, handleEditorStepBeat]);
 
-  const handlePlaceEditorNote = useCallback((x: number, y: number, beat?: number, offset?: { x: number; y: number }): { id: string; x: number; y: number; beat: number } | null => {
+  const handlePlaceEditorNote = useCallback((x: number, y: number, beat?: number, offset?: { x: number; y: number; angle?: number }): { id: string; x: number; y: number; beat: number } | null => {
     const exactBeat = normalizePlaceBeat(beat ?? playheadStore.getSnapshot().beat);
-    const ox = offset?.x ?? 0;
-    const oy = offset?.y ?? 0;
-    const bx = roundCoord(x - ox);
-    const by = roundCoord(y - oy);
+    const bPos = { x: 0, y: 0 };
+    if (offset) unapplyLayerTransform(x, y, offset, bPos);
+    else { bPos.x = x; bPos.y = y; }
+    const bx = roundCoord(bPos.x);
+    const by = roundCoord(bPos.y);
 
     const noteType: NoteData['type'] =
       editorTool === 'place-slide' ? 'slide' : editorTool === 'place-touch' ? 'touch' : 'tap';
@@ -301,7 +302,9 @@ export function useEditorActions(p: UseEditorActionsParams) {
         qcIdx,
         beatToSecondsMultiBpm(beat, qcMeta.bpm, qcMeta.offset, qcMeta.bpmlist),
       );
-      return { x: roundCoord(x - o.x), y: roundCoord(y - o.y), off: o };
+      const bPos = { x: 0, y: 0 };
+      unapplyLayerTransform(x, y, o, bPos);
+      return { x: roundCoord(bPos.x), y: roundCoord(bPos.y), off: o };
     };
     const qcLayer = placeTargetLayerId ? { layerId: placeTargetLayerId } : {};
 
@@ -328,7 +331,7 @@ export function useEditorActions(p: UseEditorActionsParams) {
       };
     });
 
-    const slidePatches: Array<{ matchId: string | null; head: QcSlideEntry; off: { x: number; y: number } }> =
+    const slidePatches: Array<{ matchId: string | null; head: QcSlideEntry; off: LayerOffset }> =
       (delta.slides ?? []).map((s: QcSlideEntry) => {
         const hb = qcBase(s.headX, s.headY, s.headBeat);
         return {

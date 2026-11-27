@@ -1,4 +1,5 @@
 import type { ChartData, JudgementType, NoteType } from '../../types/game';
+import { applyLayerTransform, type LayerOffset } from '../../utils/layers';
 import {
   JUDGE_COLORS,
   JUDGE_SCALE,
@@ -78,7 +79,7 @@ export interface DrawPrimitivesDeps {
     chart: ChartData | null;
   };
   getProjectionLeadMs: () => number;
-  landingOffOf2DInto: (n: { timeSec?: number }, out: { x: number; y: number }) => void;
+  landingOffOf2DInto: (n: { timeSec?: number }, out: LayerOffset) => void;
 }
 
 export function createDrawPrimitives(deps: DrawPrimitivesDeps) {
@@ -391,7 +392,8 @@ export function createDrawPrimitives(deps: DrawPrimitivesDeps) {
     bursts.length = write;
   }
 
-  const _projOff2DScratch = { x: 0, y: 0 };
+  const _projOff2DScratch: LayerOffset = { x: 0, y: 0, angle: 0 };
+  const _projPos2DScratch = { x: 0, y: 0 };
   function drawProjection(
     note: { type: NoteType; timeSec: number; x: number; y: number; angle?: number; layerId?: string },
     color: string,
@@ -412,7 +414,9 @@ export function createDrawPrimitives(deps: DrawPrimitivesDeps) {
     if (timeToHitMs < 0 || timeToHitMs > leadMs) return;
     const po = Math.max(0, Math.min(0.95, 1 - timeToHitMs / leadMs));
     if (po <= 0.01) return;
-    if (!projectInto(_p2a, note.x + loff.x, note.y + loff.y, 0, -1000)) return;
+    applyLayerTransform(note.x, note.y, loff, _projPos2DScratch);
+    if (!projectInto(_p2a, _projPos2DScratch.x, _projPos2DScratch.y, 0, -1000)) return;
+    const effAngle = (note.angle ?? 0) + loff.angle * (Math.PI / 180);
     const projTex = pickProjImage(note.type);
     if (projTex) {
       const szWorld =
@@ -424,7 +428,7 @@ export function createDrawPrimitives(deps: DrawPrimitivesDeps) {
         szWorld * view.pxPerUnit * _p2a.scale * vScale,
         color,
         po,
-        note.angle ?? 0,
+        effAngle,
       );
       return;
     }
@@ -433,7 +437,7 @@ export function createDrawPrimitives(deps: DrawPrimitivesDeps) {
     ctx.strokeStyle = color;
     ctx.lineWidth = Math.max(1, skin.judgeWidth * view.pxPerUnit * _p2a.scale * vScale);
     ctx.translate(_p2a.x, _p2a.y);
-    if (note.angle) ctx.rotate(note.angle);
+    if (effAngle) ctx.rotate(effAngle);
     if (note.type === 'tap') {
       const sz = TAP_SIZE * view.pxPerUnit * _p2a.scale * vScale;
       ctx.strokeRect(-sz / 2, -sz / 2, sz, sz);

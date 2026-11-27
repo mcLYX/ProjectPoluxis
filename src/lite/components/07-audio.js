@@ -9,7 +9,7 @@
     this.ctx = null; this.masterGain = null; this.bgmGain = null; this.sfxGain = null;
     this.bgmSource = null; this.synthInterval = null; this.synthBpm = 140;
     this.startTime = 0; this.pauseTime = 0; this.isPlaying = false;
-    this.userOffset = 0; this.leadInTime = 0; this.musicVolume = 0.8; this.effectVolume = 0.9;
+    this.userOffset = 0; this.leadInTime = 0; this.musicVolume = 0.8; this.effectVolume = 0.5;
     /* 兼容模式：谱面时钟改用 performance.now() 锚定的墙钟（而非 ctx.currentTime），
      * 使低帧率 / 音频卡顿时谱面仍平滑推进，不随音频定格。音频照常播放，但不再锁住谱面。 */
     this.compatMode = false; this.chartWallMs = 0;

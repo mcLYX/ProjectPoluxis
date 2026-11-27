@@ -5,7 +5,7 @@ import { liveDragStore } from '../liveDragStore';
 import { playheadStore } from '../playheadStore';
 import type { ChartData } from '../types/game';
 import { beatToSecondsMultiBpm } from '../utils/beatTime';
-import { buildLayerTree, layerOffsetAt } from '../utils/layers';
+import { buildLayerTree, layerOffsetAt, type LayerOffset } from '../utils/layers';
 import { drawEditor2DFrame } from './editor2d/drawEditor2D';
 import {
   beatToSecondsLocal,
@@ -95,7 +95,7 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
   }, []);
 
   /** 图层在「beat 拍处」的合成偏移（base → 屏幕 加上它）。 */
-  const offAt = useCallback((layerId: string | undefined, beat: number): { x: number; y: number } => {
+  const offAt = useCallback((layerId: string | undefined, beat: number): LayerOffset => {
     const tree = getLayerTree();
     const idx = (layerId ? tree.byId[layerId] : 0) ?? 0;
     const meta = chartRef.current.metadata;

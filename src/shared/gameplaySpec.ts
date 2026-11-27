@@ -39,7 +39,25 @@ export var HIT_WINDOW_MS = 160;
  * reads the inlined EASING_TYPES global — do not redefine it here. */
 
 /* ---- Judgement spec (absolute timing error, milliseconds) ---- */
+export var JUDGE_PRESETS = {
+  sloppy: { S_PERFECT: 160, PERFECT: 160, GOOD: 160 },
+  standard: { S_PERFECT: 40, PERFECT: 80, GOOD: 160 },
+  strict: { S_PERFECT: 16.67, PERFECT: 40, GOOD: 125 },
+};
 export var JUDGE_THRESH = { S_PERFECT: 40, PERFECT: 80, GOOD: 160 };
+var activeJudgeMode: 'sloppy' | 'standard' | 'strict' = 'standard';
+
+export function setActiveJudgeMode(mode: 'sloppy' | 'standard' | 'strict'): void {
+  activeJudgeMode = mode === 'sloppy' || mode === 'strict' ? mode : 'standard';
+  var p = JUDGE_PRESETS[activeJudgeMode];
+  JUDGE_THRESH.S_PERFECT = p.S_PERFECT;
+  JUDGE_THRESH.PERFECT = p.PERFECT;
+  JUDGE_THRESH.GOOD = p.GOOD;
+}
+
+export function getActiveJudgeMode(): 'sloppy' | 'standard' | 'strict' {
+  return activeJudgeMode;
+}
 
 /** Burst / hit-feedback colours per judgement (hex). */
 export var JUDGE_COLORS = {

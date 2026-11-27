@@ -3,8 +3,9 @@ import * as THREE from 'three';
 import type { JudgementType, NoteType } from '../../types/game';
 import type { getScrollDistance } from '../../utils/beatTime';
 import { layerDistAt, type ChartRuntime, type PreparedNote } from '../../utils/chartRuntime';
-import { layerColorAt, type LayerTree } from '../../utils/layers';
+import { layerColorAt, applyLayerTransform, type LayerTree, type LayerOffset } from '../../utils/layers';
 import { easingXY } from '../../utils/easing';
+import { applyJudgeOffset } from '../../utils/judgeOffset';
 import { HIT_WINDOW_MS, JUDGE_Z, SLIDE_HIT_HALF } from '../../gameplayConstants';
 import {
   createTouchJudgeState,
@@ -80,9 +81,9 @@ export interface RenderNotesFrameOpts {
   }>;
 
   layerIdxOf: (note: PreparedNote) => number;
-  offOf: (note: PreparedNote) => { x: number; y: number };
-  layerOffAtIdx: (layerIdx: number, t: number) => { x: number; y: number };
-  landingOffOfInto: (note: PreparedNote, out: { x: number; y: number }) => void;
+  offOf: (note: PreparedNote) => LayerOffset;
+  layerOffAtIdx: (layerIdx: number, t: number) => LayerOffset;
+  landingOffOfInto: (note: PreparedNote, out: LayerOffset) => void;
   getAllNodesEff: (note: PreparedNote) => SlideNodeSnapshot[];
   processSlide: (note: PreparedNote, curTime: number) => void;
   ensureSlideMeshes: (note: PreparedNote, colorHex: string) => SlideMeshSet | null;
@@ -94,6 +95,9 @@ export interface RenderNotesFrameOpts {
   touchEnv: TouchJudgeEnv<PreparedNote>;
   retireNoteMeshes: (note: PreparedNote) => void;
 }
+
+const _posTmp = { x: 0, y: 0 };
+const _DEG_TO_RAD = Math.PI / 180;
 
 export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
   const {
@@ -159,7 +163,7 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
     if (note.type === 'slide') {
       const allNodes = getAllNodesEff(note);
       if (playing && !isEditorModeRef.current) {
-        processSlide(note, curTime);
+        processSlide(note, applyJudgeOffset(curTime));
       }
       const nliPre = note.layerIdx;
       let anyNodeInBand = false;
@@ -480,15 +484,17 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
         const ng = note.type === 'tap' ? mkTap(noteEffectiveColor) : mkTouch(noteEffectiveColor);
         const pg = mkProj(note.type, noteEffectiveColor);
         landingOffOfInto(note, _landingOff);
-        pg.position.set(note.x + _landingOff.x, note.y + _landingOff.y, JUDGE_Z + 0.01);
+        applyLayerTransform(note.x, note.y, _landingOff, _posTmp);
+        pg.position.set(_posTmp.x, _posTmp.y, JUDGE_Z + 0.01);
         groupsRef.current?.gameplay.add(ng);
         groupsRef.current?.gameplay.add(pg);
         entry = { group: ng, projectionGroup: pg };
         noteMeshesRef.current.set(note.id, entry);
       }
-      entry.group.position.set(note.x + noteOff.x, note.y + noteOff.y, nz);
+      applyLayerTransform(note.x, note.y, noteOff, _posTmp);
+      entry.group.position.set(_posTmp.x, _posTmp.y, nz);
       entry.group.scale.set(vScale, vScale, 1);
-      entry.group.rotation.z = -(note.angle ?? 0);
+      entry.group.rotation.z = -((note.angle ?? 0) + noteOff.angle * _DEG_TO_RAD);
       entry.group.visible = true;
       _visNoteMeshes.push(entry);
 
@@ -536,13 +542,14 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
           : THREE.MathUtils.clamp(1 - timeToHitMs / leadMs, 0, 0.95);
       entry.projectionGroup.visible = po > 0;
       landingOffOfInto(note, _landingOff);
+      applyLayerTransform(note.x, note.y, _landingOff, _posTmp);
       entry.projectionGroup.position.set(
-        note.x + _landingOff.x,
-        note.y + _landingOff.y,
+        _posTmp.x,
+        _posTmp.y,
         JUDGE_Z + 0.01,
       );
       entry.projectionGroup.scale.set(vScale, vScale, 1);
-      entry.projectionGroup.rotation.z = -(note.angle ?? 0);
+      entry.projectionGroup.rotation.z = -((note.angle ?? 0) + _landingOff.angle * _DEG_TO_RAD);
       entry.projectionGroup.children.forEach((c) => {
         const material = (c as THREE.Mesh).material as THREE.MeshBasicMaterial | null;
         if (!material) return;
@@ -555,8 +562,9 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
     }
 
     if (playing && !judged && !isEditorModeRef.current && !note.fake) {
+      const judgeTime = applyJudgeOffset(curTime);
       if (autoPlayRef.current && note.type === 'tap') {
-        const dt = (curTime - note.timeSec) * 1000;
+        const dt = (judgeTime - note.timeSec) * 1000;
         if (dt >= 0) {
           commitJudgement(note, 'S-Perfect', dt);
           continue;
@@ -570,7 +578,7 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
         }
         const dec = processTouchCore(
           note,
-          curTime,
+          judgeTime,
           autoPlayRef.current,
           track,
           touchEnv,
@@ -581,7 +589,7 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
           continue;
         }
       } else {
-        const dt = (curTime - note.timeSec) * 1000;
+        const dt = (judgeTime - note.timeSec) * 1000;
         if (dt > HIT_WINDOW_MS) commitJudgement(note, 'Miss', dt);
       }
     }
