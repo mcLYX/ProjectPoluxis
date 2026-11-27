@@ -16,12 +16,13 @@ export function generateBrainwaveChartAsync(
   buffer: AudioBuffer,
   metadata: ChartMetadata,
   options: BrainwaveOptions,
+  onProgress?: (percent: number) => void,
 ): Promise<BrainwaveResult> {
   const mono = audioBufferToMonoPcm(buffer);
   const sampleRate = buffer.sampleRate;
 
   if (typeof Worker === 'undefined') {
-    return Promise.resolve(generateBrainwaveChart(mono, sampleRate, metadata, options));
+    return Promise.resolve(generateBrainwaveChart(mono, sampleRate, metadata, options, onProgress));
   }
 
   const transferable =
@@ -32,7 +33,7 @@ export function generateBrainwaveChartAsync(
     try {
       worker = new Worker(new URL('./brainwave.worker.ts', import.meta.url), { type: 'module' });
     } catch {
-      resolve(generateBrainwaveChart(transferable, sampleRate, metadata, options));
+      resolve(generateBrainwaveChart(transferable, sampleRate, metadata, options, onProgress));
       return;
     }
 
@@ -45,6 +46,10 @@ export function generateBrainwaveChartAsync(
 
     worker.onmessage = (e: MessageEvent<BrainwaveWorkerResponse>) => {
       if (e.data.id !== id) return;
+      if (typeof e.data.progress === 'number' && !e.data.result && !e.data.error) {
+        onProgress?.(e.data.progress);
+        return;
+      }
       cleanup();
       if (e.data.error || !e.data.result) {
         reject(new Error(e.data.error || 'Brainwave generation failed'));

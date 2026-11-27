@@ -165,6 +165,7 @@ interface VisualChartEditorProps {
   hasAudio?: boolean;
   audioDurationSec?: number;
   generatingBrainwave?: boolean;
+  brainwaveProgress?: number | null;
   onGenerateBrainwave?: (
     req: Omit<BrainwaveOptions, 'layerId'> & { replaceInRange: boolean },
   ) => Promise<BrainwaveResolvedSummary | null>;
@@ -250,6 +251,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
   hasAudio = false,
   audioDurationSec = 0,
   generatingBrainwave = false,
+  brainwaveProgress = null,
   onGenerateBrainwave,
   onExitEditor,
   onSaveToLocal,
@@ -996,23 +998,6 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
               )}
             </div>
 
-            {/* === Brainwave Section（脑电波写谱） === */}
-            <div className={sectionClass}>
-              <button onClick={() => toggleSection('brainwave')} className={sectionHeaderClass}>
-                <span className="flex items-center gap-1.5"><Sparkles size={12} /> {t('editor.brainwave.title')}</span>
-                <span className="text-cyan-300/80">{sectionOpen.brainwave ? '−' : '+'}</span>
-              </button>
-              {sectionOpen.brainwave && (
-                <BrainwaveSectionBody
-                  chart={chart}
-                  hasAudio={hasAudio}
-                  audioDurationSec={audioDurationSec}
-                  generating={generatingBrainwave}
-                  onGenerate={onGenerateBrainwave}
-                />
-              )}
-            </div>
-
             {/* === Play Test Section === */}
             <div className={sectionClass}>
               <button onClick={() => toggleSection('playtest')} className={sectionHeaderClass}>
@@ -1134,7 +1119,25 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
               )}
             </div>
 
-            {/* === History Section（撤销/重做 + 步骤列表），紧跟区间操作 === */}
+            {/* === Brainwave Section（脑电波写谱），位于区间操作下方 === */}
+            <div className={sectionClass}>
+              <button onClick={() => toggleSection('brainwave')} className={sectionHeaderClass}>
+                <span className="flex items-center gap-1.5"><Sparkles size={12} /> {t('editor.brainwave.title')}</span>
+                <span className="text-cyan-300/80">{sectionOpen.brainwave ? '−' : '+'}</span>
+              </button>
+              {sectionOpen.brainwave && (
+                <BrainwaveSectionBody
+                  chart={chart}
+                  hasAudio={hasAudio}
+                  audioDurationSec={audioDurationSec}
+                  generating={generatingBrainwave}
+                  progress={brainwaveProgress}
+                  onGenerate={onGenerateBrainwave}
+                />
+              )}
+            </div>
+
+            {/* === History Section（撤销/重做 + 步骤列表） === */}
             <div className={sectionClass}>
               <button onClick={() => toggleSection('history')} className={sectionHeaderClass}>
                 <span className="flex items-center gap-1.5"><History size={12} /> {t('editor.history')}</span>

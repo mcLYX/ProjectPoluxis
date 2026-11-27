@@ -187,7 +187,7 @@ function FloatingSection({
   );
 }
 
-const SECTION_ORDER: EditorSectionKey[] = [
+export const SECTION_ORDER: EditorSectionKey[] = [
   'view',
   'tools',
   'playtest',
@@ -197,6 +197,7 @@ const SECTION_ORDER: EditorSectionKey[] = [
   'metadata',
   'timing',
   'batch',
+  'brainwave',
   'history',
   'importExport',
   'extraContent',

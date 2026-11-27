@@ -180,13 +180,28 @@ function computeOnsetEnvelope(pcm: Float32Array, rate: number): { env: Float32Ar
 }
 
 /**
- * 线性插值读取自相关曲线在任意浮点 lag 处的值。
+ * 三次 Catmull-Rom 插值读取自相关曲线在任意浮点 lag 处的值（边界处回退线性插值），
+ * 避免高 BPM 区域因整型帧量化产生 +/- 2 BPM 以上的阶梯偏移。
  */
 function sampleAcf(acf: Float64Array, lag: number): number {
   if (lag < 0 || lag >= acf.length - 1) return 0;
   const i = Math.floor(lag);
-  const frac = lag - i;
-  return acf[i] * (1 - frac) + acf[i + 1] * frac;
+  const t = lag - i;
+  if (i >= 1 && i + 2 < acf.length) {
+    const p0 = acf[i - 1];
+    const p1 = acf[i];
+    const p2 = acf[i + 1];
+    const p3 = acf[i + 2];
+    const t2 = t * t;
+    const t3 = t2 * t;
+    return 0.5 * (
+      2 * p1 +
+      (-p0 + p2) * t +
+      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+      (-p0 + 3 * p1 - 3 * p2 + p3) * t3
+    );
+  }
+  return acf[i] * (1 - t) + acf[i + 1] * t;
 }
 
 /**
@@ -226,13 +241,15 @@ export function detectBpmFromPcm(
   const scoreBpm = (bpm: number): number => {
     const lag = (60 / bpm) * fps;
     const sHalf = Math.max(0, sampleAcf(acf, lag * 0.5));
+    const sThird = Math.max(0, sampleAcf(acf, lag / 3));
     const s1 = sampleAcf(acf, lag);
     const s2 = sampleAcf(acf, lag * 2);
     const s3 = sampleAcf(acf, lag * 3);
     const s4 = sampleAcf(acf, lag * 4);
-    // 轻微先验偏好 85~190 BPM 常见曲速区间，同时利用 lag*0.5 抑制 1/3、2/5 等次谐波误判
-    const prior = 1 - 0.1 * Math.pow((bpm - 135) / 100, 2);
-    return (s1 + 0.45 * sHalf + 0.55 * s2 + 0.25 * s3 + 0.2 * s4) * prior;
+    // 轻微先验偏好常见曲速，并利用 lag/3 vs lag*0.5 抑制 1/3、2/3 等次谐波误判
+    const sub3Penalty = Math.max(0, sThird - sHalf) * 0.45;
+    const prior = 1 - 0.04 * Math.pow((bpm - 140) / 110, 2);
+    return (s1 + 0.3 * sHalf + 0.55 * s2 + 0.25 * s3 + 0.2 * s4 - sub3Penalty) * prior;
   };
 
   // 第一阶段：0.25 BPM 步长全区间粗扫
@@ -251,23 +268,71 @@ export function detectBpmFromPcm(
     }
   }
 
-  // 第二阶段：在最优峰 ±1.5 BPM 内以 0.05 BPM 精修
+  // 在给定候选峰 ±1.5 BPM 内利用长时基（2T/4T/8T）精修小数 BPM 精度
+  const refinePeak = (centerBpm: number): { bpm: number; score: number } => {
+    let bBest = centerBpm;
+    let sBest = -Infinity;
+    const lo = Math.max(minBpm, centerBpm - 1.5);
+    const hi = Math.min(maxBpm, centerBpm + 1.5);
+    for (let bpm = lo; bpm <= hi + 1e-6; bpm += 0.025) {
+      const lag = (60 / bpm) * fps;
+      const s4 = sampleAcf(acf, lag * 4);
+      const hasS8 = lag * 8 <= maxLag;
+      const s =
+        sampleAcf(acf, lag) +
+        0.8 * sampleAcf(acf, lag * 2) +
+        0.5 * sampleAcf(acf, lag * 3) +
+        1.0 * s4 +
+        (hasS8 ? 0.9 * sampleAcf(acf, lag * 8) : 0);
+      if (s > sBest) {
+        sBest = s;
+        bBest = bpm;
+      }
+    }
+    return { bpm: bBest, score: scoreBpm(bBest) };
+  };
+
+  // 第二阶段：精修最优峰，并执行倍频消歧（避免 4/4 快曲被误判为 0.5x，同时避免 >=120 BPM 误翻倍成 >=240 BPM）
   const bestCoarse = topPeaks[0] ?? { bpm: 120, score: 0 };
-  let bestBpm = bestCoarse.bpm;
-  let bestScore = bestCoarse.score;
-  for (let bpm = Math.max(minBpm, bestCoarse.bpm - 1.5); bpm <= Math.min(maxBpm, bestCoarse.bpm + 1.5); bpm += 0.05) {
-    const s = scoreBpm(bpm);
-    if (s > bestScore) {
-      bestScore = s;
-      bestBpm = bpm;
+  const refinedBase = refinePeak(bestCoarse.bpm);
+  let bestBpm = refinedBase.bpm;
+  let bestScore = refinedBase.score;
+
+  if (bestBpm < 120 && bestBpm * 2 <= maxBpm) {
+    const dbl = refinePeak(bestBpm * 2);
+    const lagBase = (60 / bestBpm) * fps;
+    const lagDbl = (60 / dbl.bpm) * fps;
+    const s1Base = sampleAcf(acf, lagBase);
+    const s1Dbl = sampleAcf(acf, lagDbl);
+    const s2Dbl = sampleAcf(acf, lagDbl * 2);
+    const s3Dbl = sampleAcf(acf, lagDbl * 3);
+    const ratio1 = s1Dbl / Math.max(1e-6, s1Base);
+    const ratio3 = s3Dbl / Math.max(1e-6, s2Dbl);
+    const minR1 = bestBpm < 85 ? 0.78 : 0.85;
+    const minR3 = bestBpm < 85 ? 0.74 : 0.8;
+    if (s1Dbl > 0.08 && ratio1 >= minR1 && ratio3 >= minR3) {
+      bestBpm = dbl.bpm;
+      bestScore = Math.max(bestScore, dbl.score);
     }
   }
 
-  const secondScore = topPeaks[1]?.score ?? 0;
+  let roundedBpm = Math.round(bestBpm * 10) / 10;
+  // 若单 BPM 测出 .5 小数且乘 2 后仍在允许范围内，则乘 2 还原真实曲速（如 92.5 -> 185；220.5*2=441 超限则保留 220.5）
+  if (Math.round(roundedBpm * 10) % 10 === 5 && roundedBpm * 2 <= maxBpm && roundedBpm * 2 >= minBpm) {
+    roundedBpm = Math.round(roundedBpm * 2 * 10) / 10;
+  }
+
+  const nonTwinSecond = topPeaks.find(
+    (p) =>
+      Math.abs(p.bpm - roundedBpm) > 4 &&
+      Math.abs(p.bpm - roundedBpm * 0.5) > 4 &&
+      Math.abs(p.bpm - roundedBpm * 2) > 6,
+  );
+  const secondScore = nonTwinSecond?.score ?? 0;
   const confidence = bestScore > 0 ? Math.max(0, Math.min(1, (bestScore - Math.max(0, secondScore)) / bestScore + 0.35)) : 0;
 
   return {
-    bpm: Math.round(bestBpm * 10) / 10,
+    bpm: roundedBpm,
     confidence: Math.round(confidence * 100) / 100,
     candidates: topPeaks.map((p) => ({
       bpm: Math.round(p.bpm * 10) / 10,
@@ -297,8 +362,6 @@ export interface BpmTimelineSegment {
   kind: 'constant' | 'ramp';
   startBpm: number;
   endBpm: number;
-  /** 内部平滑曲线求值器（用于非线性渐变段离散采样） */
-  evalBpm?: (timeSec: number) => number;
 }
 
 export interface BpmTimelineResult {
@@ -326,10 +389,10 @@ export function audioBufferToMonoPcm(buffer: AudioBuffer): Float32Array {
   return out;
 }
 
-/** 将接近整数的 BPM 吸附到整数（误差 <= 0.35 BPM），否则保留 0.1 精度。 */
+/** 将极接近整数的 BPM 吸附到整数（误差 <= 0.22 BPM），保留 .5 等真实小数精度。 */
 function snapCleanBpm(bpm: number): number {
   const nearest = Math.round(bpm);
-  if (Math.abs(bpm - nearest) <= 0.35) return nearest;
+  if (Math.abs(bpm - nearest) <= 0.22) return nearest;
   return Math.round(bpm * 10) / 10;
 }
 
@@ -433,7 +496,7 @@ export function detectBpmTimelineFromPcm(
       const s2 = sampleAcf(acf, lag * 2);
       // 抑制 1/3 次谐波（如 250/3=83）与 2/3 次谐波误判：若 lag/3 明显强于 lag*0.5，扣分
       const sub3Penalty = Math.max(0, sThird - sHalf) * 0.45;
-      const prior = 1 - 0.06 * Math.pow((bpm - 140) / 120, 2);
+      const prior = 1 - 0.08 * Math.pow((bpm - 140) / 120, 2);
       row[bi] = (s1 + 0.4 * sHalf + 0.45 * s2 - sub3Penalty) * prior;
     }
     scoreGrid.push(row);
@@ -553,6 +616,8 @@ export function detectBpmTimelineFromPcm(
 
   // 对每个连续区间判断「常数段」还是「连续变速段」
   const rawSegments: BpmTimelineSegment[] = [];
+  // 曲线求值器存放在局部 Map（不挂到返回对象上，避免 Web Worker postMessage structured clone 报 DataCloneError）
+  const rampEvaluators = new Map<BpmTimelineSegment, (timeSec: number) => number>();
   for (let s = 0; s < splitIndices.length - 1; s++) {
     const i0 = splitIndices[s];
     const i1 = splitIndices[s + 1];
@@ -586,10 +651,13 @@ export function detectBpmTimelineFromPcm(
       errConst += Math.abs(vals[k] - med);
       errLinear += Math.abs(vals[k] - (intercept + slope * ts[k]));
     }
+    const segScores = frames.slice(i0, i1).map((f) => f.score);
+    const validBeatRatio = segScores.filter((sc) => sc >= 0.18).length / Math.max(1, n);
     const totalDrift = Math.abs(slope * dur);
     const isRamp =
       n >= 6 &&
       dur >= 4.0 &&
+      validBeatRatio >= 0.6 &&
       Math.abs(slope) >= 0.45 &&
       totalDrift >= 6 &&
       errLinear < errConst * 0.65;
@@ -633,16 +701,34 @@ export function detectBpmTimelineFromPcm(
       };
       const startBpm = evalQuad(segStartSec);
       const endBpm = evalQuad(segEndSec);
-      rawSegments.push({
+      const rampSeg: BpmTimelineSegment = {
         startSec: segStartSec,
         endSec: segEndSec,
         kind: 'ramp',
         startBpm: Math.round(startBpm * 10) / 10,
         endBpm: Math.round(endBpm * 10) / 10,
-        evalBpm: evalQuad,
-      });
+      };
+      rampEvaluators.set(rampSeg, evalQuad);
+      rawSegments.push(rampSeg);
     } else {
-      const clean = snapCleanBpm(med);
+      let clean = snapCleanBpm(med);
+      // 分段倍频消歧：若当前常数段呈 0.5x 半速（< 120 BPM）且 2x 处主拍与 3x 节拍自相关同样强，则还原为 2x 原速
+      if (clean < 120 && clean * 2 <= maxBpm && i1 > i0) {
+        const midWin = acfList[(i0 + i1) >> 1];
+        const lagB = (60 / clean) * fps;
+        const lag2 = lagB * 0.5;
+        const s1B = sampleAcf(midWin, lagB);
+        const s1D = sampleAcf(midWin, lag2);
+        const s2D = sampleAcf(midWin, lag2 * 2);
+        const s3D = sampleAcf(midWin, lag2 * 3);
+        const r1 = s1D / Math.max(1e-6, s1B);
+        const r3 = s3D / Math.max(1e-6, s2D);
+        const minR1 = clean < 85 ? 0.78 : 0.85;
+        const minR3 = clean < 85 ? 0.74 : 0.8;
+        if (s1D > 0.08 && r1 >= minR1 && r3 >= minR3) {
+          clean = snapCleanBpm(clean * 2);
+        }
+      }
       // 如果与上一段同为常数且 BPM 相同，合并
       const prevSeg = rawSegments[rawSegments.length - 1];
       if (prevSeg && prevSeg.kind === 'constant' && Math.abs(prevSeg.startBpm - clean) < 0.5) {
@@ -759,9 +845,10 @@ export function detectBpmTimelineFromPcm(
       const segDur = t1 - curTime;
       if (segDur <= 0) continue;
 
+      const evalSegBpm = rampEvaluators.get(seg);
       const evalInstantBpm = (timeSec: number) =>
-        seg.evalBpm
-          ? seg.evalBpm(timeSec)
+        evalSegBpm
+          ? evalSegBpm(timeSec)
           : seg.startBpm + (seg.endBpm - seg.startBpm) * ((timeSec - seg.startSec) / Math.max(1e-6, seg.endSec - seg.startSec));
 
       // 全局动态规划节拍追踪（Ellis DP Beat Tracking）：

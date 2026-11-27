@@ -1248,6 +1248,7 @@ export function App() {
     detectingBpm,
     handleGenerateBrainwave,
     generatingBrainwave,
+    brainwaveProgress,
     requestExitEditor,
   } = useEditorProject({
     t,
@@ -1797,6 +1798,7 @@ export function App() {
           hasAudio={hasCustomAudio && !!globalAudio.getBgmBuffer()}
           audioDurationSec={globalAudio.getBgmBuffer()?.duration ?? 0}
           generatingBrainwave={generatingBrainwave}
+          brainwaveProgress={brainwaveProgress}
           onGenerateBrainwave={handleGenerateBrainwave}
           onExitEditor={requestExitEditor}
           onSaveToLocal={handleSaveChartToLocal}

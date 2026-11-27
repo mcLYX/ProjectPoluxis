@@ -3,7 +3,12 @@ import type React from 'react';
 import { globalAudio } from '../audio/AudioManager';
 import { detectBpmTimelineAsync } from '../audio/bpmDetectorAsync';
 import { generateBrainwaveChartAsync } from '../audio/brainwaveAsync';
-import type { BrainwaveOptions, BrainwaveResolvedSummary } from '../audio/brainwaveGenerator';
+import {
+  MAX_BRAINWAVE_DURATION_SEC,
+  type BrainwaveOptions,
+  type BrainwaveResolvedSummary,
+} from '../audio/brainwaveGenerator';
+import { beatToSecondsMultiBpm, secondsToBeatMultiBpm } from '../shared/beatTime';
 import type { ConfirmAction } from '../components/ConfirmDialog';
 import { waitForTextSafety } from '../components/SafeTextInput';
 import { loadChartForDifficulty, parseDifficultyMeta, resolveBeatmapUrl, resolveCoverUrl, resolveSongBgMedia, resolveSongRefsForRuntime, resolveStoryboardUrl } from '../data/beatmapLoader';
@@ -741,6 +746,7 @@ export function useEditorProject(p: UseEditorProjectParams) {
   const [detectingBpm, setDetectingBpm] = useState(false);
   const detectingBpmRef = useRef(false);
   const [generatingBrainwave, setGeneratingBrainwave] = useState(false);
+  const [brainwaveProgress, setBrainwaveProgress] = useState<number | null>(null);
   const generatingBrainwaveRef = useRef(false);
 
   const runAutoDetectBpm = useCallback(async () => {
@@ -758,6 +764,7 @@ export function useEditorProject(p: UseEditorProjectParams) {
       res = await detectBpmTimelineAsync(buffer);
     } catch (err) {
       console.error('BPM 自动测量失败', err);
+      showAppToast(t('editor.bpmDetectFailed'));
       return;
     } finally {
       detectingBpmRef.current = false;
@@ -901,6 +908,9 @@ export function useEditorProject(p: UseEditorProjectParams) {
 
     generatingBrainwaveRef.current = true;
     setGeneratingBrainwave(true);
+    setBrainwaveProgress(0);
+    const startedAt = Date.now();
+    let truncatedByMaxDuration = false;
     try {
       const latestChart = currentChartRef.current;
       const bwLayersCount = (latestChart.layers ?? []).filter((l) => l.id.startsWith('bw-')).length;
@@ -912,10 +922,47 @@ export function useEditorProject(p: UseEditorProjectParams) {
         drums: `bw-${token}-d`,
       };
 
-      const res = await generateBrainwaveChartAsync(buffer, latestChart.metadata, {
-        ...req,
-        layerIds,
-      });
+      const startSec = beatToSecondsMultiBpm(
+        req.startBeat,
+        latestChart.metadata.bpm,
+        latestChart.metadata.offset || 0,
+        latestChart.metadata.bpmlist,
+      );
+      const endSec = beatToSecondsMultiBpm(
+        req.endBeat,
+        latestChart.metadata.bpm,
+        latestChart.metadata.offset || 0,
+        latestChart.metadata.bpmlist,
+      );
+      let effectiveEndBeat = req.endBeat;
+      if (endSec - startSec > MAX_BRAINWAVE_DURATION_SEC) {
+        effectiveEndBeat = Math.max(
+          req.startBeat + 0.5,
+          Math.round(
+            secondsToBeatMultiBpm(
+              startSec + MAX_BRAINWAVE_DURATION_SEC,
+              latestChart.metadata.bpm,
+              latestChart.metadata.offset || 0,
+              latestChart.metadata.bpmlist,
+            ) * 1000,
+          ) / 1000,
+        );
+        truncatedByMaxDuration = true;
+        showAppToast(t('editor.brainwave.rangeTooLongToast'));
+      }
+
+      const res = await generateBrainwaveChartAsync(
+        buffer,
+        latestChart.metadata,
+        {
+          ...req,
+          endBeat: effectiveEndBeat,
+          layerIds,
+        },
+        (pct) => {
+          if (editorActiveRef.current) setBrainwaveProgress(pct);
+        },
+      );
       if (!editorActiveRef.current) return null;
 
       const createdLayers: Array<{ id: string; name: string }> = [];
@@ -944,12 +991,14 @@ export function useEditorProject(p: UseEditorProjectParams) {
         };
       }, { labelKey: 'editor.historyBrainwave' });
 
-      showAppToast(
-        t('editor.brainwave.doneToast', {
-          count: String(res.summary.playableCount),
-          lv: String(res.summary.difficulty),
-        }),
-      );
+      if (!truncatedByMaxDuration || Date.now() - startedAt >= 2000) {
+        showAppToast(
+          t('editor.brainwave.doneToast', {
+            count: String(res.summary.playableCount),
+            lv: String(res.summary.difficulty),
+          }),
+        );
+      }
       return res.summary;
     } catch (err) {
       console.error('脑电波写谱失败', err);
@@ -958,6 +1007,7 @@ export function useEditorProject(p: UseEditorProjectParams) {
     } finally {
       generatingBrainwaveRef.current = false;
       setGeneratingBrainwave(false);
+      setBrainwaveProgress(null);
     }
   }, [askEditorDialog, currentChartRef, runAutoDetectBpm, setCurrentChart, showAppToast, t]);
 
@@ -979,6 +1029,7 @@ export function useEditorProject(p: UseEditorProjectParams) {
     detectingBpm,
     handleGenerateBrainwave,
     generatingBrainwave,
+    brainwaveProgress,
     requestExitEditor,
   };
 }

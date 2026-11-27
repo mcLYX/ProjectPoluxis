@@ -15,6 +15,7 @@ export interface BrainwaveWorkerRequest {
 
 export interface BrainwaveWorkerResponse {
   id: number;
+  progress?: number;
   result?: BrainwaveResult;
   error?: string;
 }
@@ -22,7 +23,10 @@ export interface BrainwaveWorkerResponse {
 self.onmessage = (e: MessageEvent<BrainwaveWorkerRequest>) => {
   const { id, samples, sampleRate, metadata, options } = e.data;
   try {
-    const result = generateBrainwaveChart(samples, sampleRate, metadata, options);
+    const result = generateBrainwaveChart(samples, sampleRate, metadata, options, (progress) => {
+      const msg: BrainwaveWorkerResponse = { id, progress };
+      self.postMessage(msg);
+    });
     const resp: BrainwaveWorkerResponse = { id, result };
     self.postMessage(resp);
   } catch (err) {

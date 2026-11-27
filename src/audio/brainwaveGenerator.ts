@@ -1,4 +1,7 @@
-import { beatToSecondsMultiBpm } from '../shared/beatTime';
+import { beatToSecondsMultiBpm, secondsToBeatMultiBpm } from '../shared/beatTime';
+
+/** 单次脑电波生成最长时长上限（秒，5 分钟） */
+export const MAX_BRAINWAVE_DURATION_SEC = 300;
 import {
   NOTE_X_RANGE,
   NOTE_Y_RANGE,
@@ -44,7 +47,7 @@ export interface BrainwaveOptions {
   layerIds?: BrainwaveLayerIds;
   /** 是否启用自动染色（默认 true） */
   enableColor?: boolean;
-  /** 是否启用自动角度（默认 true） */
+  /** 是否启用自动角度（默认 false） */
   enableAngle?: boolean;
 }
 
@@ -256,7 +259,9 @@ export function analyzeHpssFeatures(
   sampleRate: number,
   startSec: number,
   endSec: number,
+  onProgress?: (percent: number) => void,
 ): HpssFrameFeatures {
+  onProgress?.(4);
   const { pcm, rate, safeStart } = resampleTo22k(samples, sampleRate, startSec, endSec);
   const nFft = 2048;
   const hop = 256;
@@ -264,6 +269,7 @@ export function analyzeHpssFeatures(
   const numFrames = pcm.length >= nFft ? Math.floor((pcm.length - nFft) / hop) + 1 : 0;
 
   if (numFrames < 6) {
+    onProgress?.(72);
     return {
       fps,
       startSec: safeStart,
@@ -299,6 +305,7 @@ export function analyzeHpssFeatures(
   const re = new Float32Array(nFft);
   const im = new Float32Array(nFft);
 
+  const stftStep = Math.max(1, Math.floor(numFrames / 16));
   for (let t = 0; t < numFrames; t++) {
     const off = t * hop;
     let sq = 0;
@@ -320,6 +327,9 @@ export function analyzeHpssFeatures(
       wSum += b * mag;
     }
     centroid[t] = magSum > 1e-6 ? clamp(wSum / (magSum * numBins), 0, 1) : 0.35;
+    if (onProgress && t % stftStep === 0) {
+      onProgress(5 + (t / numFrames) * 23);
+    }
   }
 
   // 2D 中值滤波分离谐波谱 H 与打击谱 P（size: 11 frames × 17 bins）
@@ -329,6 +339,7 @@ export function analyzeHpssFeatures(
   const winP = new Float32Array(17);
 
   // 水平时间中值 -> H_med
+  const medHStep = Math.max(1, Math.floor(numBins / 14));
   for (let b = 0; b < numBins; b++) {
     const row = b * numFrames;
     for (let t = 0; t < numFrames; t++) {
@@ -345,9 +356,13 @@ export function analyzeHpssFeatures(
       }
       H_spec[row + t] = winH[5];
     }
+    if (onProgress && b % medHStep === 0) {
+      onProgress(28 + (b / numBins) * 18);
+    }
   }
 
   // 垂直频率中值 -> P_med，并在同一次遍历计算 Wiener 掩膜 S_H / S_P
+  const medPStep = Math.max(1, Math.floor(numFrames / 14));
   for (let t = 0; t < numFrames; t++) {
     for (let b = 0; b < numBins; b++) {
       for (let k = 0; k < 17; k++) {
@@ -370,6 +385,9 @@ export function analyzeHpssFeatures(
       const mag = S[idx];
       H_spec[idx] = mag * (h2 / denom);
       P_spec[idx] = mag * (p2 / denom);
+    }
+    if (onProgress && t % medPStep === 0) {
+      onProgress(46 + (t / numFrames) * 16);
     }
   }
 
@@ -422,9 +440,13 @@ export function analyzeHpssFeatures(
 
   // 核心 6 条分轨曲线（倍率按振幅归一化缩放一致）
   const hMelSf = computeFlux(H_spec, 240, 3400, 600.0, 2, 1);
+  onProgress?.(65);
   const pSnareFlux = computeFlux(P_spec, 200, 2600, 450.0, 1, 0);
+  onProgress?.(67);
   const pKickFlux = computeFlux(P_spec, 35, 150, 500.0, 1, 0);
+  onProgress?.(69);
   const pHighFlux = computeFlux(P_spec, 2600, 5200, 550.0, 1, 0);
+  onProgress?.(71);
 
   const lowEng = new Float32Array(numFrames);
   const midEng = new Float32Array(numFrames);
@@ -906,18 +928,41 @@ export function generateBrainwaveChart(
   sampleRate: number,
   metadata: ChartMetadata,
   options: BrainwaveOptions,
+  onProgress?: (percent: number) => void,
 ): BrainwaveResult {
+  let lastProgress = -1;
+  const reportProgress = (pct: number) => {
+    if (!onProgress) return;
+    const clamped = Math.max(lastProgress, Math.min(100, Math.round(pct)));
+    if (clamped > lastProgress) {
+      lastProgress = clamped;
+      onProgress(clamped);
+    }
+  };
+  reportProgress(0);
+
   const startBeat = Math.max(0, Math.round(options.startBeat * 1000) / 1000);
-  const endBeat = Math.max(startBeat + 0.5, Math.round(options.endBeat * 1000) / 1000);
-  const seed = options.seed ?? ((Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0);
+  let endBeat = Math.max(startBeat + 0.5, Math.round(options.endBeat * 1000) / 1000);
+  const seed =
+    options.seed != null && Number.isFinite(options.seed) && options.seed >= 0
+      ? Math.floor(options.seed) >>> 0
+      : ((Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) & 0x7fffffff) || 1;
   const rand = mulberry32(seed);
   const enableColor = options.enableColor !== false;
-  const enableAngle = options.enableAngle !== false;
+  const enableAngle = options.enableAngle === true;
   const stemMode: BrainwaveStemMode = options.stemMode ?? 'auto';
 
   const startSec = beatToSecondsMultiBpm(startBeat, metadata.bpm, metadata.offset || 0, metadata.bpmlist);
-  const endSec = beatToSecondsMultiBpm(endBeat, metadata.bpm, metadata.offset || 0, metadata.bpmlist);
-  const features = analyzeHpssFeatures(samples, sampleRate, startSec, endSec);
+  let endSec = beatToSecondsMultiBpm(endBeat, metadata.bpm, metadata.offset || 0, metadata.bpmlist);
+  if (endSec - startSec > MAX_BRAINWAVE_DURATION_SEC) {
+    endSec = startSec + MAX_BRAINWAVE_DURATION_SEC;
+    endBeat = Math.max(
+      startBeat + 0.5,
+      Math.round(secondsToBeatMultiBpm(endSec, metadata.bpm, metadata.offset || 0, metadata.bpmlist) * 1000) / 1000,
+    );
+  }
+  const features = analyzeHpssFeatures(samples, sampleRate, startSec, endSec, reportProgress);
+  reportProgress(72);
 
   const explicitPatterns = options.patterns.filter((p) => p !== 'auto');
   const isPatternAuto = explicitPatterns.length === 0 || options.patterns.includes('auto');
@@ -960,7 +1005,9 @@ export function generateBrainwaveChart(
 
   if (features.rms.length > 0) {
     const barSize = 4;
+    const totalBarsSpan = Math.max(1e-4, endBeat - startBeat);
     for (let b0 = startBeat; b0 < endBeat - 1e-4; b0 += barSize) {
+      reportProgress(72 + ((b0 - startBeat) / totalBarsSpan) * 12);
       const b1 = Math.min(endBeat, b0 + barSize);
       const t0 = beatToSecondsMultiBpm(b0, metadata.bpm, metadata.offset || 0, metadata.bpmlist);
       const t1 = beatToSecondsMultiBpm(b1, metadata.bpm, metadata.offset || 0, metadata.bpmlist);
@@ -1143,6 +1190,42 @@ export function generateBrainwaveChart(
     });
 
     const out: CandidateSlot[] = [];
+    // Pass 0：主旋律/综合轨在活跃小节内先保留至多 2 个间隔 >= 1.25 拍的核心重拍/强起音骨架，避免高潮段提前吃光配额导致中段断断续续
+    if (stemLabel !== 'drums' && minThreshold > -10) {
+      const byBar = new Map<number, CandidateSlot[]>();
+      for (const c of allSorted) {
+        let arr = byBar.get(c.barIdx);
+        if (!arr) {
+          arr = [];
+          byBar.set(c.barIdx, arr);
+        }
+        arr.push(c);
+      }
+      for (let b = 0; b < barInfo.length && out.length < budget; b++) {
+        if ((barInfo[b]?.energy ?? 0) < 0.26) continue;
+        const cap = Math.min(barCaps[b], 2);
+        const cands = byBar.get(b);
+        if (!cands || cands.length === 0) continue;
+        // 优先选小节内的正拍/半拍强音作为支撑骨架
+        const preferred = [...cands].sort((a, d) => {
+          const bonusA = (a.isDownbeat ? 0.35 : a.isHalfBeat ? 0.15 : 0) + scoreOf(a);
+          const bonusD = (d.isDownbeat ? 0.35 : d.isHalfBeat ? 0.15 : 0) + scoreOf(d);
+          return bonusD - bonusA;
+        });
+        for (const c of preferred) {
+          if (out.length >= budget || barCounts[b] >= cap) break;
+          if (scoreOf(c) < -0.45 && c.intensity < 0.24) continue;
+          const tooCloseAnchor = out.some(
+            (p) => Math.abs(p.timeSec - c.timeSec) < profile.minIoiSec || (p.barIdx === b && Math.abs(p.beat - c.beat) < 1.2),
+          );
+          if (!tooCloseAnchor) {
+            out.push({ ...c, stem: stemLabel, score: scoreOf(c) });
+            barCounts[b]++;
+          }
+        }
+      }
+    }
+
     // Pass 1：优先挑选真正达标的音频起音（受小节能量上限约束）
     for (const c of allSorted) {
       if (out.length >= budget) break;
@@ -1172,11 +1255,12 @@ export function generateBrainwaveChart(
     return out.sort((a, b) => a.beat - b.beat);
   };
 
+  reportProgress(88);
   const allowFill = profile.level >= 10 || explicitPatterns.includes('jack') || explicitPatterns.includes('stairs');
   let selected: CandidateSlot[] = [];
   if (stemMode === 'auto') {
-    const melBudget = Math.max(1, Math.round(totalBudget * 0.72));
-    const drmBudget = Math.max(1, Math.round(totalBudget * 0.38));
+    const melBudget = Math.max(1, Math.round(totalBudget * 0.78));
+    const drmBudget = Math.max(1, Math.round(totalBudget * 0.45));
     const melPicked = selectSlotsByScore(allScored, melBudget, 0.1, 'melody', allowFill);
     const drmPicked = selectSlotsByScore(allScored, drmBudget, 0.78, 'drums', false);
 
@@ -1265,7 +1349,11 @@ export function generateBrainwaveChart(
     }
   };
 
+  const placeStep = Math.max(1, Math.floor(selected.length / 8));
   for (let i = 0; i < selected.length; i++) {
+    if (i % placeStep === 0 && selected.length > 0) {
+      reportProgress(90 + (i / selected.length) * 8);
+    }
     const c = selected[i];
     const progress = clamp((c.beat - startBeat) / Math.max(0.5, endBeat - startBeat), 0, 1);
     const expectedByNow = totalBudget * progress;
@@ -1836,6 +1924,7 @@ export function generateBrainwaveChart(
   }
 
   const playableCount = notes.reduce((sum, n) => sum + 1 + (n.nodes?.length ?? 0), 0);
+  reportProgress(100);
 
   return {
     notes,
