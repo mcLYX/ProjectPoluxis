@@ -2,7 +2,16 @@
   var canvas = document.getElementById('game-canvas');
   /* 拿不到 2d context 时不要在加载阶段抛错（否则整页白屏，菜单也一起废掉） */
   var ctx = (canvas && canvas.getContext) ? canvas.getContext('2d') : null;
-  if (ctx) ctx.imageSmoothingEnabled = false;
+  if (ctx) {
+    ctx.imageSmoothingEnabled = false;
+    /* Safari 419's canvas predates the text API. Keep rendering alive; only
+     * canvas-drawn feedback text disappears, while all DOM HUD text remains. */
+    if (typeof ctx.fillText !== 'function') ctx.fillText = function () {};
+    if (typeof ctx.strokeText !== 'function') ctx.strokeText = function () {};
+    if (typeof ctx.measureText !== 'function') {
+      ctx.measureText = function () { return { width: 0 }; };
+    }
+  }
   var view = { w: 0, h: 0, aspect: 1, cd: 4.96, dpr: 1, pxPerUnit: 0 };
 
   function fitCameraDistance(aspect) {
@@ -33,7 +42,9 @@
       canvas.width = newW;
       canvas.height = newH;
       ctx.imageSmoothingEnabled = false;
-      ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+      /* Assigning width/height resets the transform, so scale() is equivalent
+       * to setTransform(dpr,0,0,dpr,0,0) here and works on Safari 2 as well. */
+      ctx.scale(view.dpr, view.dpr);
     }
   }
   /* 转屏/切后台回来时 resize 可能早于最终布局或干脆不发；事件后测一次，再延迟补测。 */

@@ -236,23 +236,26 @@ export function drawPipeCurve2D(
     ryArr[i] = samples[i].y - ny * hw;
   }
   ctx.save();
-  var gDegenerate =
-    Math.abs(samples[n - 1].x - samples[0].x) < 0.5 &&
-    Math.abs(samples[n - 1].y - samples[0].y) < 0.5;
-  var stopCount = Math.min(4, n - 1);
-  var pipeStyle: string | CanvasGradient;
-  if (gDegenerate) {
-    var midA = Math.min(1, samples[Math.floor(n / 2)].alpha * 0.6 * bright);
-    pipeStyle = 'rgba(' + cr + ',' + cg + ',' + cb + ',' + midA + ')';
-  } else {
-    var grad = ctx.createLinearGradient(samples[0].x, samples[0].y, samples[n - 1].x, samples[n - 1].y);
-    for (var s = 0; s <= stopCount; s++) {
-      var k = Math.round((s / stopCount) * (n - 1));
-      var sa = Math.min(1, samples[k].alpha * 0.6 * bright);
-      grad.addColorStop(s / stopCount, 'rgba(' + cr + ',' + cg + ',' + cb + ',' + sa + ')');
-    }
-    pipeStyle = grad;
+  /* Keep one gradient style even when the projected ends nearly coincide.
+   * The old solid-color fallback switched discontinuously at the 0.5px
+   * threshold, which flashed the whole pipe while a slide crossed the judge
+   * plane or changed speed. A tiny non-zero gradient vector keeps Canvas happy
+   * without changing the material between frames. */
+  var gradX0 = samples[0].x;
+  var gradY0 = samples[0].y;
+  var gradX1 = samples[n - 1].x;
+  var gradY1 = samples[n - 1].y;
+  if (Math.abs(gradX1 - gradX0) < 0.5 && Math.abs(gradY1 - gradY0) < 0.5) {
+    gradY1 = gradY0 + 0.01;
   }
+  var stopCount = Math.min(4, n - 1);
+  var grad = ctx.createLinearGradient(gradX0, gradY0, gradX1, gradY1);
+  for (var s = 0; s <= stopCount; s++) {
+    var k = Math.round((s / stopCount) * (n - 1));
+    var sa = Math.min(1, samples[k].alpha * 0.6 * bright);
+    grad.addColorStop(s / stopCount, 'rgba(' + cr + ',' + cg + ',' + cb + ',' + sa + ')');
+  }
+  var pipeStyle: string | CanvasGradient = grad;
   ctx.fillStyle = pipeStyle;
   ctx.globalAlpha = 0.75;
   ctx.beginPath();

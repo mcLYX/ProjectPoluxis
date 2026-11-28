@@ -721,3 +721,12 @@
       /* No card width override here: both card states are already viewport-
        * relative (`max-width: 36vw` collapsed / `54vw` selected). */
     }
+
+    /* Safari 419 / IE9: pointer-events:none on HTML elements is ignored.
+     * HUD children are reparented to #app at runtime; the empty #hud must not
+     * stay as a full-screen hit target, and its children follow #app.hud-active. */
+    .legacy-hud #hud { display: none !important; }
+    .legacy-hud .lite-hud-part { display: none; z-index: 20; }
+    .legacy-hud #app.hud-active .lite-hud-part { display: block; }
+    .legacy-hud #app.hud-active .end-song-btn { display: none; }
+    .legacy-hud #app.hud-active .end-song-btn.active { display: block; }

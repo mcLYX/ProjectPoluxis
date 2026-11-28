@@ -1656,7 +1656,7 @@ export function App() {
 
 
   return (
-    <div className="relative w-full h-screen overflow-hidden bg-[#0a0d12] select-none text-white font-rajdhani">
+    <div className="relative w-full app-viewport overflow-hidden bg-[#0a0d12] select-none text-white font-rajdhani">
       <GameStageViewports
         quality={quality}
         show3D={show3D}

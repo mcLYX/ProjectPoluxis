@@ -1,8 +1,20 @@
 /* === Init === */
   resize();
-  /* IE9: install click-forwarding layer so overlay/hud (pointer-events:none
-   * in CSS, which IE9 ignores) don't block clicks to the canvas. */
-  installPointerEventsFallback();
+  /* Old engines that ignore pointer-events:none: detach HUD children from the
+   * full-screen #hud so the pause button is not swallowed by the overlay.
+   * #app is already the positioned viewport for canvas/menu layers. */
+  if (window._ie9NoPointerEvents) {
+    var legacyHud = document.getElementById('hud');
+    var legacyApp = document.getElementById('app');
+    window.__liteLegacyHud = !!(legacyHud && legacyApp);
+    if (window.__liteLegacyHud) {
+      while (legacyHud.firstChild) {
+        var part = legacyHud.firstChild;
+        if (part.nodeType === 1) addClass(part, 'lite-hud-part');
+        legacyApp.appendChild(part);
+      }
+    }
+  }
   /* Load beatmaps manifest, then build menu */
   loadBeatmapsManifest(function () {
     buildMenu();

@@ -2,6 +2,10 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
+  <!-- Force the highest document mode. IE11 can otherwise fall back to IE9/IE10
+       compatibility mode on intranet/cached pages, where Blob/typed-array and
+       media behavior silently differ. -->
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#0b1120">
   <!-- Browser capability classes — replaces IE conditional comments.
@@ -20,8 +24,13 @@
         root.className = cls + (cls ? ' ' : '') + 'ie ie' + dm;
         return;
       }
-      /* Android 2.x/3.x 需要 JS 层降级（range 控件、overflow 拖拽补丁）。 */
-      if (/Android\s+[0-3]\./i.test(navigator.userAgent || '')) {
+      /* Android 2.x/3.x and Chrome 1~3 accept type=range but don't render a
+       * usable slider. Chrome 4+ has native range; Safari is also excluded and
+       * lets HTML's normal unknown-type fallback handle truly old engines. */
+      var ua = navigator.userAgent || '';
+      var chrome = /Chrome\/(\d+)/.exec(ua);
+      var oldChrome = chrome && parseInt(chrome[1], 10) < 4;
+      if (/Android\s+[0-3]\./i.test(ua) || oldChrome) {
         root.className = cls + (cls ? ' ' : '') + 'legacy';
       }
     })();

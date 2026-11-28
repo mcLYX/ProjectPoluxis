@@ -58,4 +58,7 @@ export function getScoreCatalogEntry(idOrTitle: string): ScoreCatalogEntry | und
   );
 }
 
+export { getFallbackScore } from './fallbackLoop.score';
+export { getCalibrationScore } from './calibrationLoop.score';
+export { getTutorialTranceScore } from './tutorialTrance.score';
 export { cinderToCrystalScore, nebulaDriftScore, neonCyberspaceScore };

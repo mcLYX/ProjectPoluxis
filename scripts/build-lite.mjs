@@ -12,7 +12,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { transform } from 'esbuild';
+import { build, transform } from 'esbuild';
+import ts from 'typescript';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
@@ -20,9 +21,11 @@ const OUT_DIR = path.join(root, 'src', 'lite');
 const COMP_DIR = path.join(OUT_DIR, 'components');
 const STYLE_DIR = path.join(OUT_DIR, 'styles');
 const TPL = path.join(OUT_DIR, 'index.template.html');
-const OUT = path.join(root, 'public', 'lite', 'index.html');
+const liteMode = process.env.LITE_MINIFY || 'true';
+const lineMode = liteMode === 'lines';
+const OUT = path.join(root, 'public', 'lite', lineMode ? 'index.lines.html' : 'index.html');
 
-const minify = process.env.LITE_MINIFY !== 'false';
+const minify = liteMode !== 'false';
 
 /* esbuild's CSS minifier emits two constructs that break older Chromium/WebKit
  * (regression seen on Chrome 57 result card fully transparent, Chrome 74 cards):
@@ -131,12 +134,86 @@ for (const f of SHARED_FILES) {
   sharedFragment += '\n/* ===== shared: ' + f + ' ===== */\n' + frag + '\n';
 }
 
+/* 0b. Chart data — always available, even when Web Audio is absent. Bundle the
+ *     TS chart modules, evaluate them at build time, and inline plain JSON.
+ *     This keeps IE9 / Safari 4 on the new charts without executing the
+ *     NeonSynth audio subset. */
+const chartBuild = await build({
+  entryPoints: [path.join(root, 'scripts', 'lite-charts-entry.ts')],
+  bundle: true,
+  write: false,
+  format: 'cjs',
+  platform: 'node',
+  target: ['node18'],
+  legalComments: 'none',
+});
+const chartModule = { exports: {} };
+new Function('module', 'exports', chartBuild.outputFiles[0].text)(chartModule, chartModule.exports);
+const liteCharts = chartModule.exports.LITE_CHARTS;
+if (!liteCharts || !liteCharts['neon-cyberspace']) {
+  throw new Error('Lite chart bundle did not export LITE_CHARTS');
+}
+const chartFragment =
+  'window.LiteChartData=' +
+  JSON.stringify(liteCharts, null, lineMode ? 1 : 0).replace(/</g, '\\u003c') +
+  ';\n';
+
+/* 0c. NeonSynth Lite subset — only the score scheduler + chiptune voices. The
+ *     full Soundbank, instruments and effects must not be pulled into Lite. */
+const neonBuild = await build({
+  entryPoints: [path.join(root, 'scripts', 'lite-neonsynth-entry.ts')],
+  bundle: true,
+  write: false,
+  format: 'iife',
+  globalName: 'NeonLite',
+  platform: 'browser',
+  target: ['es2015'],
+  legalComments: 'none',
+});
+let neonFragment = neonBuild.outputFiles[0].text;
+if (!neonFragment) throw new Error('empty NeonSynth Lite bundle');
+/* esbuild cannot lower const/let/default params to ES5; run the bundled
+ * fragment through TypeScript's ES5 emitter before it enters the Lite IIFE. */
+neonFragment = ts.transpileModule(neonFragment, {
+  compilerOptions: {
+    target: ts.ScriptTarget.ES5,
+    module: ts.ModuleKind.None,
+    downlevelIteration: true,
+    removeComments: true,
+  },
+}).outputText;
+/* Guard: Lite must stay chiptune-only. Pulling the full Soundbank by accident
+ * would drag in instruments/convolution effects and double the bundle. */
+if (/createConvolver|createMasterEffectsChain|INSTRUMENT_LIBRARY/.test(neonFragment)) {
+  throw new Error('NeonSynth Lite bundle pulled in the full Soundbank');
+}
+/* Guard: this subset is evaluated at page load. ES6 Map/Set would throw
+ * immediately in IE9 / early WebKit, where Web Audio is unavailable and the
+ * entire subset is never used. Keep caches/listeners on plain ES5 objects. */
+if (/\bnew (Map|Set)\b/.test(neonFragment)) {
+  throw new Error('NeonSynth Lite bundle uses Map/Set and is not IE9-safe');
+}
+/* Only evaluate the subset when Web Audio exists. Keep it inside a real
+ * function scope: an `if` block gets flattened by the final minifier and the
+ * module init (Object.defineProperty export getters) would still run in IE9.
+ * Returning early keeps that init completely unevaluated on old browsers. */
+const neonGuarded =
+  'var NeonLite = (function(){\n' +
+  'if (typeof window === "undefined" || !(window.AudioContext || window.webkitAudioContext)) return;\n' +
+  neonFragment +
+  '\nreturn NeonLite;\n' +
+  '})();\n';
+
 /* 1. Concatenate component files in order (numeric prefixes guarantee order). */
 const files = fs.readdirSync(COMP_DIR).filter((f) => f.endsWith('.js')).sort();
 if (files.length === 0) throw new Error('no component files found in ' + COMP_DIR);
 let bundle =
   '/* ===== shared modules (single source of truth) ===== */\n' +
   sharedFragment +
+  '\n/* ===== Lite chart data (no Web Audio required) ===== */\n' +
+  chartFragment +
+  '\n/* ===== NeonSynth Lite (scores + chiptune only) ===== */\n' +
+  neonGuarded +
   '\n';
 for (const f of files) {
   /* 启动断点：把"最后开始执行的组件文件"记到 window，供页面里的哨兵报告 */
@@ -144,16 +221,25 @@ for (const f of files) {
     + fs.readFileSync(path.join(COMP_DIR, f), 'utf8');
 }
 /* Shared scope: one IIFE for all components. __liteBooted = 整个 IIFE 跑完了。 */
-const wrapped = '(function(){"use strict";' + bundle + '\nwindow.__liteBooted=1;})();';
+const wrapped = '(function(){"use strict";window.__liteBootStep="main-start";' + bundle + '\nwindow.__liteBooted=1;})();';
 
 /* 2. esbuild: ES5 + optional minify. Source is already ES5, so this is mostly
  *    a safety down-level + minify pass that guarantees no ES2015+ leaks. */
-const result = await transform(wrapped, {
+const jsOptions = {
   loader: 'js',
   target: ['es5'],
-  minify,
   legalComments: 'none',
-});
+};
+if (lineMode) {
+  /* Keep identifier/syntax minification but preserve line breaks so old
+   * JSCore never sees a 300KB+ single line. */
+  jsOptions.minifyIdentifiers = true;
+  jsOptions.minifySyntax = true;
+  jsOptions.minifyWhitespace = false;
+} else {
+  jsOptions.minify = minify;
+}
+const result = await transform(wrapped, jsOptions);
 let appJs = result.code;
 /* 保留字当属性名是 ES5 才放宽的写法，老 V8 / 早期 WebKit 会整段 SyntaxError
  * （页面渲染出来但脚本一行没跑）。改成方括号，对现代浏览器等价。 */
@@ -161,9 +247,12 @@ appJs = appJs
   .replace(/\.default\b/g, "['default']")
   .replace(/\.delete\b/g, "['delete']")
   .replace(/\.catch\b/g, "['catch']")
-  .replace(/([{,])\s*delete\s*:/g, "$1'delete':");
+  .replace(/\.return\b/g, "['return']")
+  /* `lines` mode keeps comments, so allow a comment between the opening
+   * brace/comma and the reserved-word key. */
+  .replace(/([{,]\s*(?:\/\*[\s\S]*?\*\/\s*)*)delete\s*:/g, "$1'delete':");
 /* 护栏：源码再引入这类写法就直接构建失败，别等真机白屏 */
-const leftover = appJs.match(/\.(delete|default|catch)\b|\{\s*delete\s*:/);
+const leftover = appJs.match(/\.(delete|default|catch|return)\b|\{\s*(?:\/\*[\s\S]*?\*\/\s*)*delete\s*:/);
 if (leftover) {
   throw new Error('lite bundle still has a reserved-word property access: ' + leftover[0]);
 }
@@ -237,6 +326,6 @@ fs.writeFileSync(OUT, tpl);
 const kb = (s) => (Buffer.byteLength(s, 'utf8') / 1024).toFixed(1) + ' KB';
 console.log('build:lite complete');
 console.log('  out : ' + path.relative(root, OUT));
-console.log('  js  : ' + kb(appJs) + (minify ? ' (minified)' : ' (unminified)'));
+console.log('  js  : ' + kb(appJs) + (lineMode ? ' (lines)' : (minify ? ' (minified)' : ' (unminified)')));
 console.log('  css : ' + kb(baseCss) + ' + ' + kb(ieCss) + ' (IE9, scoped)');
 console.log('  pwa : ' + (enablePwa ? 'on' : 'off') + ' | server row: ' + (enableServer ? 'on' : 'off'));

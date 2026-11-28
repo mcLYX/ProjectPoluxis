@@ -277,22 +277,38 @@ export function createRenderFrame2D(deps: RenderFrame2DDeps): () => void {
               }
             }
             if (blo === Infinity) continue;
-            tauBandLo = blo;
-            tauBandHi = bhi;
+            /* The 24-step scan only localises the visible band to 1/24 τ.
+             * Refine both edges by bisecting the actual z=0 / far-plane
+             * crossing; otherwise the pipe tail jumps by ~4% every frame
+             * while a speed_change sits inside the segment. */
+            const refineEdge = (insideT: number, outsideT: number): number => {
+              const zin = zAtTau(insideT);
+              const zout = zAtTau(outsideT);
+              let target = Number.NaN;
+              if ((zin - 0) * (zout - 0) <= 0) target = 0;
+              else if ((zin - spawnLimit) * (zout - spawnLimit) <= 0) target = spawnLimit;
+              if (!Number.isFinite(target)) return insideT;
+              let a = insideT;
+              let b = outsideT;
+              for (let bi = 0; bi < 24; bi++) {
+                const mid = (a + b) * 0.5;
+                if ((zAtTau(mid) - target) * (zin - target) <= 0) b = mid;
+                else a = mid;
+              }
+              return (a + b) * 0.5;
+            };
+            const scanStep = 1 / 24;
+            tauBandLo = blo <= 0 ? 0 : refineEdge(blo, Math.max(0, blo - scanStep));
+            tauBandHi = bhi >= 1 ? 1 : refineEdge(bhi, Math.min(1, bhi + scanStep));
           }
           const visLo = Math.max(tau, tauBandLo, 0);
           const visHi = Math.min(1, tauBandHi);
           if (visLo >= visHi) continue;
 
-          let SEGS = 16;
-          if (
-            projectInto(_p2a, nodeA.x, nodeA.y, zA, spawnLimit) &&
-            projectInto(_p2b, nodeB.x, nodeB.y, zB, spawnLimit)
-          ) {
-            const sdx = _p2b.x - _p2a.x;
-            const sdy = _p2b.y - _p2a.y;
-            SEGS = Math.max(6, Math.min(16, Math.round(Math.sqrt(sdx * sdx + sdy * sdy) / 14)));
-          }
+          /* Fixed sample count. Adaptive SEGS re-spaced the ribbon whenever the
+           * projected chord crossed 6/16 thresholds; speed changes move that
+           * chord every frame, so the pipe fill visibly flickered. */
+          const SEGS = 16;
           const samples = _samples;
           samples.length = 0;
           for (let sk = 0; sk <= SEGS; sk++) {

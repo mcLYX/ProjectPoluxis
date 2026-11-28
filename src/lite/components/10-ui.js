@@ -5,6 +5,16 @@
   var resultCard = document.getElementById('result-card');
   var endSongBtn = document.getElementById('end-song-btn');
   var hud = document.getElementById('hud');
+  var appEl = document.getElementById('app');
+  function setHudActive(on) {
+    if (on) {
+      addClass(hud, 'active');
+      if (window.__liteLegacyHud) addClass(appEl, 'hud-active');
+    } else {
+      removeClass(hud, 'active');
+      if (window.__liteLegacyHud) removeClass(appEl, 'hud-active');
+    }
+  }
   var chartListEl = document.getElementById('chart-list');
   /* Menu top-left cluster (brand + album nav) and its album-name label. */
   var menuTopEl = document.getElementById('menu-top');

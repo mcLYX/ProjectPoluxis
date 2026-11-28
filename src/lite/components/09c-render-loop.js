@@ -187,7 +187,28 @@
               }
             }
             if (blo === Infinity) continue;
-            tauBandLo = blo; tauBandHi = bhi;
+            /* The 24-step scan only localises the visible band to 1/24 τ.
+             * Refine both edges by bisecting the actual z=0 / far-plane
+             * crossing; otherwise the pipe tail jumps by ~4% every frame
+             * while a speed_change sits inside the segment. */
+            var refineEdge = function (insideT, outsideT) {
+              var zin = zAtTau(insideT);
+              var zout = zAtTau(outsideT);
+              var target = NaN;
+              if ((zin - 0) * (zout - 0) <= 0) target = 0;
+              else if ((zin - spawnLimit) * (zout - spawnLimit) <= 0) target = spawnLimit;
+              if (target !== target) return insideT;
+              var ba = insideT, bb = outsideT;
+              for (var bi = 0; bi < 24; bi++) {
+                var bm = (ba + bb) * 0.5;
+                if ((zAtTau(bm) - target) * (zin - target) <= 0) bb = bm;
+                else ba = bm;
+              }
+              return (ba + bb) * 0.5;
+            };
+            var scanStep = 1 / 24;
+            tauBandLo = blo <= 0 ? 0 : refineEdge(blo, Math.max(0, blo - scanStep));
+            tauBandHi = bhi >= 1 ? 1 : refineEdge(bhi, Math.min(1, bhi + scanStep));
           }
           /* Intersect band with [0,1] and with [τ,1] (nothing before playhead). */
           var visLo = Math.max(tau, tauBandLo, 0);
@@ -196,13 +217,10 @@
 
           /* Sample the eased curve within the visible band. Adaptive: short
            * on-screen segments need fewer samples; long segments keep 16. */
+          /* Fixed sample count. Adaptive SEGS re-spaced the ribbon whenever the
+           * projected chord crossed 6/16 thresholds; speed changes move that
+           * chord every frame, so the pipe fill visibly flickered. */
           var SEGS = 16;
-          if (projectInto(_p2a, nodeA.x, nodeA.y, zA, spawnLimit)
-            && projectInto(_p2b, nodeB.x, nodeB.y, zB, spawnLimit)) {
-            var sdx = _p2b.x - _p2a.x;
-            var sdy = _p2b.y - _p2a.y;
-            SEGS = Math.max(6, Math.min(16, Math.round(Math.sqrt(sdx * sdx + sdy * sdy) / 14)));
-          }
           /* 采样点复用缓冲（每段重置；drawPipeCurve 即时消费，可跨段复用）。 */
           var samples = _samples;
           samples.length = 0;

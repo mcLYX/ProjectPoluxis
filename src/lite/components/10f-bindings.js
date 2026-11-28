@@ -29,7 +29,8 @@
   document.getElementById('btn-nav-back').onclick = goBack;
   document.getElementById('btn-nav-home').onclick = goToRoot;
   document.getElementById('btn-switch-full').onclick = function () { window.location.href = '../index.html'; };
-  document.getElementById('btn-pause').onclick = pauseGame;
+  var pauseBtn = document.getElementById('btn-pause');
+  if (pauseBtn) pauseBtn.onclick = pauseGame;
   document.getElementById('btn-resume').onclick = resumeGame;
   document.getElementById('btn-restart').onclick = function () { addClass(pauseScreen, 'hidden'); startGame(); };
   document.getElementById('btn-pause-menu').onclick = showMenu;

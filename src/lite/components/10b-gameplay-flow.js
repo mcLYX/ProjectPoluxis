@@ -7,7 +7,7 @@
     removeClass(menuScreen, 'hidden');
     addClass(resultScreen, 'hidden');
     addClass(pauseScreen, 'hidden');
-    removeClass(hud, 'active');
+    setHudActive(false);
   }
   function startGame() {
     if (!selectedKey) return;
@@ -107,11 +107,19 @@
       addClass(menuScreen, 'hidden');
       addClass(pauseScreen, 'hidden');
       addClass(resultScreen, 'hidden');
-      addClass(hud, 'active');
+      setHudActive(true);
       document.getElementById('hud-chart-info').innerHTML =
         '<div class="ci-title">' + chart.metadata.title + '</div>' +
         '<div>' + diffName + ' · BPM ' + chart.metadata.bpm + '</div>';
       audio.play(0, leadIn);
+    };
+
+    /* HTML5 fallback: encode the click loop BEFORE starting the game clock.
+     * Otherwise lamejs blocks the main thread while the chart clock is already
+     * running, and the player enters mid-song. */
+    var startSynthPlaying = function () {
+      audio.setSynthesizedTrack(chart.metadata.bpm, chart.metadata.synthScoreId);
+      startPlaying();
     };
 
     /* Load audio if song has audio file — wait for it to finish loading before starting.
@@ -127,11 +135,7 @@
       console.warn('[Lite] Audio load failed, using synth:', err);
       setStartLoading(null);
       setStatus(L('audioFailSynth', { err: (err && err.message) || err }));
-      audio.hasUploadedAudio = false;
-      audio.uploadedLocal = false;
-      audio.forceSynth = true;
-      audio.setSynthesizedTrack(chart.metadata.bpm);
-      startPlaying();
+      startSynthPlaying();
     };
     var adoptBuffer = function (buffer) {
       audio.bgmBuffer = buffer;
@@ -174,8 +178,7 @@
       // 只有编辑器里手动导入的音频才在这里复用；服务器音频已在上面被丢掉
       startPlaying();
     } else {
-      audio.setSynthesizedTrack(chart.metadata.bpm);
-      startPlaying();
+      startSynthPlaying();
     }
   }
 
@@ -227,7 +230,7 @@
     if (endSongBtn) removeClass(endSongBtn, 'active');
     g.state = STATE.RESULT;
     audio.stop();
-    removeClass(hud, 'active');
+    setHudActive(false);
     var rank = calculateRank(g.score);
     var acc = g.judgedCount > 0
       ? ((g.counts['S-Perfect'] + g.counts['Perfect'] + g.counts['Good'] * 0.5) / g.judgedCount) * 100 : 0;

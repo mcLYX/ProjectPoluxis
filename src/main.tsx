@@ -12,6 +12,22 @@ type BootFlags = Window & {
 
 const flags = window as BootFlags;
 
+/* Mobile browsers shrink/expand their UI chrome without always firing layout
+ * resize. Keep the root's --app-height tied to visualViewport so bottom-anchored
+ * controls stay above the toolbar; dvh handles modern engines as a fallback. */
+const updateAppViewportHeight = () => {
+  const vv = window.visualViewport;
+  const height = vv ? vv.height : window.innerHeight;
+  document.documentElement.style.setProperty('--app-height', `${height}px`);
+};
+updateAppViewportHeight();
+window.addEventListener('resize', updateAppViewportHeight);
+window.addEventListener('orientationchange', updateAppViewportHeight);
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', updateAppViewportHeight);
+  window.visualViewport.addEventListener('scroll', updateAppViewportHeight);
+}
+
 // capability.js 已渲染明确诊断卡片时不要再挂载 React：此时原 DOM 已被
 // document.write 替换，继续启动只会抛错，并把看门狗误导成 boot_failed。
 if (!flags.__POLUXIS_FALLBACK_DONE__) {

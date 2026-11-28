@@ -56,17 +56,25 @@
   })();
   /* Range slider live binding */
   (function () {
-    /* Android 2.3 认得 type=range 却不画控件，只能靠 legacy 标记强制降级成数字框。
-     * 只改 type 不换元素，已绑的监听和 clamp 逻辑照旧。 */
+    /* Some old engines (Android 2.3, Chrome 1~3) accept type=range but don't
+     * draw a usable slider, so the `legacy` class forces a number/text input.
+     * Safari is not forced: probe.type already tells us when range is truly
+     * unsupported, and HTML will fall back to text in that case. */
     (function () {
       var probe = document.createElement('input');
       probe.type = 'range';
       var forced = hasClass(document.documentElement, 'legacy');
       if (probe.type === 'range' && !forced) return;
+      var numProbe = document.createElement('input');
+      numProbe.type = 'number';
+      var fallbackType = numProbe.type === 'number' ? 'number' : 'text';
       var box = document.getElementById('settings-modal');
       var inputs = box ? box.getElementsByTagName('input') : [];
       for (var i = 0; i < inputs.length; i++) {
-        if (inputs[i].getAttribute('type') === 'range') inputs[i].type = 'number';
+        if (inputs[i].getAttribute('type') !== 'range') continue;
+        addClass(inputs[i], 'range-fallback');
+        inputs[i].setAttribute('type', fallbackType);
+        try { inputs[i].type = fallbackType; } catch (e) {}
       }
     })();
     var cfg = [
@@ -109,7 +117,7 @@
         }
         /* 文本框只在提交（失焦/回车）时夹取：输入中就夹会让用户删不干净重输。
          * range 没有非法中间态，仍然实时夹取。 */
-        var isRange = el.getAttribute('type') === 'range';
+        var isRange = el.getAttribute('type') === 'range' && !hasClass(el, 'range-fallback');
         function update(commit) {
           var raw = parseFloat(el.value);
           if (isNaN(raw)) {

@@ -1,13 +1,13 @@
 /* === 4. LiteAudio — ported from src/audio/AudioManager.ts ===
    * Primary path: Web Audio API (modern browsers).
-   * Fallback path: HTML5 <audio> element (IE11, which lacks Web Audio API
-   *   entirely). In fallback mode: imported audio plays via blob URL, but
-   *   synth BGM and hit sounds are unavailable (no way to generate audio
-   *   without Web Audio API). The game remains playable, just silent for
-   *   demo tracks. */
+   * Fallback path: HTML5 <audio> element (IE10/11, which lack Web Audio API
+   *   entirely). Imported audio plays via blob URL. Synth-only charts have no
+   *   BGM; their hit sounds use /sounds/*.mp3, or a short synthesized data URI
+   *   when an MP3 is missing. IE9 has no Blob and falls back or stays silent. */
   function LiteAudio() {
     this.ctx = null; this.masterGain = null; this.bgmGain = null; this.sfxGain = null;
-    this.bgmSource = null; this.synthInterval = null; this.synthBpm = 140;
+    this.bgmSource = null; this.synthBpm = 140;
+    this.synthScoreId = null; this.scoreReader = null; this.chiptuneBank = null;
     this.startTime = 0; this.pauseTime = 0; this.isPlaying = false;
     this.userOffset = 0; this.leadInTime = 0; this.musicVolume = 0.8; this.effectVolume = 0.5;
     /* 兼容模式：谱面时钟改用 performance.now() 锚定的墙钟（而非 ctx.currentTime），
@@ -18,8 +18,16 @@
      * 服务器音频用完即弃，否则换到无音频谱面会继续放上一首。 */
     this.uploadedLocal = false;
     this.hitSoundBuffers = {}; this.disabled = false;
-    /* HTML5 fallback (IE11): when true, BGM plays via <audio> element. */
+    /* HTML5 fallback (IE10/11, old Android): when true, BGM plays via <audio>.
+     * htmlMetronomeEl is a generated short click loop used when there is no
+     * uploaded audio and no Web Audio; it is intentionally separate from
+     * htmlAudioEl so a cached upload never leaks into a synth-only chart. */
     this.useHtml5 = false; this.htmlAudioEl = null;
+    this.htmlMetronomeEl = null; this.htmlMetronomeUrl = null;
+    this.htmlMetronomeBpm = 0; this.htmlMetronomeLoopSec = 0;
+    this.htmlMetronomeLoading = false; this.htmlMetronomeWaiters = [];
+    /* HTML5 hit sounds: real MP3s from /sounds, synthesized data URI fallback. */
+    this.htmlHitSounds = null;
     /* 自然播完回调；pause/stop 不触发。 */
     this.onBgmEnded = null;
   }
@@ -39,10 +47,17 @@
     if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return; }
     var AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) {
-      /* IE11: no Web Audio API at all. Fall back to HTML5 <audio> for BGM.
-       * Synth BGM and hit sounds are unavailable — the game runs silent
-       * unless the user imports an audio file. */
+      /* No Web Audio API. Imported BGM uses HTML5 <audio>; synth-only charts
+       * use preloaded MP3 hit sounds (or generated data-URI fallbacks). */
       this.useHtml5 = true;
+      if (legacyIsIE() && window.console) {
+        console.log('[Lite] HTML5 audio mode', {
+          documentMode: document.documentMode,
+          blob: !!window.Blob,
+          i16: !!window.Int16Array,
+          dataView: !!window.DataView
+        });
+      }
       return;
     }
     try {
@@ -151,7 +166,13 @@
     for (var i = 0; i < names.length; i++) tryExt(names[i], 0);
   };
   LiteAudio.prototype.playHitSound = function (type) {
-    if (this.useHtml5) return; /* no hit sounds in HTML5 mode (no Web Audio API) */
+    if (this.useHtml5) {
+      /* Only when there is no music: an uploaded/server track owns the only
+       * reliable media element in IE. */
+      if (!this.forceSynth || this.hasUploadedAudio) return;
+      this.playHtml5HitSound(type || 'tap');
+      return;
+    }
     /* 0% 音效时不要创建 source / 走音频线程。 */
     if (this.effectVolume <= 0) return;
     if (!this.ctx || !this.sfxGain || this.disabled) return;
@@ -293,6 +314,211 @@
   }
   /* HTML5 路径空闲窗口更宽：老 Android 要攒够缓冲才报 canplay，比 XHR 全量下载还慢。 */
   var HTML5_AUDIO_IDLE_MS = 45000;
+
+  /* lamejs uses Math.log10 internally; IE11 has every Math function except
+   * this ES6 addition, which made MP3 encoding throw "对象不支持 log10 属性或方法". */
+  if (!Math.log10) {
+    Math.log10 = function (x) { return Math.log(x) / Math.LN10; };
+  }
+
+  /* === Generated HTML5 metronome (browsers without Web Audio) ===
+   * No external audio assets: synthesize a 4-beat click loop in JS, wrap it in
+   * WAV for normal browsers and only load lamejs for IE (which wants MP3).
+   * IE9 has no Blob, so it stays silent; IE10+ can use this path. */
+  var LAMEJS_CDNS = [
+    'https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js',
+    'https://unpkg.com/lamejs@1.2.1/lame.min.js'
+  ];
+  var METRONOME_SAMPLE_RATE = 44100;
+  var liteLameWaiters = null;
+
+  function legacyUrlApi() {
+    return window.URL || window.webkitURL || null;
+  }
+  function legacyCanMakeBlobAudio() {
+    if (!window.Blob || !window.Int16Array || !window.DataView) return false;
+    /* IE11's media stack is unreliable with blob: URLs; it uses a data: URI
+     * instead, which needs no createObjectURL. Other browsers keep Blob URLs. */
+    if (legacyIsIE()) return true;
+    var u = legacyUrlApi();
+    return !!(u && u.createObjectURL);
+  }
+  function legacyIsIE() {
+    /* Safari 2 can be configured with an MSIE UA. documentMode exists only in
+     * real IE, so behaviour must not follow a spoofed user agent. */
+    return !!document.documentMode;
+  }
+  function legacyBpm(v) {
+    v = Number(v);
+    if (!isFinite(v)) return 140;
+    return Math.max(20, Math.min(400, v));
+  }
+  function buildMetronomePcm(bpm) {
+    var sr = METRONOME_SAMPLE_RATE;
+    var safeBpm = legacyBpm(bpm);
+    var beatSec = 60 / safeBpm;
+    var loopSec = beatSec * 4;
+    var len = Math.ceil(loopSec * sr);
+    var data = new Int16Array(len);
+    for (var beat = 0; beat < 4; beat++) {
+      var accent = beat === 0;
+      var freq = accent ? 1568 : 1046;
+      var amp = accent ? 0.82 : 0.46;
+      var start = Math.round(beat * beatSec * sr);
+      var clickLen = Math.min(Math.floor(0.055 * sr), len - start);
+      for (var i = 0; i < clickLen; i++) {
+        var t = i / sr;
+        var env = Math.exp(-t * 55);
+        var v = (Math.sin(2 * Math.PI * freq * t)
+          + Math.sin(2 * Math.PI * freq * 2 * t) * 0.22) * env * amp;
+        v = Math.max(-1, Math.min(1, v));
+        data[start + i] += Math.round(v * 32767);
+      }
+    }
+    return { data: data, sampleRate: sr, loopSec: loopSec };
+  }
+  function buildHitPcm(type) {
+    var sr = METRONOME_SAMPLE_RATE;
+    var dur = type === 'slide' ? 0.16 : 0.11;
+    var f0 = type === 'touch' ? 1320 : (type === 'slide' ? 880 : 1760);
+    var f1 = type === 'touch' ? 740 : (type === 'slide' ? 480 : 880);
+    var len = Math.ceil(dur * sr);
+    var data = new Int16Array(len);
+    for (var i = 0; i < len; i++) {
+      var t = i / sr;
+      var p = i / len;
+      var freq = f0 + (f1 - f0) * p;
+      var env = Math.exp(-t * (type === 'slide' ? 18 : 30));
+      var v = Math.sin(2 * Math.PI * freq * t) * env * 0.62;
+      data[i] = Math.round(Math.max(-1, Math.min(1, v)) * 32767);
+    }
+    return { data: data, sampleRate: sr, loopSec: dur };
+  }
+  function writeAscii(view, offset, str) {
+    for (var i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+  }
+  function encodeWavBlob(pcm) {
+    var data = pcm.data;
+    var buffer = new ArrayBuffer(44 + data.length * 2);
+    var view = new DataView(buffer);
+    writeAscii(view, 0, 'RIFF');
+    view.setUint32(4, 36 + data.length * 2, true);
+    writeAscii(view, 8, 'WAVE');
+    writeAscii(view, 12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, pcm.sampleRate, true);
+    view.setUint32(28, pcm.sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeAscii(view, 36, 'data');
+    view.setUint32(40, data.length * 2, true);
+    for (var i = 0; i < data.length; i++) view.setInt16(44 + i * 2, data[i], true);
+    return new Blob([buffer], { type: 'audio/wav' });
+  }
+  function loadLameJs(callback) {
+    if (window.lamejs && window.lamejs.Mp3Encoder) { callback(window.lamejs); return; }
+    if (liteLameWaiters) { liteLameWaiters.push(callback); return; }
+    liteLameWaiters = [callback];
+    var index = 0;
+    var finish = function (lame) {
+      var list = liteLameWaiters || [];
+      liteLameWaiters = null;
+      for (var i = 0; i < list.length; i++) list[i](lame || null);
+    };
+    var tryNext = function () {
+      if (index >= LAMEJS_CDNS.length) {
+        if (window.console) console.warn('[Lite] lamejs unavailable');
+        finish(null);
+        return;
+      }
+      var url = LAMEJS_CDNS[index++];
+      if (window.console) console.log('[Lite] lamejs loading', url);
+      var s = document.createElement('script');
+      var done = false;
+      var timer = window.setTimeout(function () {
+        if (done) return;
+        done = true;
+        if (window.console) console.warn('[Lite] lamejs timeout', url);
+        tryNext();
+      }, 5000);
+      s.onload = function () {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        if (window.lamejs && window.lamejs.Mp3Encoder) {
+          if (window.console) console.log('[Lite] lamejs loaded');
+          finish(window.lamejs);
+        } else {
+          if (window.console) console.warn('[Lite] lamejs loaded without global', url);
+          tryNext();
+        }
+      };
+      s.onerror = function () {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        if (window.console) console.warn('[Lite] lamejs load failed', url);
+        tryNext();
+      };
+      s.src = url;
+      (document.head || document.getElementsByTagName('head')[0] || document.body).appendChild(s);
+    };
+    tryNext();
+  }
+  function encodeMp3Blob(pcm, callback) {
+    loadLameJs(function (lame) {
+      if (!lame || !lame.Mp3Encoder) { callback(null); return; }
+      try {
+        /* 64 kbps mono is plenty for a click and keeps the IE data URI small. */
+        var enc = new lame.Mp3Encoder(1, pcm.sampleRate, 64);
+        var data = pcm.data;
+        var block = 1152;
+        var parts = [];
+        for (var i = 0; i < data.length; i += block) {
+          var out = enc.encodeBuffer(data.subarray(i, Math.min(i + block, data.length)));
+          if (out.length) parts.push(new Uint8Array(out));
+        }
+        var tail = enc.flush();
+        if (tail.length) parts.push(new Uint8Array(tail));
+        if (window.console) console.log('[Lite] metronome mp3 encoded', parts.length);
+        callback(new Blob(parts, { type: 'audio/mpeg' }));
+      } catch (e) {
+        if (window.console) console.warn('[Lite] metronome mp3 encode failed', e);
+        callback(null);
+      }
+    });
+  }
+  function blobToDataUrl(blob, callback) {
+    if (!window.FileReader) { callback(null); return; }
+    var done = false;
+    var finish = function (value) {
+      if (done) return;
+      done = true;
+      callback(value || null);
+    };
+    var timer = window.setTimeout(function () {
+      if (window.console) console.warn('[Lite] metronome dataurl timeout');
+      finish(null);
+    }, 3000);
+    try {
+      var reader = new FileReader();
+      reader.onload = function () { window.clearTimeout(timer); finish(reader.result); };
+      reader.onerror = function () { window.clearTimeout(timer); finish(null); };
+      reader.readAsDataURL(blob);
+    } catch (e) { window.clearTimeout(timer); finish(null); }
+  }
+  function makeMetronomeBlob(bpm, callback) {
+    if (!legacyCanMakeBlobAudio()) { callback(null); return; }
+    var pcm = buildMetronomePcm(bpm);
+    if (legacyIsIE()) encodeMp3Blob(pcm, function (blob) { callback(blob, pcm.loopSec); });
+    else {
+      var blob = null;
+      try { blob = encodeWavBlob(pcm); } catch (e) { blob = null; }
+      callback(blob, pcm.loopSec);
+    }
+  }
 
   /* Fetch + decode an audio URL. The decoded AudioBuffer is handed to `onLoad`
    * WITHOUT touching this instance's state, so the menu can prefetch into its
@@ -454,7 +680,11 @@
 
   LiteAudio.prototype.setMusicVolume = function (v) {
     this.musicVolume = Math.max(0, Math.min(1, v));
-    if (this.useHtml5) { if (this.htmlAudioEl) this.htmlAudioEl.volume = this.musicVolume; return; }
+    if (this.useHtml5) {
+      if (this.htmlAudioEl) this.htmlAudioEl.volume = this.musicVolume;
+      if (this.htmlMetronomeEl) this.htmlMetronomeEl.volume = this.musicVolume;
+      return;
+    }
     if (this.bgmGain && this.ctx) {
       /* setTargetAtTime 从最早的 Web Audio 草案就在 AudioParam 上，
        * 原来那条 `else gain.value = ...` 永远不会命中。 */
@@ -463,17 +693,219 @@
   };
   LiteAudio.prototype.setEffectVolume = function (v) {
     this.effectVolume = Math.max(0, Math.min(1, v));
-    if (this.useHtml5) return; /* no effect volume in HTML5 mode */
+    if (this.useHtml5) {
+      if (this.htmlHitSounds) {
+        for (var id in this.htmlHitSounds) {
+          if (this.htmlHitSounds.hasOwnProperty(id)) this.htmlHitSounds[id].volume = this.effectVolume;
+        }
+      }
+      return;
+    }
     if (this.sfxGain && this.ctx) {
       this.sfxGain.gain.setTargetAtTime(this.effectVolume, this.ctx.currentTime, 0.015);
     }
   };
-  LiteAudio.prototype.setSynthesizedTrack = function (bpm) {
+  LiteAudio.prototype.setSynthesizedTrack = function (bpm, scoreId) {
     this.init();
-    /* IE11 (HTML5 mode): can't synthesize audio. Mark forceSynth so play()
-     * knows to run the game clock without audio when no file is uploaded. */
-    this.forceSynth = true; this.synthBpm = bpm;
+    /* HTML5 mode: no BGM, but preload hit sounds; Web Audio mode uses
+     * ScoreReader. */
+    this.forceSynth = true; this.synthBpm = bpm; this.synthScoreId = scoreId || null;
+    /* A previous server/uploaded track must not satisfy the HTML5 branch. */
+    this.hasUploadedAudio = false; this.uploadedLocal = false; this.bgmBuffer = null;
+    this.prepareHtml5HitSounds();
   };
+  /* Lazily build/reuse the generated 4-beat click loop. WAV for normal
+   * browsers; IE goes through lamejs (remote script) because IE's <audio>
+   * does not accept WAV reliably. */
+  LiteAudio.prototype.ensureHtmlMetronome = function (bpm, callback) {
+    var self = this;
+    if (!this.useHtml5 || !legacyCanMakeBlobAudio()) {
+      if (legacyIsIE() && window.console) {
+        console.log('[Lite] metronome unavailable', {
+          html5: this.useHtml5,
+          blob: !!window.Blob,
+          i16: !!window.Int16Array,
+          dataView: !!window.DataView
+        });
+      }
+      callback(null);
+      return;
+    }
+    var safeBpm = legacyBpm(bpm);
+    if (this.htmlMetronomeEl && this.htmlMetronomeBpm === safeBpm) {
+      callback(this.htmlMetronomeEl);
+      return;
+    }
+    if (this.htmlMetronomeLoading) {
+      this.htmlMetronomeWaiters.push(callback);
+      return;
+    }
+    this.htmlMetronomeLoading = true;
+    this.htmlMetronomeWaiters.push(callback);
+    makeMetronomeBlob(safeBpm, function (blob, loopSec) {
+      self.htmlMetronomeLoading = false;
+      var waiters = self.htmlMetronomeWaiters;
+      self.htmlMetronomeWaiters = [];
+      if (!blob) {
+        for (var i = 0; i < waiters.length; i++) waiters[i](null);
+        return;
+      }
+      var finish = function (src, revoke) {
+        if (legacyIsIE() && window.console) {
+          console.log('[Lite] metronome source', src ? ('len=' + src.length) : 'none');
+        }
+        if (!src) {
+          if (window.console) console.warn('[Lite] metronome source unavailable');
+          for (var j = 0; j < waiters.length; j++) waiters[j](null);
+          return;
+        }
+        var urlApi = legacyUrlApi();
+        if (revoke && urlApi && self.htmlMetronomeUrl) {
+          try { urlApi.revokeObjectURL(self.htmlMetronomeUrl); } catch (e0) {}
+        }
+        var el = document.createElement('audio');
+        try { el.preload = 'auto'; } catch (e1) {}
+        try { el.loop = true; } catch (e2) {}
+        attachMediaEl(el);
+        self.htmlMetronomeEl = el;
+        self.htmlMetronomeUrl = revoke ? src : null;
+        self.htmlMetronomeBpm = safeBpm;
+        self.htmlMetronomeLoopSec = loopSec || (240 / safeBpm);
+        el.volume = self.musicVolume;
+        /* Some old media stacks ignore `loop`; restart manually on ended. */
+        el.onended = function () {
+          if (!self.isPlaying || self.htmlMetronomeEl !== el) return;
+          try { el.currentTime = 0; el.play(); } catch (e3) {}
+        };
+        el.onerror = function () {
+          if (window.console) {
+            console.warn('[Lite] metronome media error', el.error && el.error.code);
+          }
+        };
+        el.src = src;
+        try { el.load(); } catch (e4) {}
+        for (var k = 0; k < waiters.length; k++) waiters[k](el);
+      };
+      if (legacyIsIE()) {
+        /* IE11 does not reliably play blob: URLs in <audio>. Use a data URI
+         * generated from the same MP3 bytes. */
+        blobToDataUrl(blob, function (dataUrl) { finish(dataUrl, false); });
+      } else {
+        var urlApi = legacyUrlApi();
+        if (!urlApi) finish(null, false);
+        else finish(urlApi.createObjectURL(blob), true);
+      }
+    });
+  };
+
+  LiteAudio.prototype.prepareHtml5HitSounds = function () {
+    if (!this.useHtml5 || this.htmlHitSounds) return;
+    var self = this;
+    var types = ['tap', 'touch', 'slide'];
+    this.htmlHitSounds = {};
+    for (var i = 0; i < types.length; i++) {
+      (function (type) {
+        var el = document.createElement('audio');
+        try { el.preload = 'auto'; } catch (e0) {}
+        el.volume = self.effectVolume;
+        attachMediaEl(el);
+        el.onerror = function () {
+          if (el.__liteSynthTried) return;
+          el.__liteSynthTried = true;
+          self.synthesizeHtml5HitSound(type, function (url) {
+            if (!url) return;
+            el.src = url;
+            try { el.load(); } catch (e1) {}
+          });
+        };
+        el.src = '../sounds/' + type + '.mp3';
+        try { el.load(); } catch (e2) {}
+        self.htmlHitSounds[type] = el;
+      })(types[i]);
+    }
+  };
+
+  LiteAudio.prototype.synthesizeHtml5HitSound = function (type, callback) {
+    var pcm = buildHitPcm(type);
+    var finish = function (blob) {
+      if (!blob) { callback(null); return; }
+      blobToDataUrl(blob, callback);
+    };
+    if (legacyIsIE()) encodeMp3Blob(pcm, finish);
+    else {
+      var blob = null;
+      try { blob = encodeWavBlob(pcm); } catch (e) { blob = null; }
+      finish(blob);
+    }
+  };
+
+  LiteAudio.prototype.playHtml5HitSound = function (type) {
+    var el = this.htmlHitSounds && this.htmlHitSounds[type || 'tap'];
+    if (!el) return;
+    el.volume = this.effectVolume;
+    try {
+      el.currentTime = 0;
+      var p = el.play();
+      if (p && typeof p.catch === 'function') p.catch(function () {});
+    } catch (e) {}
+  };
+
+  /* Pre-build the click loop before the game clock starts. The menu calls this
+   * from the Start button so lamejs encoding cannot burn the lead-in. */
+  LiteAudio.prototype.prepareHtmlMetronome = function (bpm, callback) {
+    if (!this.useHtml5 || !this.forceSynth) { callback(false); return; }
+    this.ensureHtmlMetronome(bpm, function (el) { callback(!!el); });
+  };
+
+  LiteAudio.prototype.startHtmlMetronome = function (audioStartSec, leadInSec) {
+    var self = this;
+    if (legacyIsIE() && window.console) {
+      console.log('[Lite] metronome start', this.synthBpm, 'html5=' + this.useHtml5);
+    }
+    this.ensureHtmlMetronome(this.synthBpm, function (el) {
+      if (!el || !self.isPlaying) return;
+      var loopSec = self.htmlMetronomeLoopSec || (240 / legacyBpm(self.synthBpm));
+      var phase = Math.max(0, audioStartSec || 0) % loopSec;
+      var playNow = function () {
+        if (!self.isPlaying) return;
+        try { el.currentTime = phase; } catch (e) {}
+        el.volume = self.musicVolume;
+        try {
+          var p = el.play();
+          if (p && typeof p.catch === 'function') {
+            p.catch(function () {
+              if (window.console) console.warn('[Lite] metronome play rejected');
+            });
+          }
+        } catch (e0) {
+          if (window.console) console.warn('[Lite] metronome play failed', e0);
+        }
+      };
+      var start = function () {
+        if (!self.isPlaying) return;
+        /* IE11 throws/silently ignores play() before metadata is ready. */
+        if (el.readyState >= 2) { playNow(); return; }
+        var done = false;
+        var ready = function () {
+          if (done) return;
+          done = true;
+          try {
+            el.removeEventListener('canplay', ready);
+            el.removeEventListener('loadedmetadata', ready);
+          } catch (e1) {}
+          playNow();
+        };
+        try {
+          el.addEventListener('canplay', ready);
+          el.addEventListener('loadedmetadata', ready);
+        } catch (e2) {}
+        window.setTimeout(ready, 900);
+      };
+      if (leadInSec > 0) window.setTimeout(start, leadInSec * 1000);
+      else start();
+    });
+  };
+
   /* Time-coordinate contract (mirrors the full build's AudioManager):
    * every public method speaks CHART TIME, i.e. the same coordinate
    * getCurrentTime() returns. The userOffset conversion happens inside this
@@ -503,6 +935,11 @@
       /* Shift start time forward so that getCurrentTime() returns
        * startChartSec - leadInSec immediately, matching the Web Audio path. */
       this.startTime = now() - (audioStartSec - leadInSec) * 1000;
+      /* No Web Audio + no uploaded audio: leave BGM silent. Hit sounds are
+       * triggered per judgement instead of a long looping metronome. */
+      if (this.forceSynth && !this.hasUploadedAudio) {
+        return;
+      }
       if (this.htmlAudioEl) {
         try { this.htmlAudioEl.currentTime = Math.max(0, audioStartSec); } catch (e) {}
         this.htmlAudioEl.volume = this.musicVolume;
@@ -561,10 +998,11 @@
     this.isPlaying = false;
     if (this.useHtml5) {
       if (this.htmlAudioEl) { try { this.htmlAudioEl.pause(); } catch (e) {} }
+      if (this.htmlMetronomeEl) { try { this.htmlMetronomeEl.pause(); } catch (e2) {} }
       return;
     }
     if (this.bgmSource) { try { this.bgmSource.stop(); this.bgmSource.disconnect(); } catch (e) {} this.bgmSource = null; }
-    if (this.synthInterval) { window.clearInterval(this.synthInterval); this.synthInterval = null; }
+    if (this.scoreReader) { try { this.scoreReader.stop(); } catch (e) {} }
   };
   LiteAudio.prototype.getCurrentTime = function () {
     if (!this.isPlaying) return this.pauseTime;
@@ -579,6 +1017,11 @@
        * playing yet, so currentTime stays at offsetSec. We use the wall
        * clock (startTime-based) instead, which advances smoothly through
        * the lead-in period. Once audio starts, currentTime will be correct. */
+      /* The generated metronome intentionally loops every 4 beats; its
+       * currentTime cannot be the chart clock. Use the wall clock instead. */
+      if (this.forceSynth && !this.hasUploadedAudio) {
+        return (now() - this.startTime) / 1000 + this.userOffset;
+      }
       if (this.htmlAudioEl && isFinite(this.htmlAudioEl.currentTime) &&
           now() - this.startTime >= this.leadInTime * 1000) {
         return this.htmlAudioEl.currentTime + this.userOffset;
@@ -588,54 +1031,27 @@
     if (!this.ctx) return this.pauseTime;
     return (this.ctx.currentTime - this.startTime) + this.userOffset;
   };
-  /* Synth BGM — ported from AudioManager.ts L293-336 (4-chord arp + kick + hat) */
+  /* Web Audio BGM uses ScoreReader + chiptune only. It plays the chart's
+   * synthScoreId when present, else the shared 4-bar fallback score. */
   LiteAudio.prototype.startSynthesizedMusic = function (startOffset, leadInSec) {
     if (!this.ctx || !this.bgmGain) return;
-    var beatInterval = 60 / this.synthBpm;
-    var step = Math.floor(startOffset / (beatInterval / 4));
-    var chords = [[220,277.18,329.63,440],[174.61,220,261.63,349.23],[261.63,329.63,392,523.25],[196,246.94,293.66,392]];
-    var self = this;
-    var tick = function () {
-      if (!self.isPlaying || !self.ctx || !self.bgmGain) return;
-      var t = self.ctx.currentTime;
-      var beat16 = step % 16, bar = Math.floor(step / 16) % chords.length, chord = chords[bar];
-      if (beat16 % 4 === 0) {
-        var o = self.ctx.createOscillator(), g = self.ctx.createGain();
-        o.type = 'sine'; o.frequency.setValueAtTime(140, t); o.frequency.exponentialRampToValueAtTime(35, t + 0.08);
-        g.gain.setValueAtTime(0.8, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
-        o.connect(g); g.connect(self.bgmGain); o.start(t); o.stop(t + 0.12);
-      }
-      if (beat16 === 4 || beat16 === 12) {
-        var h = self.ctx.createOscillator(), hg = self.ctx.createGain();
-        h.type = 'triangle'; h.frequency.setValueAtTime(240, t); h.frequency.exponentialRampToValueAtTime(80, t + 0.09);
-        hg.gain.setValueAtTime(0.5, t); hg.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
-        h.connect(hg); hg.connect(self.bgmGain); h.start(t); h.stop(t + 0.1);
-      }
-      if (beat16 % 2 === 1) {
-        var hs = self.ctx.createOscillator(), hsg = self.ctx.createGain();
-        hs.type = 'triangle'; hs.frequency.setValueAtTime(3000, t);
-        hsg.gain.setValueAtTime(0.15, t); hsg.gain.exponentialRampToValueAtTime(0.001, t + 0.04);
-        hs.connect(hsg); hsg.connect(self.bgmGain); hs.start(t); hs.stop(t + 0.04);
-      }
-      var arp = chord[beat16 % chord.length];
-      var ao = self.ctx.createOscillator(), ag = self.ctx.createGain();
-      ao.type = (beat16 % 4 === 0) ? 'sawtooth' : 'sine'; ao.frequency.setValueAtTime(arp, t);
-      ag.gain.setValueAtTime(0.25, t); ag.gain.exponentialRampToValueAtTime(0.001, t + beatInterval * 0.35);
-      ao.connect(ag); ag.connect(self.bgmGain); ao.start(t); ao.stop(t + beatInterval * 0.35);
-      step++;
-    };
-    var intervalMs = (beatInterval / 4) * 1000;
-    if (leadInSec > 0) {
-      /* Defer the first tick by leadInSec so the synth starts exactly when the
-       * game clock reaches zero — same lockstep as buffer audio. */
-      window.setTimeout(function () {
-        if (!self.isPlaying) return;
-        tick();
-        self.synthInterval = window.setInterval(tick, intervalMs);
-      }, leadInSec * 1000);
-    } else {
-      tick();
-      this.synthInterval = window.setInterval(tick, intervalMs);
+    if (typeof NeonLite === 'undefined' || typeof LiteChiptuneSoundbank !== 'function') return;
+    var neonScore = null;
+    var loops = false;
+    if (this.synthScoreId && NeonLite.LITE_SCORES) {
+      neonScore = NeonLite.LITE_SCORES[this.synthScoreId] || null;
+    }
+    if (!neonScore && NeonLite.getFallbackScore) {
+      neonScore = NeonLite.getFallbackScore(this.synthBpm);
+      loops = true;
+    }
+    if (!neonScore) return;
+    if (!this.chiptuneBank) this.chiptuneBank = new LiteChiptuneSoundbank();
+    if (!this.scoreReader) this.scoreReader = new NeonLite.ScoreReader(this.chiptuneBank);
+    try {
+      this.scoreReader.startAtChartTime(this.ctx, this.bgmGain, neonScore, startOffset, leadInSec, 1, loops);
+    } catch (e) {
+      console.warn('[Lite] NeonSynth start failed:', e);
     }
   };
   var audio = new LiteAudio();

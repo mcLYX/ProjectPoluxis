@@ -1,67 +1,36 @@
 /* === 1. Polyfill (only what old browsers lack) === */
 
-  /* IE9 忽略 HTML 元素的 pointer-events:none，overlay/hud 会挡住 canvas 的点击，
-   * 这里给 IE9 装一个点击转发层（临时隐藏本层、elementFromPoint 探到下层、重派事件）。
-   * 只认 documentMode —— 用 'pointerEvents' in style 判断会把 Android 2.3 一起误判。 */
+  /* IE9 / Safari 419 / Chrome 1~3 ignore pointer-events:none on HTML elements.
+   * Mark those engines so input uses document-level DOM0 mouse events and the
+   * HUD is reparented. */
   (function () {
-    if (document.documentMode === 9) {
+    /* Safari 2 may report a spoofed MSIE UA, so UA is only a hint here. The
+     * head script already marks known bad engines with `legacy`; otherwise
+     * fall back to pointer-events / PointerEvent capability checks. */
+    var hasPointerEvents = false;
+    try {
+      var probe = document.createElement('div');
+      hasPointerEvents = ('pointerEvents' in probe.style)
+        || !!(document.documentElement && typeof document.documentElement.style.pointerEvents !== 'undefined');
+    } catch (e) {}
+    var hasPointerEvt = !!(window.PointerEvent || window.MSPointerEvent);
+    var hasTouchEvt = ('ontouchstart' in window);
+    var hasModernEvents = hasPointerEvt || hasTouchEvt;
+    /* Safari 419 exposes pointerEvents on style but does not apply it to HTML
+     * elements. Detect the old WebKit engine by vendor/UA instead; a spoofed
+     * MSIE user agent still keeps Apple in navigator.vendor. */
+    var ua = navigator.userAgent || '';
+    var webKitish = /Apple/i.test(navigator.vendor || '') || /WebKit/i.test(ua);
+    var chrome = /Chrome\/(\d+)/.exec(ua);
+    var oldChrome = chrome && parseInt(chrome[1], 10) < 4;
+    var legacyMarked = !!(document.documentElement && hasClass(document.documentElement, 'legacy'));
+    var needDocMouse = legacyMarked || oldChrome
+      || (!hasModernEvents && (webKitish || !hasPointerEvents));
+    if (needDocMouse) {
       window._ie9NoPointerEvents = true;
+      if (document.documentElement) addClass(document.documentElement, 'legacy-hud');
     }
   })();
-  function installPointerEventsFallback() {
-    if (!window._ie9NoPointerEvents) return;
-    var targets = [document.getElementById('hud'), document.querySelector('.overlay')];
-    for (var ti = 0; ti < targets.length; ti++) {
-      (function (layer) {
-        if (!layer) return;
-        /* Only forward when the real event target IS the layer itself — i.e.
-         * the user clicked on a transparent/uncovered part of overlay/hud.
-         * If the target is a child (e.g. a button inside .screen), the normal
-         * DOM event flow already delivers it — forwarding would double-fire. */
-        function forward(e) {
-          var realTarget = e.target || e.srcElement;
-          if (realTarget !== layer) return;
-          /* Find the topmost element that would be under the cursor if this
-           * layer wasn't here. Temporarily hide this layer, probe, restore. */
-          var prevDisplay = layer.style.display;
-          var below;
-          try {
-            layer.style.display = 'none';
-            below = document.elementFromPoint(e.clientX, e.clientY);
-          } finally {
-            layer.style.display = prevDisplay;
-          }
-          if (!below || below === layer) return;
-          /* Re-dispatch a synthetic mouse event at the newly revealed element
-           * so that its own handlers (canvas mouse/tap binding, buttons etc.)
-           * see the interaction exactly as if the layer hadn't intercepted. */
-          var evtName = e.type;
-          try {
-            var ev;
-            if (document.createEvent) {
-              ev = document.createEvent('MouseEvents');
-              ev.initMouseEvent(evtName, true, true, window, 1,
-                e.clientX, e.clientY, e.clientX, e.clientY,
-                e.ctrlKey, e.altKey, e.shiftKey, e.metaKey, 0, null);
-              below.dispatchEvent(ev);
-            }
-          } catch (err) { /* swallow */ }
-          /* Stop the original event so the layer doesn't also claim it. */
-          try { e.stopPropagation(); e.preventDefault(); } catch (err2) {}
-        }
-        /* Forward all primary mouse interaction events. mousemove is critical
-         * for slide-note drag tracking in gameplay. contextmenu / dblclick
-         * omitted (they aren't used by this app). */
-        /* 用普通 for：这个文件本身是「补老浏览器缺失能力」的，不应该反过来
-         * 依赖 Array.prototype.forEach（iOS 4 / 旧 WebKit 上未必有）。 */
-        var MOUSE_EVTS = ['mousedown', 'mouseup', 'click', 'mousemove', 'mouseover', 'mouseout'];
-        for (var mi = 0; mi < MOUSE_EVTS.length; mi++) {
-          layer.addEventListener(MOUSE_EVTS[mi], forward, true);
-        }
-      })(targets[ti]);
-    }
-  }
-
   /* True only when a real requestAnimationFrame exists. The setTimeout fallback
   * (IE9) fires ~60Hz with jitter, and the frame-rate gate compares against an
   * exact ideal schedule — on such a timer the gate would drop ~1 in 3 frames

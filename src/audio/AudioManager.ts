@@ -4,7 +4,7 @@ import { readBodyWithProgress } from '../utils/bodyProgress';
 import type { StoryboardMasterEffect } from '../types/storyboard';
 import { Soundbank } from './neonsynth/soundbank';
 import { compileScore, ScoreReader, type ScoreFile } from './neonsynth/reader/ScoreReader';
-import { getScoreByIdOrTitle } from './neonsynth/scores';
+import { getCalibrationScore, getFallbackScore, getScoreByIdOrTitle } from './neonsynth/scores';
 
 /** 主输出总效果的旁路默认值（= "什么都不做"）。 */
 export const MASTER_EFFECT_RESET: Required<StoryboardMasterEffect> = {
@@ -113,38 +113,11 @@ export class AudioManager {
   public getBgmBuffer(): AudioBuffer | null {
     return !this.forceSynth && this.hasUploadedAudio ? this.bgmBuffer : null;
   }
-  private synthInterval: number | null = null;
-  /** Handle for the one-shot `setTimeout` that defers the first synth tick when
-   *  playback starts before the song's true beginning (audio time < 0, i.e. a
-   *  negative offset or a seek into negative beats). MUST be cleared whenever
-   *  the synth loop is (re)started or stopped — otherwise repeated seeks leave
-   *  multiple pending timers, each of which later spawns its own `setInterval`,
-   *  and the stacked loops play on top of each other ("叠加播放"). */
-  private synthStartTimer: number | null = null;
-  // ====== Lookahead 合成调度（替代 setInterval 驱动）=====
-  // 原 setInterval 驱动在主线程上逐 tick 创建 Oscillator：主线程一旦被触摸等
-  // 重活阻塞，音符就停 + 累积，且 setInterval 的墙钟步进与 AudioContext 时钟
-  // 脱钩（停顿后音频位置与谱面错位）。Lookahead 调度用 osc.start(ctxTime)
-  // 把未来 ~0.25s 的音符预先排布到 AudioContext 硬件时钟上——已调度的音符由
-  // 音频线程按时触发，主线程短暂阻塞不再中断音频，也不会产生位置错位。
-  /** 下一个待排步的 step 序号（与音符模式 beat16/bar 对应）。 */
-  private synthNextStep: number = 0;
-  /** 下一个待排步在 AudioContext 时钟上的触发时间。 */
-  private synthNextTime: number = 0;
-  /** 相邻 step 在 AudioContext 时钟上的间隔（秒），= beatInterval/4。 */
-  private synthStepInterval: number = 0;
-  /** 已调度、尚未播完的 Oscillator 节点（stop/seek 时取消）。 */
-  private synthPending: AudioScheduledSourceNode[] = [];
-  /** Lookahead 定时器（递归 setTimeout，~100ms 检查一次）。 */
-  private synthLookaheadTimer: number | null = null;
-  /** 提前调度窗口（秒）。主线程阻塞短于该值时不中断音频（覆盖常见触摸/GC 停顿）。 */
-  private static readonly SYNTH_LOOKAHEAD_SEC = 0.5;
-  /** Lookahead 检查周期（毫秒）。 */
-  private static readonly SYNTH_LOOKAHEAD_MS = 100;
-  private synthBpm: number = 140;
   private soundbank: Soundbank | null = null;
   private scoreReader: ScoreReader | null = null;
   private synthScore: ScoreFile | null = null;
+  /** Fallback / generated scores are short loops; chart-backed scores are not. */
+  private synthScoreLoops = false;
   private synthScoreDuration: number = 0;
   private synthQuality: 'chiptune' | 'full' = 'chiptune';
   private synthFadeTimers: number[] = [];
@@ -766,12 +739,21 @@ export class AudioManager {
     this.bgmBuffer = null;
     this.activeUrl = null;
     this.forceSynth = true;
-    this.synthBpm = bpm;
     const resolvedScore = scoreIdOrTitle ? (getScoreByIdOrTitle(scoreIdOrTitle) ?? null) : null;
-    if (resolvedScore !== this.synthScore) {
-      this.synthScore = resolvedScore;
+    const nextScore = resolvedScore ?? getFallbackScore(bpm);
+    this.synthScoreLoops = resolvedScore === null;
+    if (nextScore !== this.synthScore) {
+      this.synthScore = nextScore;
       this.synthScoreDuration = 0;
     }
+  }
+
+  /** Visual-settings calibration: 4-bar loop with a strong offbeat tick. */
+  public setCalibrationTrack(bpm = 60) {
+    this.setSynthesizedTrack(bpm);
+    this.synthScore = getCalibrationScore(bpm);
+    this.synthScoreLoops = true;
+    this.synthScoreDuration = 0;
   }
 
   /** Decide what to play: uploaded audio takes priority unless forceSynth is set.
@@ -875,12 +857,7 @@ export class AudioManager {
         this.bgmSource.stop(stopTime);
       } catch {}
     }
-    if (
-      this.synthInterval ||
-      this.synthStartTimer ||
-      this.synthLookaheadTimer ||
-      this.scoreReader?.getSnapshot().isPlaying
-    ) {
+    if (this.scoreReader?.getSnapshot().isPlaying) {
       const stopTimer = window.setTimeout(() => {
         this.clearSynth();
       }, duration * 1000);
@@ -983,6 +960,7 @@ export class AudioManager {
           audioTarget,
           0,
           this.playbackRate,
+          this.synthScoreLoops,
         );
       }
     } else {
@@ -1201,146 +1179,25 @@ export class AudioManager {
   }
 
   private startSynthesizedMusic(startOffset: number, leadInSec = 0) {
-    if (!this.ctx || !this.bgmGain) return;
+    if (!this.ctx || !this.bgmGain || !this.synthScore) return;
     // 清理上一轮调度（防御，stop/seek 也会走 clearSynth）。
     this.clearSynth();
-    if (this.synthScore) {
-      const { scoreReader } = this.ensureNeonSynth();
-      scoreReader.startAtChartTime(
-        this.ctx,
-        this.bgmGain,
-        this.synthScore,
-        startOffset,
-        leadInSec,
-        this.playbackRate,
-      );
-      return;
-    }
-    const rate = this.playbackRate;
-    const beatInterval = 60 / this.synthBpm;
-    const stepChartSec = beatInterval / 4;
-    this.synthStepInterval = stepChartSec / rate;
-    // Clamp the starting step at 0 so a negative offset (song hasn't begun) just
-    // starts from the beginning rather than ticking at a negative step.
-    this.synthNextStep = Math.max(0, Math.floor(startOffset / stepChartSec));
-    // The ctx time at which the audio time reaches 0 (chart time == offset),
-    // shifted forward to match `synthNextStep` so step index and ctx time stay locked.
-    this.synthNextTime =
-      this.ctx.currentTime + leadInSec - startOffset / rate + this.synthNextStep * this.synthStepInterval;
-    this.scheduleSynthLookahead();
+    const { scoreReader } = this.ensureNeonSynth();
+    scoreReader.startAtChartTime(
+      this.ctx,
+      this.bgmGain,
+      this.synthScore,
+      startOffset,
+      leadInSec,
+      this.playbackRate,
+      this.synthScoreLoops,
+    );
   }
 
-  /** 取消合成调度：停 lookahead 定时器，并静默/断开已调度但尚未播完的音符。 */
+  /** 取消合成调度；ScoreReader 负责停表并静默已排布的音符。 */
   private clearSynth(): void {
     this.scoreReader?.stop();
-    if (this.synthLookaheadTimer) {
-      window.clearTimeout(this.synthLookaheadTimer);
-      this.synthLookaheadTimer = null;
-    }
-    if (this.synthInterval) {
-      window.clearInterval(this.synthInterval);
-      this.synthInterval = null;
-    }
-    if (this.synthStartTimer) {
-      window.clearTimeout(this.synthStartTimer);
-      this.synthStartTimer = null;
-    }
-    // 已 start(when)（可能 when 在未来）的音符无法撤销 start，只能提前 stop
-    // 使其静音并断开，避免 seek/stop 后残留发声。
-    for (const src of this.synthPending) {
-      try { src.stop(); } catch { /* already stopped */ }
-      try { src.disconnect(); } catch { /* already disconnected */ }
-    }
-    this.synthPending = [];
   }
-
-  /** 在 AudioContext 时钟 `when` 排布一个 step 的全部音符（与旧 setInterval
-   *  tick 逐字等价，仅把触发时刻 `now` 换成排布时刻 `when`）。 */
-  private scheduleSynthStep(step: number, when: number): void {
-    // 局部收窄：闭包内使用局部变量，避免非空断言（lint 基线约束）。
-    const ctx = this.ctx;
-    const bgmGain = this.bgmGain;
-    if (!ctx || !bgmGain) return;
-    const chords = this.synthChords;
-    const beat16 = step % 16;
-    const bar = Math.floor(step / 16) % chords.length;
-    const chord = chords[bar];
-    // rampTo 为 null 时表示固定频率（无频率滑音），对应原 tick 里仅
-    // setValueAtTime 而不用 exponentialRamp 的音符（3000Hz tick）。
-    const spawn = (type: OscillatorType, freq: number, rampTo: number | null, vol: number, dur: number) => {
-      const o = ctx.createOscillator();
-      const g = ctx.createGain();
-      o.type = type;
-      o.frequency.setValueAtTime(freq, when);
-      if (rampTo !== null) o.frequency.exponentialRampToValueAtTime(rampTo, when + dur);
-      g.gain.setValueAtTime(vol, when);
-      g.gain.exponentialRampToValueAtTime(0.001, when + dur);
-      o.connect(g); g.connect(bgmGain);
-      o.start(when); o.stop(when + dur);
-      // onended 移除引用以便 GC；stop/seek 时 clearSynth 对仍挂着的 stop+disconnect。
-      o.onended = () => {
-        const i = this.synthPending.indexOf(o);
-        if (i >= 0) this.synthPending.splice(i, 1);
-      };
-      this.synthPending.push(o);
-    };
-    if (beat16 % 4 === 0) spawn('sine', 140, 35, 0.8, 0.12);
-    if (beat16 === 4 || beat16 === 12) spawn('triangle', 240, 80, 0.5, 0.1);
-    if (beat16 % 2 === 1) spawn('triangle', 3000, null, 0.15, 0.04);
-    // 琶音音符：sawtooth 强拍 / sine 其余；时长 = beatInterval*0.35。
-    const arpNote = chord[beat16 % chord.length];
-    const o = ctx.createOscillator();
-    const g = ctx.createGain();
-    o.type = (beat16 % 4 === 0) ? 'sawtooth' : 'sine';
-    o.frequency.setValueAtTime(arpNote, when);
-    g.gain.setValueAtTime(0.25, when);
-    const arpDur = (60 / this.synthBpm) * 0.35;
-    g.gain.exponentialRampToValueAtTime(0.001, when + arpDur);
-    o.connect(g); g.connect(bgmGain);
-    o.start(when); o.stop(when + arpDur);
-    o.onended = () => {
-      const i = this.synthPending.indexOf(o);
-      if (i >= 0) this.synthPending.splice(i, 1);
-    };
-    this.synthPending.push(o);
-  }
-
-  /** Lookahead 主循环：若下一个待排步已落入"当前 + 提前量"窗口内，则批量排布，
-   *  并把指针推进到窗口之外。已排布的音符在 AudioContext 时钟上精确触发，不受
-   *  主线程后续阻塞影响。 */
-  private scheduleSynthLookahead(): void {
-    if (this.synthLookaheadTimer) return; // 已有循环在跑
-    const lookaheadTick = (): void => {
-      this.synthLookaheadTimer = null;
-      if (!this.isPlaying || !this.ctx || !this.bgmGain) return;
-      // 防爆音：若主线程阻塞使排布指针落后于当前音频时钟（超过小余量），
-      // 跳过已错过的 step 而非补播——否则恢复瞬间多个 osc.start(过去时间)
-      // 会同时响起。错过即跳过，与旧 setInterval 丢弃堆积回调的语义一致。
-      const now = this.ctx.currentTime;
-      const behind = now - this.synthNextTime;
-      if (behind > 0.05) {
-        const skipSteps = Math.ceil(behind / this.synthStepInterval);
-        this.synthNextStep += skipSteps;
-        this.synthNextTime += skipSteps * this.synthStepInterval;
-      }
-      const horizon = now + AudioManager.SYNTH_LOOKAHEAD_SEC;
-      while (this.synthNextTime < horizon) {
-        this.scheduleSynthStep(this.synthNextStep, this.synthNextTime);
-        this.synthNextStep++;
-        this.synthNextTime += this.synthStepInterval;
-      }
-      this.synthLookaheadTimer = window.setTimeout(lookaheadTick, AudioManager.SYNTH_LOOKAHEAD_MS);
-    };
-    lookaheadTick();
-  }
-
-  /** 合成音符的和弦库（每 4 小节循环）。 */
-  private synthChords = [
-    [220, 277.18, 329.63, 440],
-    [174.61, 220, 261.63, 349.23],
-    [261.63, 329.63, 392, 523.25],
-    [196, 246.94, 293.66, 392],
-  ];
 }
 
 export const globalAudio = new AudioManager();

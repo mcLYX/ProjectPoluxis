@@ -6,6 +6,15 @@
  * utilities and the `font-['Inter']` body class, so no class changes needed. */
 @import './fonts-latin.css';
 
+/* Full app root height: prefer the dynamic viewport so mobile browser chrome
+ * cannot push absolute bottom controls off-screen. `--app-height` is kept in
+ * sync from main.tsx for engines without dvh / with visualViewport. */
+.app-viewport {
+  height: 100vh;
+  height: 100dvh;
+  height: var(--app-height, 100dvh);
+}
+
 html, body {
   background: #0a0d12;
   /* iOS (WKWebView / Safari) treats the page as a scrollable, zoomable document:

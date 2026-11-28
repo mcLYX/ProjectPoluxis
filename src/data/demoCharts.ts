@@ -19,7 +19,8 @@ function withSynthScore(chart: ChartData, synthScoreId: string): ChartData {
  *
  * Replaces the first three demo tracks with the NeonSynth procedural tracks
  * while preserving Event Showcase from src/shared/demoCharts.ts.
- * Note: src/shared/demoCharts.ts and the Lite build remain untouched.
+ * Note: the Lite build bundles these same chart modules (plus the matching
+ * scores) through scripts/lite-neonsynth-entry.ts.
  */
 export const DEMO_CHARTS: Record<string, ChartData> = {
   'neon-cyberspace': withSynthScore(NEON_CYBERSPACE_CHART, 'neon-cyberspace'),

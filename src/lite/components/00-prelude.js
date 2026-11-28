@@ -78,6 +78,90 @@ function removeClass(el, cls) {
   el.className = out;
 }
 
+if (!Object.keys) {
+  Object.keys = function (obj) {
+    var out = [];
+    for (var k in obj) if (Object.prototype.hasOwnProperty.call(obj, k)) out.push(k);
+    return out;
+  };
+}
+if (!Function.prototype.bind) {
+  Function.prototype.bind = function (thisArg) {
+    var fn = this;
+    var pre = Array.prototype.slice.call(arguments, 1);
+    return function () {
+      return fn.apply(thisArg, pre.concat(Array.prototype.slice.call(arguments)));
+    };
+  };
+}
+if (!Array.prototype.some) {
+  Array.prototype.some = function (fn, thisArg) {
+    for (var i = 0; i < this.length; i++) if (fn.call(thisArg, this[i], i, this)) return true;
+    return false;
+  };
+}
+if (!Array.prototype.every) {
+  Array.prototype.every = function (fn, thisArg) {
+    for (var i = 0; i < this.length; i++) if (!fn.call(thisArg, this[i], i, this)) return false;
+    return true;
+  };
+}
+
+/* Safari 2 predates Selectors API but has getElementsByTagName. Lite only uses
+ * simple id / class / tag / [attr] selectors; a tiny matcher avoids pulling in
+ * a full selector engine. */
+(function () {
+  if (document.querySelector && document.querySelectorAll) return;
+  function classHit(el, cls) {
+    return (' ' + String(el.className || '').replace(/\s+/g, ' ') + ' ').indexOf(' ' + cls + ' ') >= 0;
+  }
+  function matchPart(el, part) {
+    var i;
+    if (!part) return false;
+    if (part.charAt(0) === '#') return el.id === part.slice(1);
+    if (part.charAt(0) === '.') return classHit(el, part.slice(1));
+    if (part.charAt(0) === '[') {
+      var name = part.slice(1, part.length - 1).split('=')[0];
+      return !!(el.getAttribute && el.getAttribute(name) !== null);
+    }
+    var tag = part.toLowerCase();
+    if (tag.indexOf('.') >= 0) {
+      var bits = tag.split('.');
+      return String(el.nodeName || '').toLowerCase() === bits[0] && classHit(el, bits[1]);
+    }
+    return String(el.nodeName || '').toLowerCase() === tag;
+  }
+  function matchesChain(el, parts, root) {
+    if (!matchPart(el, parts[parts.length - 1])) return false;
+    var pi = parts.length - 2;
+    var node = el.parentNode;
+    while (pi >= 0 && node && node !== root) {
+      if (matchPart(node, parts[pi])) pi--;
+      node = node.parentNode;
+    }
+    return pi < 0;
+  }
+  function collect(root, selector) {
+    var parts = String(selector || '').replace(/^\s+|\s+$/g, '').split(/\s+/);
+    if (!parts.length || !parts[0]) return [];
+    var all = root.getElementsByTagName ? root.getElementsByTagName('*') : [];
+    var out = [];
+    for (var i = 0; i < all.length; i++) {
+      if (matchesChain(all[i], parts, root)) out.push(all[i]);
+    }
+    return out;
+  }
+  function install(proto) {
+    if (!proto) return;
+    if (!proto.querySelector) proto.querySelector = function (sel) { var r = collect(this, sel); return r.length ? r[0] : null; };
+    if (!proto.querySelectorAll) proto.querySelectorAll = function (sel) { return collect(this, sel); };
+  }
+  install(window.Document && Document.prototype);
+  install(window.Element && Element.prototype);
+  if (!document.querySelector) document.querySelector = function (sel) { var r = collect(document, sel); return r.length ? r[0] : null; };
+  if (!document.querySelectorAll) document.querySelectorAll = function (sel) { return collect(document, sel); };
+})();
+
 /* Chrome 1 等老引擎没有原生 JSON（Chrome 1 就是卡在这一步）。手写解析而非 eval：
  * 清单来自远端，不能被当代码执行。 */
 (function () {

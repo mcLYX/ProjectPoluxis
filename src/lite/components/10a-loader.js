@@ -178,7 +178,9 @@
    * 基于页面路径推导：去掉末尾的 index.html 与 lite 一级后拼 beatmaps。 */
   function defaultServerBaseUrl() {
     var path = location.pathname || '/';
-    if (path.slice(-10) === 'index.html') path = path.slice(0, -10);
+    /* Strip any page filename, not just index.html: the diagnostic build is
+     * index.lines.html and must still resolve ../beatmaps. */
+    path = path.replace(/[^/]*\.html?$/i, '');
     if (path.slice(-1) === '/') path = path.slice(0, -1);
     /* 若末尾是 /lite，去掉一级目录 */
     if (path.slice(-5) === '/lite') path = path.slice(0, -5);

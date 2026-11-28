@@ -63,7 +63,8 @@
       if (!styleEl) {
         styleEl = document.createElement('style');
         styleEl.id = 'theme-style';
-        document.head.appendChild(styleEl);
+        var head = document.getElementsByTagName('head')[0] || document.documentElement;
+        head.appendChild(styleEl);
       }
       /* IE9: <style>.textContent does not always propagate to the active
        * stylesheet; must go through the DOM styleSheet.cssText interface.

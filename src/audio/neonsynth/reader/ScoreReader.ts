@@ -1,4 +1,5 @@
-import { Soundbank, VoiceId } from '../soundbank';
+import type { Soundbank } from '../soundbank';
+import type { VoiceId } from '../soundbank/types';
 import {
   beatToSec,
   clampBpm,
@@ -73,12 +74,12 @@ export class ScoreReader {
   private readonly lookaheadMs = 25;
   private readonly scheduleAheadSec = 0.18;
 
-  private noteListeners = new Set<(notice: NoteTriggerNotice) => void>();
-  private stateListeners = new Set<(snapshot: PlaybackSnapshot) => void>();
+  private noteListeners: Array<(notice: NoteTriggerNotice) => void> = [];
+  private stateListeners: Array<(snapshot: PlaybackSnapshot) => void> = [];
   private endedCallback: (() => void) | null = null;
 
-  constructor(soundbank?: Soundbank) {
-    this.soundbank = soundbank ?? new Soundbank();
+  constructor(soundbank: Soundbank) {
+    this.soundbank = soundbank;
   }
 
   public getSoundbank(): Soundbank {
@@ -104,13 +105,19 @@ export class ScoreReader {
   }
 
   public onNoteTriggered(listener: (notice: NoteTriggerNotice) => void): () => void {
-    this.noteListeners.add(listener);
-    return () => this.noteListeners.delete(listener);
+    if (this.noteListeners.indexOf(listener) < 0) this.noteListeners.push(listener);
+    return () => {
+      const i = this.noteListeners.indexOf(listener);
+      if (i >= 0) this.noteListeners.splice(i, 1);
+    };
   }
 
   public onStateChange(listener: (snapshot: PlaybackSnapshot) => void): () => void {
-    this.stateListeners.add(listener);
-    return () => this.stateListeners.delete(listener);
+    if (this.stateListeners.indexOf(listener) < 0) this.stateListeners.push(listener);
+    return () => {
+      const i = this.stateListeners.indexOf(listener);
+      if (i >= 0) this.stateListeners.splice(i, 1);
+    };
   }
 
   public onEnded(cb: (() => void) | null): void {
@@ -131,7 +138,8 @@ export class ScoreReader {
     score: ScoreFile,
     startAudioSec = 0,
     leadInSec = 0,
-    playbackRate = 1
+    playbackRate = 1,
+    loop = false
   ): CompiledScore {
     this.stop();
     this.soundbank.attachExternalContext(audioCtx, targetNode);
@@ -140,7 +148,7 @@ export class ScoreReader {
       this.compiled = compileScore(score);
     }
 
-    this.loop = false;
+    this.loop = loop;
     this.tempoScale = 1;
     this.bpm = clampBpm(score.meta.bpm);
     this.playbackRate = Math.max(0.05, Math.min(4, Number.isFinite(playbackRate) ? playbackRate : 1));
@@ -473,7 +481,7 @@ export class ScoreReader {
       variant: ev.variant,
     });
 
-    if (this.noteListeners.size > 0 && this.soundbank.isVoiceAudible(ev.voice)) {
+    if (this.noteListeners.length > 0 && this.soundbank.isVoiceAudible(ev.voice)) {
       const notice: NoteTriggerNotice = {
         voice: ev.voice,
         trackId: ev.trackId,
@@ -518,8 +526,8 @@ export class ScoreReader {
 
   public dispose(): void {
     this.stop();
-    this.noteListeners.clear();
-    this.stateListeners.clear();
+    this.noteListeners.length = 0;
+    this.stateListeners.length = 0;
     this.endedCallback = null;
   }
 }

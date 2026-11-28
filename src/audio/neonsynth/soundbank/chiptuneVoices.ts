@@ -10,7 +10,9 @@ interface ChipDrumSamples {
   riser: AudioBuffer;
 }
 
-const chipDrumCache = new Map<number, ChipDrumSamples>();
+/* Plain object instead of Map: the Lite build must load in IE9 / early WebKit,
+ * neither of which has ES6 Map, even when Web Audio later falls back to HTML5. */
+const chipDrumCache: { [sampleRate: string]: ChipDrumSamples } = {};
 
 function safeVel(v: number): number {
   return Number.isFinite(v) ? Math.max(0.01, Math.min(1.5, v)) : 0.85;
@@ -49,7 +51,8 @@ function disconnectOnEnded(src: AudioScheduledSourceNode, gain: GainNode): void 
  */
 function getChipDrumSamples(ctx: AudioContext): ChipDrumSamples {
   const sr = ctx.sampleRate || 44100;
-  const cached = chipDrumCache.get(sr);
+  const cacheKey = String(sr);
+  const cached = chipDrumCache[cacheKey];
   if (cached) return cached;
 
   const makeMono = (sec: number, fill: (data: Float32Array, rate: number) => void): AudioBuffer => {
@@ -154,7 +157,7 @@ function getChipDrumSamples(ctx: AudioContext): ChipDrumSamples {
   });
 
   const set: ChipDrumSamples = { sampleRate: sr, kick, snare, hatClosed, hatOpen, clang, riser };
-  chipDrumCache.set(sr, set);
+  chipDrumCache[cacheKey] = set;
   return set;
 }
 

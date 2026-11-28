@@ -88,7 +88,27 @@
      * hundreds of forced reflows/sec → framerate collapse on weak CPUs like
      * the Atom Z3735G. Cache the rect; invalidate on resize/scroll/orientation. */
     var cachedRect = null;
-    function rect() { if (!cachedRect) cachedRect = canvasEl.getBoundingClientRect(); return cachedRect; }
+    function legacyRect() {
+      var left = 0, top = 0, el = canvasEl;
+      while (el) {
+        left += el.offsetLeft || 0;
+        top += el.offsetTop || 0;
+        el = el.offsetParent;
+      }
+      var sx = window.pageXOffset || (document.documentElement && document.documentElement.scrollLeft)
+        || (document.body && document.body.scrollLeft) || 0;
+      var sy = window.pageYOffset || (document.documentElement && document.documentElement.scrollTop)
+        || (document.body && document.body.scrollTop) || 0;
+      return { left: left - sx, top: top - sy, width: canvasEl.offsetWidth || 0, height: canvasEl.offsetHeight || 0 };
+    }
+    function rect() {
+      if (!cachedRect) {
+        cachedRect = canvasEl.getBoundingClientRect
+          ? canvasEl.getBoundingClientRect()
+          : legacyRect();
+      }
+      return cachedRect;
+    }
     function invalidateRect() { cachedRect = null; }
     window.addEventListener('resize', invalidateRect);
     window.addEventListener('scroll', invalidateRect, true);
@@ -118,6 +138,22 @@
       }, { passive: false });
     }
 
+    /* Shared UI filter: Pointer Events, MSPointer and the legacy DOM0 mouse
+     * path all need to ignore buttons/menus. Must NOT live inside the Pointer
+     * branch — Safari 419 has no PointerEvent and would call an undefined x. */
+    var uiHit = function (e) {
+      var t = e.target || e.srcElement;
+      for (var d = 0; t && d < 6; d++) {
+        var tag = t.tagName;
+        if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+        if (t.id === 'btn-pause' || t.id === 'end-song-btn') return true;
+        var cn = t.className;
+        if (typeof cn === 'string' && /(^|\s)(screen|hud-pause-btn|btn-tool|pause-btn|end-song-btn)(\s|$)/.test(cn)) return true;
+        if (t === document || t === document.body || t === document.documentElement) break;
+        t = t.parentNode;
+      }
+      return false;
+    };
     var isMSPointer = !window.PointerEvent && !!window.MSPointerEvent;
     if (window.PointerEvent || isMSPointer) {
       /* 事件名 / 捕捉方法在 IE10 全带 MSPointer 前缀。MSPointerOut 不在结尾绑定：
@@ -144,19 +180,6 @@
        * 注意：这里不再走 02-polyfills 的事件转发（会与 document 捕获重复判定）。 */
       var useDocInput = isMSPointer;
       var inputEl = useDocInput ? document : canvasEl;
-      var uiHit = function (e) {
-        if (!useDocInput) return false;
-        var t = e.target || e.srcElement;
-        for (var d = 0; t && d < 6; d++) {
-          var tag = t.tagName;
-          if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-          var cn = t.className;
-          if (typeof cn === 'string' && /(^|\s)screen(\s|$)/.test(cn)) return true;
-          if (t === document || t === document.body || t === document.documentElement) break;
-          t = t.parentNode;
-        }
-        return false;
-      };
       /* IE11 (and modern) Pointer Events. pointerdown judges taps immediately
        * (timing-critical). pointermove only updates the per-frame coalesced
        * buffer (pendingMoves) — flushed once per rAF frame via
@@ -239,19 +262,41 @@
       for (var i = 0; i < e.changedTouches.length; i++) handleReleaseInput(e.changedTouches[i].identifier);
     }, false);
     /* Mouse fallback (no touch at all). Track movement even when not pressing
-     * so hover can trigger touch notes (active=true for mouse). */
+     * so hover can trigger touch notes (active=true for mouse).
+     * IE9 / Safari 419 ignore pointer-events:none, so #hud and .overlay cover
+     * the canvas. Bind mouse events at document capture in that case and let
+     * uiHit() exclude buttons/menus; synthetic forwarding was unreliable. */
     var mouseDown = false;
-    canvasEl.addEventListener('mousedown', function (e) {
+    var onMouseDown = function (e) {
+      if (uiHit(e)) return;
+      /* Old Safari cancels the subsequent click when mousedown is cancelled.
+       * DOM0 document input does not need preventDefault for the game canvas. */
+      if (e.preventDefault && !window._ie9NoPointerEvents) e.preventDefault();
       mouseDown = true;
       var p = offset(e);
       handleTapInput(p.x, p.y, 'mouse', 'mouse');
-    });
-    canvasEl.addEventListener('mousemove', function (e) {
+    };
+    var onMouseMove = function (e) {
+      if (uiHit(e)) { handleReleaseInput('mouse'); return; }
       var p = offset(e);
       handleMoveInput(p.x, p.y, 'mouse', 'mouse');
-    });
-    canvasEl.addEventListener('mouseleave', function () { handleReleaseInput('mouse'); });
-    document.addEventListener('mouseup', function () { mouseDown = false; handleReleaseInput('mouse'); });
+    };
+    var onMouseUp = function () { mouseDown = false; handleReleaseInput('mouse'); };
+    if (window._ie9NoPointerEvents) {
+      /* Safari 419 has addEventListener but does not fire DOM-Level-2
+       * mousemove/mousedown listeners; DOM0 properties do work. Event bubbling
+       * still delivers child-element events to document, and uiHit() below
+       * excludes buttons/menus so their own onclick handlers stay intact. */
+      document.onmousedown = onMouseDown;
+      document.onmousemove = onMouseMove;
+      document.onmouseup = onMouseUp;
+      window.addEventListener('blur', onMouseUp);
+    } else {
+      canvasEl.addEventListener('mousedown', onMouseDown);
+      canvasEl.addEventListener('mousemove', onMouseMove);
+      canvasEl.addEventListener('mouseleave', onMouseUp);
+      document.addEventListener('mouseup', onMouseUp);
+    }
   }
   bindInput();
 
