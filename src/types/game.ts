@@ -310,6 +310,8 @@ export interface ChartMetadata {
   /** 谱面格式版本。缺省/absent = v1（旧格式）。出现显式图层时为 'v2'。
    *  仅用于未来可能的破坏性变更；读取时不影响任何语义。 */
   schemaVersion?: string;
+  /** Optional NeonSynth score catalog id for built-in synth-backed charts. */
+  synthScoreId?: string;
   effectToggles: {
     bloom: boolean;
     particles: boolean;

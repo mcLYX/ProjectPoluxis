@@ -70,6 +70,8 @@ interface SettingsModalProps {
   setEffectVolume: (value: number) => void;
   compatMode: boolean;
   setCompatMode: (value: boolean) => void;
+  fullSynthAudio?: boolean;
+  setFullSynthAudio?: (value: boolean) => void;
   disableExtraContent: boolean;
   setDisableExtraContent: (value: boolean) => void;
   selectedSkinId: string | null;
@@ -110,6 +112,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   setEffectVolume,
   compatMode,
   setCompatMode,
+  fullSynthAudio = false,
+  setFullSynthAudio,
   disableExtraContent,
   setDisableExtraContent,
   selectedSkinId,
@@ -811,6 +815,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {t(compatMode ? 'settings.compatModeHintOn' : 'settings.compatModeHint')}
         </p>
       </section>
+      {setFullSynthAudio && (
+        <section className="space-y-1.5">
+          <label className="flex items-center gap-2 text-sm font-bold text-cyan-300 cursor-pointer select-none">
+            <input type="checkbox" checked={fullSynthAudio} onChange={(e) => setFullSynthAudio(e.target.checked)} className="w-4 h-4 rounded border-white/30 bg-white/10 focus:outline-none cursor-pointer" />
+            {t('settings.fullSynthAudio')}
+          </label>
+          <p className="text-[11px] text-white/50 leading-relaxed">
+            {t('settings.fullSynthAudioHint')}
+          </p>
+        </section>
+      )}
     </div>
   );
 

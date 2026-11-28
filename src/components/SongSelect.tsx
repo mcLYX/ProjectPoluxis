@@ -544,9 +544,15 @@ export const SongSelect: React.FC<SongSelectProps> = ({
             if (!cancelled) console.warn('Failed to load preview audio:', e);
           }
         } else {
-          // No audio for this song — switch to synth so we don't play
-          // the previous song's audio buffer by mistake.
-          globalAudio.setSynthesizedTrack(song.bpm || 140);
+          // No audio for this song — switch to real-time NeonSynth (chiptune by default,
+          // or full soundbank if enabled in settings) with 0ms load delay.
+          const diffIdx = selectedDifficultiesRef.current[song.id] ?? 0;
+          const chartFile = song.difficulties[diffIdx]?.chartFile;
+          const embeddedId = chartFile?.startsWith('embedded://')
+            ? chartFile.slice('embedded://'.length)
+            : undefined;
+          globalAudio.setSynthesizedTrack(song.bpm || 140, embeddedId ?? song.title);
+          if (!cancelled) reportPhase(song.id, 'audio', 'ready');
         }
 
         // Preload chart for current difficulty。同曲同难度已预载过（反复切卡回来）
@@ -574,6 +580,15 @@ export const SongSelect: React.FC<SongSelectProps> = ({
           const buffer = globalAudio.getActiveBuffer?.();
           if (song.audio && buffer && buffer.duration > 0) {
             const previewStart = Math.min(5, buffer.duration * 0.1);
+            const prevVol = globalAudio.getMusicVolume();
+            globalAudio.setMusicVolume(prevVol * 0.5);
+            globalAudio.play(previewStart);
+            setTimeout(() => {
+              globalAudio.setMusicVolume(prevVol);
+            }, 300);
+          } else if (!song.audio && globalAudio.hasNeonSynthScore?.()) {
+            const synthDur = globalAudio.getNeonSynthDuration?.() ?? 0;
+            const previewStart = synthDur > 0 ? Math.min(16, synthDur * 0.12) : 0;
             const prevVol = globalAudio.getMusicVolume();
             globalAudio.setMusicVolume(prevVol * 0.5);
             globalAudio.play(previewStart);
@@ -648,7 +663,9 @@ export const SongSelect: React.FC<SongSelectProps> = ({
      * - 谱面：预览预载完成且难度一致才复用；否则开始流程现场加载（带进度）。
      * - 预览预载在途则等待，避免与音频缓冲切换竞争。 */
     const audioUrl = song.audio ? await resolveRefForUse(song.audio) : '';
-    const audioReady = !song.audio || (!!audioUrl && globalAudio.getActiveURL?.() === audioUrl);
+    const audioReady = song.audio
+      ? (!!audioUrl && globalAudio.getActiveURL?.() === audioUrl)
+      : true;
     const previewChart = previewChartRef.current;
     const chartReady =
       !!previewChart && previewChart.songId === song.id && previewChart.diffIdx === diffIdx;

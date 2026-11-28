@@ -13,6 +13,7 @@ export const DEFAULT_SETTINGS = {
   musicVolume: 0.8,
   effectVolume: 0.5,
   compatMode: true,
+  fullSynthAudio: false,
   disableExtraContent: false,
   selectedSkinId: null as string | null,
   defaultSkinInnerEnabled: true,
@@ -66,6 +67,7 @@ export function useAppSettings(gameState: 'menu' | 'playing' | 'paused' | 'edito
   const [speedMultiplier, setSpeedMultiplier] = useState(initialSettings.speedMultiplier);
   const [audioOffsetMs, setAudioOffsetMs] = useState(initialSettings.audioOffsetMs);
   const [compatMode, setCompatMode] = useState(initialSettings.compatMode);
+  const [fullSynthAudio, setFullSynthAudio] = useState(initialSettings.fullSynthAudio);
   const [disableExtraContent, setDisableExtraContent] = useState(initialSettings.disableExtraContent);
   const [projectionLeadMs, setProjectionLeadMs] = useState(initialSettings.projectionLeadMs);
   const [noteRenderDistance, setNoteRenderDistance] = useState(initialSettings.noteRenderDistance);
@@ -86,6 +88,10 @@ export function useAppSettings(gameState: 'menu' | 'playing' | 'paused' | 'edito
     globalAudio.setCompatMode(compatMode);
   }, [compatMode]);
 
+  useEffect(() => {
+    globalAudio.setSynthQuality(fullSynthAudio ? 'full' : 'chiptune');
+  }, [fullSynthAudio]);
+
   const isFirstSettingsRender = useRef(true);
   useEffect(() => {
     if (isFirstSettingsRender.current) {
@@ -94,12 +100,12 @@ export function useAppSettings(gameState: 'menu' | 'playing' | 'paused' | 'edito
     }
     saveSettings({
       speedMultiplier, audioOffsetMs, projectionLeadMs, noteRenderDistance,
-      noteSizeScale, musicVolume, effectVolume, compatMode, disableExtraContent,
+      noteSizeScale, musicVolume, effectVolume, compatMode, fullSynthAudio, disableExtraContent,
       selectedSkinId, defaultSkinInnerEnabled, defaultSkinOuterEnabled, defaultSkinOuterWidth, defaultSkinOuterColor, defaultSkinOuterAlpha, defaultSkinJudgeWidth,
     });
   }, [
     speedMultiplier, audioOffsetMs, projectionLeadMs, noteRenderDistance,
-    noteSizeScale, musicVolume, effectVolume, compatMode, disableExtraContent,
+    noteSizeScale, musicVolume, effectVolume, compatMode, fullSynthAudio, disableExtraContent,
     selectedSkinId, defaultSkinInnerEnabled, defaultSkinOuterEnabled, defaultSkinOuterWidth,
     defaultSkinOuterColor, defaultSkinOuterAlpha, defaultSkinJudgeWidth,
   ]);
@@ -143,6 +149,7 @@ export function useAppSettings(gameState: 'menu' | 'playing' | 'paused' | 'edito
     speedMultiplier, setSpeedMultiplier,
     audioOffsetMs, setAudioOffsetMs,
     compatMode, setCompatMode,
+    fullSynthAudio, setFullSynthAudio,
     disableExtraContent, setDisableExtraContent,
     projectionLeadMs, setProjectionLeadMs,
     noteRenderDistance, setNoteRenderDistance,

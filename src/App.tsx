@@ -201,6 +201,7 @@ export function App() {
     speedMultiplier, setSpeedMultiplier,
     audioOffsetMs, setAudioOffsetMs,
     compatMode, setCompatMode,
+    fullSynthAudio, setFullSynthAudio,
     disableExtraContent, setDisableExtraContent,
     projectionLeadMs, setProjectionLeadMs,
     noteRenderDistance, setNoteRenderDistance,
@@ -836,7 +837,10 @@ export function App() {
       globalAudio.setPlaybackRate(modsStore.getSnapshot().speed);
       globalAudio.setOffset(audioOffsetMs / 1000);
       if (!useCustomAudio) {
-        globalAudio.setSynthesizedTrack(chartData.metadata.bpm);
+        globalAudio.setSynthesizedTrack(
+          chartData.metadata.bpm,
+          chartData.metadata.synthScoreId ?? chartData.metadata.title,
+        );
       }
 
       // Lead-in is a pure wall-clock delay before the song starts; the audio
@@ -932,7 +936,10 @@ export function App() {
       globalAudio.stop();
       globalAudio.setOffset(audioOffsetMs / 1000);
       if (!hasCustomAudio) {
-        globalAudio.setSynthesizedTrack(currentChart.metadata.bpm);
+        globalAudio.setSynthesizedTrack(
+          currentChart.metadata.bpm,
+          currentChart.metadata.synthScoreId ?? currentChart.metadata.title,
+        );
       }
 
       const startTimeSec = startSec;
@@ -1935,6 +1942,8 @@ export function App() {
         setEffectVolume={setEffectVolume}
         compatMode={compatMode}
         setCompatMode={setCompatMode}
+        fullSynthAudio={fullSynthAudio}
+        setFullSynthAudio={setFullSynthAudio}
         disableExtraContent={disableExtraContent}
         setDisableExtraContent={setDisableExtraContent}
         selectedSkinId={selectedSkinId}

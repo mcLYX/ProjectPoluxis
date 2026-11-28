@@ -1,13 +1,29 @@
 import type { ChartData } from '../types/game';
 import { DEMO_CHARTS as SHARED_DEMO_CHARTS } from '../shared/demoCharts';
+import { NEON_CYBERSPACE_CHART } from './charts/neonCyberspace.chart';
+import { NEBULA_DRIFT_CHART } from './charts/nebulaDrift.chart';
+import { CINDER_TO_CRYSTAL_CHART } from './charts/cinderToCrystal.chart';
+
+function withSynthScore(chart: ChartData, synthScoreId: string): ChartData {
+  return {
+    ...chart,
+    metadata: {
+      ...chart.metadata,
+      synthScoreId,
+    },
+  };
+}
 
 /**
  * Built-in demo charts for the full app.
  *
- * The data is the single source of truth in src/shared/demoCharts.ts (also
- * inlined into the Lite build by scripts/build-lite.mjs). We re-export it here
- * so existing import paths (`from './demoCharts'` / `'../data/demoCharts'`)
- * keep working and the values are typed as Record<string, ChartData>.
+ * Replaces the first three demo tracks with the NeonSynth procedural tracks
+ * while preserving Event Showcase from src/shared/demoCharts.ts.
+ * Note: src/shared/demoCharts.ts and the Lite build remain untouched.
  */
-export const DEMO_CHARTS: Record<string, ChartData> =
-  SHARED_DEMO_CHARTS as unknown as Record<string, ChartData>;
+export const DEMO_CHARTS: Record<string, ChartData> = {
+  'neon-cyberspace': withSynthScore(NEON_CYBERSPACE_CHART, 'neon-cyberspace'),
+  'nebula-drift': withSynthScore(NEBULA_DRIFT_CHART, 'nebula-drift'),
+  'cinder-to-crystal': withSynthScore(CINDER_TO_CRYSTAL_CHART, 'cinder-to-crystal'),
+  'event-showcase': SHARED_DEMO_CHARTS['event-showcase'] as unknown as ChartData,
+};

@@ -72,12 +72,13 @@ export function useEditorActions(p: UseEditorActionsParams) {
     } else {
       globalAudio.setOffset(audioOffsetMs / 1000);
       if (!hasCustomAudio) {
-        globalAudio.setSynthesizedTrack(currentChart.metadata.bpm);
+        const scoreKey = currentChart.metadata.synthScoreId ?? currentChart.metadata.title;
+        globalAudio.setSynthesizedTrack(currentChart.metadata.bpm, scoreKey);
       }
       globalAudio.play(gameTime);
       setEditorPreviewPlaying(true);
     }
-  }, [editorPreviewPlaying, pauseEditorPreview, audioOffsetMs, hasCustomAudio, currentChart.metadata.bpm, gameTime, setEditorPreviewPlaying]);
+  }, [editorPreviewPlaying, pauseEditorPreview, audioOffsetMs, hasCustomAudio, currentChart.metadata.bpm, currentChart.metadata.synthScoreId, currentChart.metadata.title, gameTime, setEditorPreviewPlaying]);
 
   const handleSeekBeat = useCallback((beat: number, opts?: { snap?: boolean }) => {
     const snappedBeat = opts?.snap === false ? beat : Math.round(beat / snapSubdivision) * snapSubdivision;

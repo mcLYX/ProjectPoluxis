@@ -2,6 +2,9 @@ import { NoteType } from '../types/game';
 import { clamp } from '../utils/math';
 import { readBodyWithProgress } from '../utils/bodyProgress';
 import type { StoryboardMasterEffect } from '../types/storyboard';
+import { Soundbank } from './neonsynth/soundbank';
+import { compileScore, ScoreReader, type ScoreFile } from './neonsynth/reader/ScoreReader';
+import { getScoreByIdOrTitle } from './neonsynth/scores';
 
 /** 主输出总效果的旁路默认值（= "什么都不做"）。 */
 export const MASTER_EFFECT_RESET: Required<StoryboardMasterEffect> = {
@@ -139,6 +142,12 @@ export class AudioManager {
   /** Lookahead 检查周期（毫秒）。 */
   private static readonly SYNTH_LOOKAHEAD_MS = 100;
   private synthBpm: number = 140;
+  private soundbank: Soundbank | null = null;
+  private scoreReader: ScoreReader | null = null;
+  private synthScore: ScoreFile | null = null;
+  private synthScoreDuration: number = 0;
+  private synthQuality: 'chiptune' | 'full' = 'chiptune';
+  private synthFadeTimers: number[] = [];
   /** Editor-only playback rate multiplier (0.25x / 0.5x / 1x / 2x). 1 = normal.
    *  Applied directly to the AudioBufferSource (so the pitch shifts with speed —
    *  acceptable for a chart-making aid). The game clock (getCurrentTime) is also
@@ -577,6 +586,8 @@ export class AudioManager {
     this.hasUploadedAudio = true;
     this.forceSynth = false;
     this.activeUrl = null; // 上传文件不走 URL 缓存，活动缓冲不再是任何 URL 的产物
+    this.synthScore = null;
+    this.synthScoreDuration = 0;
   }
 
   /** Load audio from a URL (e.g. /beatmaps/...mp3). Sets it as the active BGM
@@ -598,6 +609,8 @@ export class AudioManager {
         this.hasUploadedAudio = true;
         this.forceSynth = false;
         this.activeUrl = url;
+        this.synthScore = null;
+        this.synthScoreDuration = 0;
       }
       return;
     }
@@ -636,6 +649,8 @@ export class AudioManager {
       this.hasUploadedAudio = true;
       this.forceSynth = false;
       this.activeUrl = url;
+      this.synthScore = null;
+      this.synthScoreDuration = 0;
     }
   }
 
@@ -656,11 +671,62 @@ export class AudioManager {
   /** 进程级 / HMR 卸载时销毁：关闭 AudioContext、清空缓存与活动缓冲。
    *  注意：本类为全局单例，组件卸载不得调用（会误伤仍依赖它的 UI 音效）；
    *  仅可由 import.meta.hot.dispose 或页面卸载等真正进程级卸载点调用（P1-3）。 */
+  private ensureNeonSynth(): { soundbank: Soundbank; scoreReader: ScoreReader } {
+    if (!this.soundbank) {
+      this.soundbank = new Soundbank({ renderMode: this.synthQuality });
+    } else if (this.soundbank.getRenderMode() !== this.synthQuality) {
+      this.soundbank.setRenderMode(this.synthQuality);
+    }
+    if (!this.scoreReader) {
+      this.scoreReader = new ScoreReader(this.soundbank);
+    }
+    return { soundbank: this.soundbank, scoreReader: this.scoreReader };
+  }
+
+  public setSynthQuality(mode: 'chiptune' | 'full'): void {
+    this.synthQuality = mode;
+    if (this.soundbank) {
+      this.soundbank.setRenderMode(mode);
+    }
+  }
+
+  public getSynthQuality(): 'chiptune' | 'full' {
+    return this.synthQuality;
+  }
+
+  private clearFadeTimers(): void {
+    if (this.synthFadeTimers.length === 0) return;
+    for (const id of this.synthFadeTimers) {
+      window.clearTimeout(id);
+    }
+    this.synthFadeTimers = [];
+    if (this.bgmGain && this.ctx) {
+      this.bgmGain.gain.cancelScheduledValues(this.ctx.currentTime);
+      this.bgmGain.gain.setValueAtTime(this.musicVolume, this.ctx.currentTime);
+    }
+  }
+
   public dispose(): void {
     try {
       this.stop();
     } catch {
       /* ignore */
+    }
+    if (this.scoreReader) {
+      try {
+        this.scoreReader.dispose();
+      } catch {
+        /* ignore */
+      }
+      this.scoreReader = null;
+    }
+    if (this.soundbank) {
+      try {
+        this.soundbank.disconnectExternal();
+      } catch {
+        /* ignore */
+      }
+      this.soundbank = null;
     }
     if (this.ctx) {
       try {
@@ -672,13 +738,26 @@ export class AudioManager {
     }
     this.bgmBuffer = null;
     this.activeUrl = null;
+    this.synthScore = null;
+    this.synthScoreDuration = 0;
     this.bufferCache.clear();
     this.loadToken++;
   }
 
+  public hasNeonSynthScore(): boolean {
+    return this.synthScore !== null;
+  }
+
+  public getNeonSynthDuration(): number {
+    if (!this.synthScore) return 0;
+    if (this.synthScoreDuration <= 0) {
+      this.synthScoreDuration = compileScore(this.synthScore).totalDurationSec;
+    }
+    return this.synthScoreDuration;
+  }
 
   /** Mark this session as using the procedural synth (demo tracks). */
-  public setSynthesizedTrack(bpm: number) {
+  public setSynthesizedTrack(bpm: number, scoreIdOrTitle?: string) {
     this.init();
     // 取消任何进行中的音频加载，并清掉可能过期的旧缓冲，
     // 避免切到合成器曲目后仍播放上一首曲目的音频。
@@ -688,6 +767,11 @@ export class AudioManager {
     this.activeUrl = null;
     this.forceSynth = true;
     this.synthBpm = bpm;
+    const resolvedScore = scoreIdOrTitle ? (getScoreByIdOrTitle(scoreIdOrTitle) ?? null) : null;
+    if (resolvedScore !== this.synthScore) {
+      this.synthScore = resolvedScore;
+      this.synthScoreDuration = 0;
+    }
   }
 
   /** Decide what to play: uploaded audio takes priority unless forceSynth is set.
@@ -777,6 +861,7 @@ export class AudioManager {
       this.stop();
       return;
     }
+    this.clearFadeTimers();
     const now = this.ctx.currentTime;
     // Fade to 0 over duration seconds
     this.bgmGain.gain.cancelScheduledValues(now);
@@ -790,10 +875,16 @@ export class AudioManager {
         this.bgmSource.stop(stopTime);
       } catch {}
     }
-    if (this.synthInterval || this.synthStartTimer || this.synthLookaheadTimer) {
-      window.setTimeout(() => {
+    if (
+      this.synthInterval ||
+      this.synthStartTimer ||
+      this.synthLookaheadTimer ||
+      this.scoreReader?.getSnapshot().isPlaying
+    ) {
+      const stopTimer = window.setTimeout(() => {
         this.clearSynth();
       }, duration * 1000);
+      this.synthFadeTimers.push(stopTimer);
     }
     // NOTE: intentionally do NOT set this.isPlaying = false here. Doing so would
     // make getCurrentTime() fall back to the stale pauseTime, freezing the game
@@ -802,16 +893,19 @@ export class AudioManager {
     // stop() call in the song-end sequence (App.handleSongEnd).
 
     // Restore music volume setting (but not the gain — it'll be re-applied on next play)
-    window.setTimeout(() => {
+    const restoreTimer = window.setTimeout(() => {
+      this.synthFadeTimers = [];
       if (this.bgmGain && this.ctx) {
         this.bgmGain.gain.cancelScheduledValues(this.ctx.currentTime);
         this.bgmGain.gain.value = this.musicVolume;
       }
     }, duration * 1000 + 100);
+    this.synthFadeTimers.push(restoreTimer);
   }
 
   public stop() {
     this.isPlaying = false;
+    this.clearFadeTimers();
     if (this.bgmSource) {
       try { this.bgmSource.stop(); this.bgmSource.disconnect(); } catch {}
       this.bgmSource = null;
@@ -859,6 +953,7 @@ export class AudioManager {
     this.chartWallMs = performance.now() - (audioTarget * 1000) / this.playbackRate;
 
     if (useBuffer && this.bgmBuffer && this.bgmGain) {
+      this.clearSynth();
       // Stop old source, start new one. If the target is before the song's true
       // start (audioTarget < 0) the buffer begins silently at offset 0 when the
       // audio time reaches 0 (a future ctx time); otherwise start now at the
@@ -876,6 +971,20 @@ export class AudioManager {
       this.bgmSource.playbackRate.value = this.playbackRate;
       this.bgmSource.connect(this.bgmGain);
       this.bgmSource.start(when, offset);
+    } else if (this.synthScore && this.bgmGain) {
+      const { scoreReader } = this.ensureNeonSynth();
+      if (scoreReader.getSnapshot().isPlaying) {
+        scoreReader.seek(audioTarget);
+      } else {
+        scoreReader.startAtChartTime(
+          this.ctx,
+          this.bgmGain,
+          this.synthScore,
+          audioTarget,
+          0,
+          this.playbackRate,
+        );
+      }
     } else {
       // Synthesised: restart the lookahead scheduler from the matching step.
       // The scheduler anchors the first step to the AudioContext clock (silent
@@ -944,6 +1053,7 @@ export class AudioManager {
     const clamped = clamp(rate, 0.05, 4);
     if (!this.isPlaying || !this.ctx) {
       this.playbackRate = clamped;
+      this.scoreReader?.setPlaybackRate(clamped);
       return;
     }
     // Preserve the current CHART position across the rate switch. Because the
@@ -979,6 +1089,12 @@ export class AudioManager {
       this.bgmSource.start(when, offset);
     } else if (this.bgmSource) {
       this.bgmSource.playbackRate.value = clamped;
+    } else if (!useBuffer && this.synthScore) {
+      const { scoreReader } = this.ensureNeonSynth();
+      scoreReader.setPlaybackRate(clamped);
+      if (Math.abs(prevOffsetRate - nextOffsetRate) > 1e-6) {
+        scoreReader.seek(anchoredAudioTime);
+      }
     }
   }
 
@@ -1088,6 +1204,18 @@ export class AudioManager {
     if (!this.ctx || !this.bgmGain) return;
     // 清理上一轮调度（防御，stop/seek 也会走 clearSynth）。
     this.clearSynth();
+    if (this.synthScore) {
+      const { scoreReader } = this.ensureNeonSynth();
+      scoreReader.startAtChartTime(
+        this.ctx,
+        this.bgmGain,
+        this.synthScore,
+        startOffset,
+        leadInSec,
+        this.playbackRate,
+      );
+      return;
+    }
     const rate = this.playbackRate;
     const beatInterval = 60 / this.synthBpm;
     const stepChartSec = beatInterval / 4;
@@ -1104,6 +1232,7 @@ export class AudioManager {
 
   /** 取消合成调度：停 lookahead 定时器，并静默/断开已调度但尚未播完的音符。 */
   private clearSynth(): void {
+    this.scoreReader?.stop();
     if (this.synthLookaheadTimer) {
       window.clearTimeout(this.synthLookaheadTimer);
       this.synthLookaheadTimer = null;
