@@ -1,8 +1,8 @@
 /**
  * Built-in Event Showcase chart — shared by the full app and the Lite ES5 build.
  *
- * The three NeonSynth tracks live in src/data/charts/*.chart.ts and are bundled
- * separately as Lite chart data (available even without Web Audio).
+ * The three NeonSynth tracks live in src/data/builtin/<track>/chart.lc1 and
+ * are decoded for both full app and Lite (available without Web Audio).
  * Plain data only: keep the shape identical to ChartData in src/types/game.ts.
  */
 

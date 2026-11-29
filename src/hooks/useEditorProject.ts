@@ -32,6 +32,7 @@ import {
 } from '../utils/appHelpers';
 import { countPlayableNotes } from '../utils/beatTime';
 import { exportChartJson, parseAndValidateChart } from '../utils/chartParser';
+import { decodeLc1Chart, importLms1Score, isLc1File, isLms1File } from '../utils/formatImport';
 import { clearHighScore, getScoreKey } from '../utils/scoreStore';
 
 type ChartSetOpts = { labelKey?: string; coalesceKey?: string; skipHistory?: boolean; reset?: boolean };
@@ -824,6 +825,16 @@ export function useEditorProject(p: UseEditorProjectParams) {
 
   const handleEditorImportFile = useCallback(async (file: File) => {
     const zip = await looksLikeZip(file);
+    if (!zip && isLms1File(file)) {
+      const { id } = importLms1Score(await file.text());
+      setHasCustomAudio(false);
+      setCurrentChart((prev) => ({
+        ...prev,
+        metadata: { ...prev.metadata, synthScoreId: id },
+      }), { labelKey: 'editor.historyImport' });
+      showAppToast(t('editor.importSynthScore', { name: id }));
+      return;
+    }
     if (!zip && isAudioImportFile(file)) {
       await loadEditorAudioFile(file);
       if (currentChartRef.current.notes.length === 0 && globalAudio.getBgmBuffer()) {
@@ -831,7 +842,7 @@ export function useEditorProject(p: UseEditorProjectParams) {
       }
       return;
     }
-    if (!zip && !/\.json$/i.test(file.name) && file.type !== 'application/json') {
+    if (!zip && !/\.json$/i.test(file.name) && !isLc1File(file) && file.type !== 'application/json') {
       throw new Error(t('editor.importUnsupportedFile'));
     }
     if (!(await confirmUnsavedBeforeAction('import'))) return;
@@ -860,9 +871,18 @@ export function useEditorProject(p: UseEditorProjectParams) {
       if (choice === 'cancel') return;
       const candidate = inspection.candidates[Number(choice)];
       if (!candidate) return;
-      const res = parseAndValidateChart(new TextDecoder().decode(candidate.chartData));
+      const chartText = new TextDecoder().decode(candidate.chartData);
+      const importedChart = /\.lc1$/i.test(candidate.chartPath)
+        ? decodeLc1Chart(chartText)
+        : chartText;
+      const res = parseAndValidateChart(importedChart);
       if (!res.valid || !res.chart) throw new Error(res.error || t('editor.fileParseError'));
-      const audioFile = candidate.audioData
+      if (/\.lms1$/i.test(candidate.audioName || '')) {
+        const { id } = importLms1Score(new TextDecoder().decode(candidate.audioData!));
+        res.chart.metadata.synthScoreId = id;
+        setHasCustomAudio(false);
+      }
+      const audioFile = candidate.audioData && !/\.lms1$/i.test(candidate.audioName || '')
         ? new File(
             [candidate.audioData as unknown as BlobPart],
             candidate.audioName || 'audio',
@@ -876,7 +896,7 @@ export function useEditorProject(p: UseEditorProjectParams) {
     const res = parseAndValidateChart(await file.text());
     if (!res.valid || !res.chart) throw new Error(res.error || t('editor.fileParseError'));
     await applyImportedChart(res.chart);
-  }, [applyImportedChart, askEditorDialog, confirmUnsavedBeforeAction, loadEditorAudioFile, t]);
+  }, [applyImportedChart, askEditorDialog, confirmUnsavedBeforeAction, loadEditorAudioFile, setCurrentChart, setHasCustomAudio, showAppToast, t]);
 
   const handleGenerateBrainwave = useCallback(async (
     req: Omit<BrainwaveOptions, 'layerId'> & { replaceInRange: boolean },

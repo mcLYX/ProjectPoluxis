@@ -1,0 +1,36 @@
+#LC1
+# Hand-authored LC1 example.
+# Stored N lines use q=round(value*100). Generator lines below use natural units:
+# beat in beats, x/y in chart space, angle in degrees.
+# Expressions: i, n, t, b, x, y, PI/TAU/E, abs/floor/ceil/round/sqrt/
+# sin/cos/tan/min/max/pow/clamp/lerp, + - * / % ^ ?: comparisons.
+# Optional fields may be omitted: trailing defaults need no marker; use `::`
+# for a middle gap, e.g. `N|300|195|115|h::0`.
+P|#050c1e,#1b072c,#00f0ff,#67e8f9,#a855f7|0|1|2
+C|Authoring Example|Procedural|Test Lv.1|12000|0|-|v2|authoring-example|15|0|1|2
+
+# Manual note
+N|700|0|0|t|2|-|-|-|-|0
+
+# Function-generated circle, 8 notes: b=16+i*0.5
+@gen|8|16+i*0.5|sin(i*PI/4)*1.6|cos(i*PI/4)*0.9|t|3|-|-|-|-|0
+
+# Vertical run: 4 touch notes at the same position
+@stack|4|24|0.5|-1.6|0.8|h|4|-|-|-|-|0
+
+# Stair: beat +0.5, x +0.3, y -0.2
+@stair|6|32|0.5|-1.8|1.0|0.3|-0.2|t|4|-|-|-|-|0
+
+# Interaction / weave: left hand tap, right hand touch
+@weave|8|40|0.5|-1.4|0.6|1.4|-0.6|t|h|3|-|-|-|0|0
+
+# Copy notes in [16,19] shifted +8 beats, +0.8 x, -0.4 y
+@copy|16|19|8|0.8|-0.4|t|0
+
+# Mirror stair across both axes, shifted +8 beats
+@mirror|32|34|xy|0|0|8|0|0|t|0
+
+# Placement rules over [40,43]: keep beat, compress x, recolor, rotate.
+@map|40|43|b|x*0.6|y|-|2|45|1|t
+
+E|100|sp|100|-|-|-

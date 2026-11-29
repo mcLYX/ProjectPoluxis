@@ -48,13 +48,16 @@ export interface ScoreTrack {
 
 export interface ScoreSection {
   id: string;
-  name: string;
-  zhName: string;
+  /** Legacy display text from the standalone NeonSynth visualizer; not used by game playback. */
+  name?: string;
+  /** Legacy display text; kept optional for old TS score sources. */
+  zhName?: string;
   /** 1-indexed inclusive start bar */
   startBar: number;
   /** 1-indexed inclusive end bar */
   endBar: number;
-  description: string;
+  /** Legacy display text; LMS1 keeps this in comments only. */
+  description?: string;
 }
 
 export interface ScoreBpmEvent {
@@ -68,11 +71,12 @@ export interface ScoreBpmEvent {
 
 export interface ScoreMeta {
   title: string;
-  subtitle: string;
-  composer: string;
+  /** Legacy visualizer metadata; LMS1 keeps these in comments only. */
+  subtitle?: string;
+  composer?: string;
   bpm: number;
   timeSignature: [number, number];
-  keySignature: string;
+  keySignature?: string;
   totalBars: number;
   theme: string;
   /** Optional variable-tempo events ordered by bar/beat */

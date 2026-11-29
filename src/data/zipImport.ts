@@ -4,10 +4,12 @@ import { storeFileDedup, generateId } from './idb';
 import { isAbsoluteRef } from '../utils/refs';
 import { getPlatform } from '../platform';
 import { chartTextFields, checkTextsSafe, TEXT_SAFETY_SCENES, type TextSafetyField } from '../utils/textSafety';
+import { decodeLc1 } from '../formats/lc1';
 
 const AUDIO_EXT = ['mp3', 'ogg', 'wav', 'm4a', 'flac', 'webm', 'aac'];
 const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'];
 const CHART_EXT = ['json', 'chart'];
+const SYNTH_SCORE_EXT = ['lms1'];
 
 // 歌曲目录约定命名（与 update-beatmaps.mjs / info.json 文档一致）。
 // zip 导入不再"任意匹配"：音频/封面/背景只认约定名，谱面只认 N.json（0 起编号）。
@@ -82,7 +84,13 @@ export function resolveDifficulty(raw: unknown): { name: string; level?: number 
 
 export function parseChartMeta(text: string): ChartMeta | null {
   try {
-    const obj = JSON.parse(text);
+    let obj: any;
+    if (/^\s*#LC1(?:\r?\n|$)/.test(text)) {
+      const charts = decodeLc1(text);
+      obj = charts[Object.keys(charts)[0]];
+    } else {
+      obj = JSON.parse(text);
+    }
     const meta = obj.metadata || {};
     const notes = Array.isArray(obj.notes) ? obj.notes.length : obj.noteCount ?? 0;
     const accentColor = obj.bgScheme?.accentColor || meta.bgScheme?.accentColor || meta.color;
@@ -132,6 +140,8 @@ export async function inspectZip(file: File): Promise<ZipInspection> {
   const findAudio = (group: GroupedSong, infoAudio: unknown): ZipEntry | undefined => {
     const explicit = relativeZipPath(group, infoAudio);
     if (explicit && files[explicit]) return { name: explicit, data: files[explicit] };
+    const synth = group.entries.find((e) => SYNTH_SCORE_EXT.includes(extOf(tailName(group, e.name))));
+    if (synth) return synth;
     const audio = group.entries
       .filter((e) => AUDIO_EXT.includes(extOf(tailName(group, e.name))))
       .sort((a, b) => {
@@ -158,7 +168,7 @@ export async function inspectZip(file: File): Promise<ZipInspection> {
     if (pairs.length === 0) {
       for (const e of group.entries) {
         const tail = tailName(group, e.name);
-        if (CONV_CHART_RE.test(tail)) pairs.push({ chartPath: e.name });
+        if (CONV_CHART_RE.test(tail) || extOf(tail) === 'lc1') pairs.push({ chartPath: e.name });
       }
       pairs.sort((a, b) => a.chartPath.localeCompare(b.chartPath, undefined, { numeric: true }));
     }

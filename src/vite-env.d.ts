@@ -20,4 +20,5 @@ declare module 'virtual:toy-platform' {
 // 仅供 vite.config.ts 等构建配置 import，运行时由 esbuild/node 直接执行。
 declare module '*.mjs' {
   export const excludePublicContent: () => import('vite').Plugin;
+  export const formatRawTextPlugin: () => import('vite').Plugin;
 }

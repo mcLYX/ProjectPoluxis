@@ -1,0 +1,73 @@
+#LMS1
+M|1.0|Poluxis Fallback Loop|-|-|12000|4/4|-|4|fallback-trance|fallback-trance
+S|loop|-|-|1|4|-
+P|kick|1|-
+n|0|KD|4n|100|0|-
+n|100|KD|4n|78|0|-
+n|200|KD|4n|90|0|-
+n|300|KD|4n|78|0|-
+P|bass|1|-
+n|0|A1|16n|100|-8|-
+n|25|A2|16n|50|8|-
+n|50|A1|16n|62|-8|-
+n|75|A2|16n|50|8|-
+n|100|A1|16n|86|-8|-
+n|125|A2|16n|50|8|-
+n|150|E2|16n|60|-8|-
+n|175|A2|16n|48|8|-
+n|200|A1|16n|94|-8|-
+n|225|A2|16n|52|8|-
+n|250|A1|16n|64|-8|-
+n|275|A2|16n|50|8|-
+n|300|A1|16n|82|-8|-
+n|325|A2|16n|50|8|-
+n|350|E2|16n|60|-8|-
+n|375|A2|16n|48|8|-
+P|pad|1|-
+n|0|A3+C4+E4+A4|400|52|-12|-
+P|arp|1|-
+n|0|A3|16n|80|-30|-
+n|25|C4|16n|58|30|-
+n|50|E4|16n|58|-30|-
+n|75|A4|16n|58|30|-
+n|100|C5|16n|80|-30|-
+n|125|A4|16n|58|30|-
+n|150|E4|16n|58|-30|-
+n|175|C4|16n|58|30|-
+n|200|A3|16n|80|-30|-
+n|225|C4|16n|58|30|-
+n|250|E4|16n|58|-30|-
+n|275|A4|16n|58|30|-
+n|300|C5|16n|80|-30|-
+n|325|A4|16n|58|30|-
+n|350|E4|16n|58|-30|-
+n|375|C4|16n|58|30|-
+P|hats|1|-
+n|50|CH|16n|50|22|-
+n|150|CH|16n|46|22|-
+n|250|CH|16n|50|22|-
+n|350|OH|8n|62|18|OH
+P|clap|1|-
+n|100|SN|4n|70|5|-
+n|300|SN|4n|78|-5|-
+T|fallback-kick|Fallback Kick|cyberKick|-
+A|1|kick|-|400|-|-
+T|fallback-bass|Fallback Bass|pulseBass|-
+A|1|bass|-|-|0|95
+A|2|bass|-|-|-400|95
+A|3|bass|-|-|300|95
+A|4|bass|-|-|-200|95
+T|fallback-pad|Fallback Pad|holoPad|-
+A|1|pad|-|-|0|92
+A|2|pad|-|-|-400|92
+A|3|pad|-|-|300|92
+A|4|pad|-|-|-200|92
+T|fallback-arp|Fallback Arp|cyberArp|-
+A|1|arp|-|-|0|90
+A|2|arp|-|-|-400|90
+A|3|arp|-|-|300|90
+A|4|arp|-|-|-200|90
+T|fallback-hats|Fallback Hats|neonHat|-
+A|1|hats|-|400|-|90
+T|fallback-clap|Fallback Clap|gatedSnare|-
+A|1|clap|-|400|-|85

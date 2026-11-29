@@ -8,6 +8,7 @@
 //   4. write public/lite/index.html  (one self-contained file)
 //
 // Env: LITE_MINIFY=false  -> skip minification (for debugging the bundle)
+// CLI: --lines             -> debug build with preserved newlines; never part of npm run build
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,11 +22,10 @@ const OUT_DIR = path.join(root, 'src', 'lite');
 const COMP_DIR = path.join(OUT_DIR, 'components');
 const STYLE_DIR = path.join(OUT_DIR, 'styles');
 const TPL = path.join(OUT_DIR, 'index.template.html');
-const liteMode = process.env.LITE_MINIFY || 'true';
-const lineMode = liteMode === 'lines';
-const OUT = path.join(root, 'public', 'lite', lineMode ? 'index.lines.html' : 'index.html');
+const debugLines = process.argv.includes('--lines');
+const OUT = path.join(root, 'public', 'lite', debugLines ? 'index.lines.html' : 'index.html');
 
-const minify = liteMode !== 'false';
+const minify = process.env.LITE_MINIFY !== 'false';
 
 /* esbuild's CSS minifier emits two constructs that break older Chromium/WebKit
  * (regression seen on Chrome 57 result card fully transparent, Chrome 74 cards):
@@ -106,57 +106,76 @@ const enableEditor = !argv.includes('--no-editor') && process.env.LITE_EDITOR !=
  *                         TouchJudgeEnv 注入；与完整版 src/systems/tapJudge.ts 同一份实现）
  *    Order only affects readability; all are in scope before the components run. */
 const SHARED_FILES = [
-  'gameplaySpec.ts',
-  'chartSchema.ts',
-  'demoCharts.ts',
-  'beatTime.ts',
-  'easing.ts',
-  'layers.ts',
-  'triggers.ts',
-  'slideJudge.ts',
-  'tapJudge.ts',
-  'urlPath.ts',
-  'perspective2d.ts',
-  'colors.ts',
-  'timingBarMath.ts',
-  'canvas2dPrimitives.ts',
+  'shared/gameplaySpec.ts',
+  'shared/chartSchema.ts',
+  'shared/demoCharts.ts',
+  'shared/beatTime.ts',
+  'shared/easing.ts',
+  'shared/layers.ts',
+  'shared/triggers.ts',
+  'shared/slideJudge.ts',
+  'shared/tapJudge.ts',
+  'shared/urlPath.ts',
+  'shared/perspective2d.ts',
+  'shared/colors.ts',
+  'shared/timingBarMath.ts',
+  'formats/expression.ts',
+  'formats/lc1.ts',
+  'formats/lms1.ts',
+  'shared/canvas2dPrimitives.ts',
 ];
 let sharedFragment = '';
 for (const f of SHARED_FILES) {
-  const res = await transform(fs.readFileSync(path.join(root, 'src', 'shared', f), 'utf8'), {
+  const res = await transform(fs.readFileSync(path.join(root, 'src', f), 'utf8'), {
     loader: 'ts',
     target: ['es5'],
   });
   let frag = res.code.replace(/export\s+/g, '');
+  /* Format modules use ES imports in the full app; in the shared Lite scope
+   * they are already concatenated in dependency order. */
+  if (f.indexOf('formats/') === 0) frag = frag.replace(/^\s*import[^;]*;\s*$/gm, '');
   if (/\bexport\b/.test(frag)) {
     throw new Error('shared module still contained `export` after stripping: ' + f);
   }
   sharedFragment += '\n/* ===== shared: ' + f + ' ===== */\n' + frag + '\n';
 }
 
-/* 0b. Chart data — always available, even when Web Audio is absent. Bundle the
- *     TS chart modules, evaluate them at build time, and inline plain JSON.
- *     This keeps IE9 / Safari 4 on the new charts without executing the
- *     NeonSynth audio subset. */
-const chartBuild = await build({
-  entryPoints: [path.join(root, 'scripts', 'lite-charts-entry.ts')],
-  bundle: true,
-  write: false,
-  format: 'cjs',
-  platform: 'node',
-  target: ['node18'],
-  legalComments: 'none',
-});
-const chartModule = { exports: {} };
-new Function('module', 'exports', chartBuild.outputFiles[0].text)(chartModule, chartModule.exports);
-const liteCharts = chartModule.exports.LITE_CHARTS;
-if (!liteCharts || !liteCharts['neon-cyberspace']) {
-  throw new Error('Lite chart bundle did not export LITE_CHARTS');
+/* 0b. Built-in LC1/LMS1 data — one chart and one score per track directory.
+ *     Author comments stay in the checked-in sources; the product embeds only
+ *     data lines. Both formats are decoded at runtime by the ES3 modules. */
+const BUILTIN_TRACKS = ['neon-cyberspace', 'nebula-drift', 'cinder-to-crystal'];
+function stripFormatComments(text, magic, keepMagic) {
+  const lines = text.split(/\r?\n/);
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.charAt(0) === '#') {
+      if (i === 0 && keepMagic) out.push(line);
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join('\n');
 }
+function readBuiltinText(id, file) {
+  return fs.readFileSync(path.join(root, 'src', 'data', 'builtin', id, file), 'utf8');
+}
+const chartText = BUILTIN_TRACKS.map((id, i) =>
+  stripFormatComments(readBuiltinText(id, 'chart.lc1'), '#LC1', i === 0)).join('\n');
+const scoreText = BUILTIN_TRACKS.map((id, i) =>
+  stripFormatComments(readBuiltinText(id, 'score.lms1'), '#LMS1', i === 0)).join('\n');
+const fallbackScoreText = stripFormatComments(
+  fs.readFileSync(path.join(root, 'src', 'data', 'system-scores', 'fallback.lms1'), 'utf8'),
+  '#LMS1', true);
+if (!chartText || !scoreText || !fallbackScoreText) {
+  throw new Error('Built-in LC1/LMS1 data sources are empty');
+}
+const jsString = function (s) { return JSON.stringify(s).replace(/</g, '\\u003c'); };
 const chartFragment =
-  'window.LiteChartData=' +
-  JSON.stringify(liteCharts, null, lineMode ? 1 : 0).replace(/</g, '\\u003c') +
-  ';\n';
+  'window.__LITE_CHART_TEXT__=' + jsString(chartText) + ';\n' +
+  'window.LiteChartData=decodeLc1(window.__LITE_CHART_TEXT__);\n' +
+  'window.__LITE_SCORE_TEXT__=' + jsString(scoreText) + ';\n' +
+  'window.__LITE_FALLBACK_TEXT__=' + jsString(fallbackScoreText) + ';\n';
 
 /* 0c. NeonSynth Lite subset — only the score scheduler + chiptune voices. The
  *     full Soundbank, instruments and effects must not be pulled into Lite. */
@@ -230,9 +249,8 @@ const jsOptions = {
   target: ['es5'],
   legalComments: 'none',
 };
-if (lineMode) {
-  /* Keep identifier/syntax minification but preserve line breaks so old
-   * JSCore never sees a 300KB+ single line. */
+if (debugLines) {
+  /* Debug-only: keep identifier/syntax minification but preserve line breaks. */
   jsOptions.minifyIdentifiers = true;
   jsOptions.minifySyntax = true;
   jsOptions.minifyWhitespace = false;
@@ -326,6 +344,6 @@ fs.writeFileSync(OUT, tpl);
 const kb = (s) => (Buffer.byteLength(s, 'utf8') / 1024).toFixed(1) + ' KB';
 console.log('build:lite complete');
 console.log('  out : ' + path.relative(root, OUT));
-console.log('  js  : ' + kb(appJs) + (lineMode ? ' (lines)' : (minify ? ' (minified)' : ' (unminified)')));
+console.log('  js  : ' + kb(appJs) + (debugLines ? ' (debug lines)' : (minify ? ' (minified)' : ' (unminified)')));
 console.log('  css : ' + kb(baseCss) + ' + ' + kb(ieCss) + ' (IE9, scoped)');
 console.log('  pwa : ' + (enablePwa ? 'on' : 'off') + ' | server row: ' + (enableServer ? 'on' : 'off'));

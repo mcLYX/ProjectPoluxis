@@ -1,3 +1,3 @@
 export * from './soundbank';
 export * from './reader/ScoreReader';
-export * from './scores';
+export * from './scoreCatalog';

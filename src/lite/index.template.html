@@ -257,14 +257,15 @@
       <!-- Close sits where the settings modal puts it (top-right glyph). -->
       <button type="button" class="modal-close" id="btn-editor-close" data-i18n-title="edClose">&#215;</button>
       <p class="editor-hint" data-i18n="edHint">
-        粘贴 JSON 格式的谱面，或点「导入文件」直接选谱面 JSON / 音频 / zip（zip 取包内第一个 json 与第一个音频）。
+        粘贴 JSON 格式的谱面，或点「导入文件」选谱面 JSON / LC1 / 音频 / LMS1 / zip。
+        LC1 会转成 JSON 显示在框里；LMS1 作为合成音频（脑电波与波形不可用）。zip 只取包内第一个谱面与第一个音频/乐谱。
         notes 支持 type: <code>tap</code> / <code>touch</code> / <code>slide</code>（slide 带 nodes 数组）。
       </p>
       <textarea class="editor-textarea" id="editor-textarea" spellcheck="false" placeholder='{ "metadata": {...}, "notes": [...] }'></textarea>
       <p class="editor-error" id="editor-error"></p>
       <div class="modal-actions">
         <label class="file-input-wrap">
-          <input type="file" id="editor-file" accept=".json,.chart,.zip,audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac">
+          <input type="file" id="editor-file" accept=".json,.chart,.lc1,.lms1,.zip,audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac">
           <span class="upload-btn" data-i18n="edImportFile">导入文件</span>
         </label>
         <button class="btn-tool" id="btn-editor-start" data-i18n="edStart">开始游戏</button>

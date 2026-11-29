@@ -670,7 +670,7 @@ export const ImportExportSectionBody: React.FC<{
         <Upload size={12} className="inline mr-1" /> {t('editor.importFile')}
         <input
           type="file"
-          accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac,.webm,.json,application/json,.zip,application/zip"
+          accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac,.webm,.json,.lc1,.lms1,application/json,.zip,application/zip"
           onChange={handleImportFile}
           className="hidden"
         />

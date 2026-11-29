@@ -218,6 +218,9 @@ export function parseAndValidateChart(input: unknown): {
       // 仅当输入里原本就有才写出：保证旧谱面解析后导出仍与旧格式逐字一致。
       schemaVersion:
         typeof meta.schemaVersion === 'string' && meta.schemaVersion ? meta.schemaVersion : undefined,
+      // 内置/导入的 NeonSynth score 绑定；LC1 导入必须保留，否则会退化成 fallback loop。
+      synthScoreId:
+        typeof meta.synthScoreId === 'string' && meta.synthScoreId ? meta.synthScoreId : undefined,
       effectToggles: {
         bloom: true,
         particles: true,

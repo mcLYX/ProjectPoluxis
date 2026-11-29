@@ -1,30 +1,18 @@
+import { BUILTIN_LC1_TEXTS, BUILTIN_TRACK_IDS } from './builtin';
+import { decodeLc1 } from '../formats/lc1';
 import type { ChartData } from '../types/game';
 import { DEMO_CHARTS as SHARED_DEMO_CHARTS } from '../shared/demoCharts';
-import { NEON_CYBERSPACE_CHART } from './charts/neonCyberspace.chart';
-import { NEBULA_DRIFT_CHART } from './charts/nebulaDrift.chart';
-import { CINDER_TO_CRYSTAL_CHART } from './charts/cinderToCrystal.chart';
 
-function withSynthScore(chart: ChartData, synthScoreId: string): ChartData {
-  return {
-    ...chart,
-    metadata: {
-      ...chart.metadata,
-      synthScoreId,
-    },
-  };
+const decoded: Record<string, ChartData> = {};
+for (const id of BUILTIN_TRACK_IDS) {
+  const charts = decodeLc1(BUILTIN_LC1_TEXTS[id]);
+  decoded[id] = charts[id] as ChartData;
 }
 
-/**
- * Built-in demo charts for the full app.
- *
- * Replaces the first three demo tracks with the NeonSynth procedural tracks
- * while preserving Event Showcase from src/shared/demoCharts.ts.
- * Note: the Lite build bundles these same chart modules (plus the matching
- * scores) through scripts/lite-neonsynth-entry.ts.
- */
+/** Built-in demo charts decoded from one LC1 file per track. */
 export const DEMO_CHARTS: Record<string, ChartData> = {
-  'neon-cyberspace': withSynthScore(NEON_CYBERSPACE_CHART, 'neon-cyberspace'),
-  'nebula-drift': withSynthScore(NEBULA_DRIFT_CHART, 'nebula-drift'),
-  'cinder-to-crystal': withSynthScore(CINDER_TO_CRYSTAL_CHART, 'cinder-to-crystal'),
+  'neon-cyberspace': decoded['neon-cyberspace'],
+  'nebula-drift': decoded['nebula-drift'],
+  'cinder-to-crystal': decoded['cinder-to-crystal'],
   'event-showcase': SHARED_DEMO_CHARTS['event-showcase'] as unknown as ChartData,
 };

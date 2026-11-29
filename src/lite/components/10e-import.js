@@ -22,6 +22,9 @@
     var obj;
     try { obj = JSON.parse(editorTextarea.value); }
     catch (e) { editorMsg(L('errJsonParse') + e.message); return; }
+    if (editorSynthScoreId && obj && obj.metadata) {
+      obj.metadata.synthScoreId = editorSynthScoreId;
+    }
     var res = validateChart(obj);
     if (!res.ok) { editorMsg(res.error); return; }
     var key = customChartKey || ('custom-' + Date.now());
@@ -37,6 +40,7 @@
   /* 单一入口，按扩展名/MIME 分派：json → textarea，音频 → LiteAudio，zip → 各取第一个。
    * zip 跳过 info.json：完整版导出的包里第一份 json 恰好是清单。 */
   var EDITOR_AUDIO_EXT = ['mp3', 'ogg', 'wav', 'm4a', 'aac', 'flac', 'webm'];
+  var editorSynthScoreId = '';
 
   function editorMsg(text, ok) {
     editorError.style.color = ok ? '#10b981' : '';
@@ -64,10 +68,33 @@
       editorMsg(L('errImportFail'));
     });
   }
+  function editorImportLms1Text(text, label) {
+    var scores = decodeLms1(text);
+    var id = '';
+    for (var k in scores) { if (scores.hasOwnProperty(k)) { id = k; break; } }
+    if (!id) { editorMsg(L('errImportFail')); return false; }
+    if (typeof NeonLite !== 'undefined' && NeonLite && NeonLite.LITE_SCORES) {
+      NeonLite.LITE_SCORES[id] = scores[id];
+    }
+    editorSynthScoreId = id;
+    editorMsg('LMS1: ' + (label || id) + ' — ' + L('errAudioLoaded'), true);
+    return true;
+  }
   function editorImportChartFile(file) {
     var reader = new FileReader();
     reader.onload = function () {
-      editorTextarea.value = String(reader.result || '');
+      var text = String(reader.result || '');
+      var ext = editorExtOf(file.name);
+      if (ext === 'lc1') {
+        try {
+          var charts = decodeLc1(text);
+          var first = '';
+          for (var k in charts) { if (charts.hasOwnProperty(k)) { first = k; break; } }
+          if (!first) throw new Error('empty LC1');
+          text = JSON.stringify(charts[first], null, 2);
+        } catch (err) { editorMsg(L('errImportFail')); return; }
+      }
+      editorTextarea.value = text;
       editorMsg(L('errReadFile') + file.name + L('errClickLoad'), true);
     };
     reader.onerror = function () { editorMsg(L('errRead')); };
@@ -90,9 +117,21 @@
       for (var i = 0; i < entries.length; i++) {
         var base = editorBaseName(entries[i].name);
         var ext = editorExtOf(base);
-        if (!gotChart && (ext === 'json' || ext === 'chart') && base.toLowerCase() !== 'info.json') {
-          gotChart = base;
-          editorTextarea.value = liteUtf8Decode(entries[i].data);
+        var text = '';
+        if (!gotChart && (ext === 'json' || ext === 'chart' || ext === 'lc1') && base.toLowerCase() !== 'info.json') {
+          text = liteUtf8Decode(entries[i].data);
+          if (ext === 'lc1') {
+            try {
+              var charts = decodeLc1(text);
+              var firstChart = '';
+              for (var ck in charts) { if (charts.hasOwnProperty(ck)) { firstChart = ck; break; } }
+              if (!firstChart) throw new Error('empty LC1');
+              text = JSON.stringify(charts[firstChart], null, 2);
+            } catch (err) { text = ''; }
+          }
+          if (text) { gotChart = base; editorTextarea.value = text; }
+        } else if (!gotAudio && ext === 'lms1') {
+          if (editorImportLms1Text(liteUtf8Decode(entries[i].data), base)) gotAudio = base;
         } else if (!gotAudio && EDITOR_AUDIO_EXT.indexOf(ext) >= 0) {
           gotAudio = base;
           editorImportAudio(new Blob([entries[i].data], { type: editorMimeOf(ext) }));
@@ -115,6 +154,13 @@
     if (ext === 'zip' || mime.indexOf('zip') >= 0) { editorImportZip(file); return; }
     if (EDITOR_AUDIO_EXT.indexOf(ext) >= 0 || mime.indexOf('audio/') === 0) {
       editorImportAudio(file);
+      return;
+    }
+    if (ext === 'lms1') {
+      var lmsReader = new FileReader();
+      lmsReader.onload = function () { editorImportLms1Text(String(lmsReader.result || ''), file.name); };
+      lmsReader.onerror = function () { editorMsg(L('errRead')); };
+      lmsReader.readAsText(file);
       return;
     }
     /* 其余按谱面处理（有些系统给 .json 的 MIME 是空串） */

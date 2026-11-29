@@ -4,7 +4,7 @@ import { readBodyWithProgress } from '../utils/bodyProgress';
 import type { StoryboardMasterEffect } from '../types/storyboard';
 import { Soundbank } from './neonsynth/soundbank';
 import { compileScore, ScoreReader, type ScoreFile } from './neonsynth/reader/ScoreReader';
-import { getCalibrationScore, getFallbackScore, getScoreByIdOrTitle } from './neonsynth/scores';
+import { getCalibrationScore, getFallbackScore, getScoreByIdOrTitle } from './neonsynth/scoreCatalog';
 
 /** 主输出总效果的旁路默认值（= "什么都不做"）。 */
 export const MASTER_EFFECT_RESET: Required<StoryboardMasterEffect> = {

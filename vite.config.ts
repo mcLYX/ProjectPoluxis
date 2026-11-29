@@ -5,6 +5,7 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 import { excludePublicContent } from "./scripts/exclude-public-content.mjs";
+import { formatRawTextPlugin } from "./scripts/format-raw-plugin.mjs";
 import packageJson from "./package.json" with { type: "json" };
 
 const __filename = fileURLToPath(import.meta.url);
@@ -288,6 +289,8 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+    // LC1/LMS1 源文件中的设计注释只留在仓库里，不进产物。
+    formatRawTextPlugin(),
     // 部署者私有内容（谱面 / 音效）不随构建产物分发，由部署者在其服务器提供。
     excludePublicContent(),
     VitePWA({
