@@ -113,6 +113,8 @@ export interface ChartRuntime {
   /** 每帧各图层「当前时刻」的滚动距离（原地更新，热路径零分配）。
    *  由 `updateLayerCurDist` 填充，长度 = layerDist.length。 */
   layerCurDist: Float64Array;
+  /** 动态背景跟随的主流速图层下标（通常为 0；若谱面将主音符与变速放在显式图层如 sv-master 则指向该图层）。 */
+  primaryFlowLayerIdx: number;
   /** 谱面是否含**非正**速度（负/零；原窗口逻辑据此退化为全谱遍历）。 */
   hasNegativeSpeed: boolean;
   /** min(1, 所有变速点速度)。 */
@@ -159,16 +161,7 @@ export function scrollDistanceAt(rt: ChartRuntime, timeSec: number): number {
   return prefixDistanceAt(rt.prefix, timeSec);
 }
 
-/**
- * 时刻 `timeSec` 的**瞬时**变速倍率 = 最后一个 `timeSec <= t` 的变速点的 `speed`（无则 1）。
- *
- * 与调用方原先每帧的线性扫描完全等价：
- *   `for (const p of speedPoints) { if (p.timeSec <= t) s = p.speed; else break; }`
- * `t >= 0` 时走二分 O(log N)（变速点常达数百，SV 谱面收益显著）；
- * `t < 0`（谱面 offset 为负）回退线性扫描，保证与旧行为逐位一致。
- */
-export function speedAt(rt: ChartRuntime, timeSec: number): number {
-  const sp = rt.speedPoints;
+function speedAtPoints(sp: SpeedPoint[], timeSec: number): number {
   if (timeSec >= 0) {
     // 首个 timeSec > t 的下标（严格小于等于才计入，与原扫描的 `else break` 一致）。
     let lo = 0;
@@ -186,6 +179,32 @@ export function speedAt(rt: ChartRuntime, timeSec: number): number {
     else break;
   }
   return s;
+}
+
+/**
+ * 时刻 `timeSec` 的**瞬时**变速倍率 = 最后一个 `timeSec <= t` 的变速点的 `speed`（无则 1）。
+ *
+ * 与调用方原先每帧的线性扫描完全等价：
+ *   `for (const p of speedPoints) { if (p.timeSec <= t) s = p.speed; else break; }`
+ * `t >= 0` 时走二分 O(log N)（变速点常达数百，SV 谱面收益显著）；
+ * `t < 0`（谱面 offset 为负）回退线性扫描，保证与旧行为逐位一致。
+ */
+export function speedAt(rt: ChartRuntime, timeSec: number): number {
+  return speedAtPoints(rt.speedPoints, timeSec);
+}
+
+/** 时刻 `timeSec` 主流速图层的瞬时谱面变速倍率（同时兼容全局变速与图层变速）。 */
+export function primaryFlowSpeedAt(rt: ChartRuntime, timeSec: number): number {
+  const ld = rt.layerDist[rt.primaryFlowLayerIdx];
+  if (!ld) return speedAt(rt, timeSec);
+  if (ld.points) return speedAtPoints(ld.points, timeSec);
+  const base = ld.globalBase ? speedAt(rt, timeSec) : 1;
+  return ld.mul === 1 ? base : ld.mul * base;
+}
+
+/** 时刻 `timeSec` 主流速图层的累计谱面滚动距离 ∫ chartSpeed(t) dt。 */
+export function primaryFlowDistanceAt(rt: ChartRuntime, timeSec: number): number {
+  return layerDistAt(rt, rt.primaryFlowLayerIdx, timeSec);
 }
 
 /** 构建谱面运行时数据（一次性，成本随谱面规模线性增长）。 */
@@ -327,6 +346,41 @@ export function buildChartRuntime(chart: ChartData): ChartRuntime {
     if (n.timeSec > lastNoteTime) lastNoteTime = n.timeSec;
   }
 
+  // 统计各图层的可判定音符数，选出主导流速图层供动态背景同步（兼容根图层 SV 与 sv-master 类显式图层 SV）。
+  const layerPlayableCounts = new Int32Array(layerDist.length);
+  const layerAllCounts = new Int32Array(layerDist.length);
+  for (let i = 0; i < notes.length; i++) {
+    const n = notes[i];
+    const li = n.layerIdx;
+    layerAllCounts[li]++;
+    if (!(n.fake || n.noScore)) layerPlayableCounts[li]++;
+  }
+  let primaryFlowLayerIdx = 0;
+  let bestCount = layerPlayableCounts[0] ?? 0;
+  for (let li = 1; li < layerDist.length; li++) {
+    if (layerPlayableCounts[li] > bestCount) {
+      bestCount = layerPlayableCounts[li];
+      primaryFlowLayerIdx = li;
+    }
+  }
+  if (bestCount === 0) {
+    let bestAll = layerAllCounts[0] ?? 0;
+    for (let li = 1; li < layerDist.length; li++) {
+      if (layerAllCounts[li] > bestAll) {
+        bestAll = layerAllCounts[li];
+        primaryFlowLayerIdx = li;
+      }
+    }
+    if (bestAll === 0 && speedPoints.length === 0) {
+      for (let li = 1; li < layerDist.length; li++) {
+        if (layerDist[li].points && layerDist[li].points!.length > 0) {
+          primaryFlowLayerIdx = li;
+          break;
+        }
+      }
+    }
+  }
+
   return {
     notes,
     events,
@@ -334,6 +388,7 @@ export function buildChartRuntime(chart: ChartData): ChartRuntime {
     prefix,
     layerDist,
     layerCurDist: new Float64Array(layerDist.length),
+    primaryFlowLayerIdx,
     hasNegativeSpeed,
     minSpeed,
     totalNotes,

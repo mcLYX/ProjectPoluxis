@@ -16,6 +16,7 @@ import { SafeTextInput } from './SafeTextInput';
 import { TEXT_SAFETY_SCENES } from '../utils/textSafety';
 import { Play, ChevronRight, Loader2, Award, ArrowLeft, Save, Trash2, RotateCcw, AudioLines, Image as ImageIcon, X } from 'lucide-react';
 import { DefaultCoverArt, type DefaultCoverVariant } from './DefaultCoverArt';
+import { BuiltinDynamicCover, resolveBuiltinDynamicCoverId } from './BuiltinDynamicCover';
 import { getHighScore, HighScoreEntry, ClearBadge } from '../utils/scoreStore';
 import { hasActiveMods, type ModsState } from '../modsStore';
 import { GameStats } from '../types/game';
@@ -394,9 +395,19 @@ export const SongCard: React.FC<SongCardProps> = ({
           decoding="async"
         />
       )}
-      {!showCover && (
-        <DefaultCoverArt variant={defaultCoverVariant} accent={accent} />
-      )}
+      {!showCover && (() => {
+        const dynamicTrackId = resolveBuiltinDynamicCoverId(item);
+        return dynamicTrackId ? (
+          <BuiltinDynamicCover
+            trackId={dynamicTrackId}
+            accent={accent}
+            isExpanded={isExpanded}
+            inResult={inResult}
+          />
+        ) : (
+          <DefaultCoverArt variant={defaultCoverVariant} accent={accent} />
+        );
+      })()}
 
       {/* 可读性底衬。
           常态：整卡自下而上的压暗渐变（卡片小、信息少，代价可忽略）。

@@ -1,6 +1,10 @@
 import type React from 'react';
 import * as THREE from 'three';
-import { speedAt, type ChartRuntime } from '../../utils/chartRuntime';
+import {
+  primaryFlowDistanceAt,
+  primaryFlowSpeedAt,
+  type ChartRuntime,
+} from '../../utils/chartRuntime';
 import { recycleBurst, recycleShatter } from '../../hooks/useNoteEffects';
 import {
   _vLightMid,
@@ -13,6 +17,7 @@ import {
   resetLightPool,
 } from './canvasHelpers';
 import type { BloomComposerState, ShatterSystemItem } from './sceneSetup';
+import type { StageBgController } from './stageBg/types';
 
 export interface ActiveBurstItem {
   group: THREE.Group;
@@ -25,6 +30,7 @@ export interface ActiveBurstItem {
 export interface RenderEffectsFrameOpts {
   now: number;
   curTime: number;
+  curBeat: number;
   audioDt: number;
   globalSpeed: number;
   playing: boolean;
@@ -35,6 +41,8 @@ export interface RenderEffectsFrameOpts {
   activeBursts: ActiveBurstItem[];
   particleField: THREE.Points | null;
   particleVel: Float32Array | null;
+  stageBgController: StageBgController | null;
+  chartBgColors: { gradientStart: string; gradientEnd: string } | null;
   runtime: ChartRuntime | null;
   renderDist: number;
   shatterSystems: ShatterSystemItem[];
@@ -55,6 +63,7 @@ export function renderEffectsAndCommitFrame(opts: RenderEffectsFrameOpts): void 
   const {
     now,
     curTime,
+    curBeat,
     audioDt,
     globalSpeed,
     playing,
@@ -65,6 +74,8 @@ export function renderEffectsAndCommitFrame(opts: RenderEffectsFrameOpts): void 
     activeBursts: bursts,
     particleField,
     particleVel,
+    stageBgController,
+    chartBgColors,
     runtime: rtNow,
     renderDist,
     shatterSystems: shatters,
@@ -161,11 +172,13 @@ export function renderEffectsAndCommitFrame(opts: RenderEffectsFrameOpts): void 
   }
   bursts.length = writeIdx;
 
+  const chartSpeed = rtNow ? primaryFlowSpeedAt(rtNow, curTime) : 1;
+  const flowSpeed = globalSpeed * chartSpeed;
+
   if (particleField && particleVel) {
     const posAttr = particleField.geometry.getAttribute('position') as THREE.BufferAttribute;
     const posArr = posAttr.array as Float32Array;
-    const chartSpeed = rtNow ? speedAt(rtNow, curTime) : 1;
-    const zAdvance = audioDt * 36 * globalSpeed * chartSpeed;
+    const zAdvance = audioDt * 36 * flowSpeed;
     const wrapFar = -renderDist;
     const tunnelLen = 5 - wrapFar;
     for (let i = 0; i < posArr.length; i += 3) {
@@ -183,6 +196,21 @@ export function renderEffectsAndCommitFrame(opts: RenderEffectsFrameOpts): void 
       }
     }
     posAttr.needsUpdate = true;
+  }
+
+  if (stageBgController) {
+    const scrollDist = rtNow ? primaryFlowDistanceAt(rtNow, curTime) : curTime;
+    const flowDist = scrollDist * globalSpeed;
+    stageBgController.update({
+      curTime,
+      beat: curBeat,
+      dt: audioDt,
+      chartSpeed,
+      flowSpeed,
+      flowDist,
+      playing,
+      chartBgColors,
+    });
   }
 
   let sWrite = 0;

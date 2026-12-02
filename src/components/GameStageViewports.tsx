@@ -1,5 +1,6 @@
 import React, { lazy, Suspense } from 'react';
 import type { useQuality } from '../qualityStore';
+import { useBgTheme } from '../themeStore';
 import type { ChartData, GameStats, JudgementFeedback, SkinImageSet, SkinTextureSet } from '../types/game';
 import { beatToSecondsMultiBpm } from '../utils/beatTime';
 import { buildLayerTree, layerOffsetAt } from '../utils/layers';
@@ -29,6 +30,7 @@ export interface GameStageViewportsProps {
   currentChartRef: React.RefObject<ChartData>;
   bgMedia: { image?: string; video?: string } | undefined;
   disableExtraContent: boolean;
+  songId?: string;
   ambientBgRef: React.RefObject<HTMLDivElement | null>;
   storyBgRef: React.RefObject<HTMLDivElement | null>;
   storyOverlayRef: React.RefObject<HTMLDivElement | null>;
@@ -86,6 +88,7 @@ export interface GameStageViewportsProps {
 
 export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
   const { quality, gameState } = p;
+  const bgTheme = useBgTheme();
   const isPlaying = gameState === 'playing' || (gameState === 'editor' && p.editorPreviewPlaying);
   const effectiveSpeed = gameState === 'editor' ? p.editorNoteSpeed : p.speedMultiplier;
   const extraBg = gameState === 'editor' || p.disableExtraContent ? undefined : p.bgMedia;
@@ -112,6 +115,7 @@ export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
               chart={p.editorChart}
               ambientBgRef={p.ambientBgRef}
               bgMedia={extraBg}
+              hasStoryboard={!p.disableExtraContent && Boolean(p.storyUrl)}
               projectorRef={p.gameProjectorRef}
               gameCanvasRef={p.gameCanvasRef}
               storyboardBridge={p.storyboardPointerBridge}
@@ -150,6 +154,9 @@ export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
               defaultSkinOuterColor={p.defaultSkinOuterColor}
               defaultSkinOuterAlpha={p.defaultSkinOuterAlpha}
               defaultSkinJudgeWidth={p.defaultSkinJudgeWidth}
+              bgTheme={bgTheme}
+              disableExtraContent={p.disableExtraContent}
+              songId={p.songId}
             />
           </Suspense>
         </div>

@@ -49,7 +49,7 @@ export type PresetCustom = {
 export const PRESET_VALUES: Record<Exclude<QualityMode, 'custom'>, PresetCustom> = {
   lite:     { customAntialias: false, customBloom: false, customParticles: false, customDynamicLighting: false, customHitEffects: false, customRenderScale: 1.0 },
   low:      { customAntialias: false, customBloom: false, customParticles: false, customDynamicLighting: false, customHitEffects: false, customRenderScale: 0.75 },
-  standard: { customAntialias: true,  customBloom: false, customParticles: false, customDynamicLighting: false, customHitEffects: false, customRenderScale: 1.0 },
+  standard: { customAntialias: true,  customBloom: false, customParticles: true,  customDynamicLighting: false, customHitEffects: false, customRenderScale: 1.0 },
   high:     { customAntialias: true,  customBloom: true,  customParticles: true,  customDynamicLighting: false, customHitEffects: false, customRenderScale: 1.0 },
   ultra:    { customAntialias: true,  customBloom: true,  customParticles: true,  customDynamicLighting: true,  customHitEffects: true,  customRenderScale: 1.0 },
 };
@@ -60,7 +60,7 @@ const DEFAULT_QUALITY: QualityState = {
   qualityMode: 'standard',
   customAntialias: true,
   customBloom: false,
-  customParticles: false,
+  customParticles: true,
   customDynamicLighting: false,
   customHitEffects: false,
   customRenderScale: 1.0,

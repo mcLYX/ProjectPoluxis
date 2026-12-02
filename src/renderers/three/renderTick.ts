@@ -2,7 +2,7 @@ import type React from 'react';
 import * as THREE from 'three';
 import type { ChartData, JudgementType, NoteType, ResolvedEvent } from '../../types/game';
 import { globalAudio } from '../../audio/AudioManager';
-import { getScrollDistance } from '../../utils/beatTime';
+import { getScrollDistance, secondsToBeatMultiBpm } from '../../utils/beatTime';
 import {
   appendVisibleLayerCandidates,
   layerDistAt,
@@ -45,6 +45,7 @@ import {
 import type { SlideNodeSnapshot } from './slideGeometry';
 import type { TimePlaneFrame } from './timePlane';
 import type { BloomComposerState, ShatterSystemItem } from './sceneSetup';
+import type { StageBgController } from './stageBg/types';
 import { renderNotesFrame } from './renderNotesFrame';
 import { renderEffectsAndCommitFrame, type ActiveBurstItem } from './renderEffectsFrame';
 
@@ -66,6 +67,7 @@ export interface CreateRenderTickDeps {
   activeToolRef: React.MutableRefObject<string>;
   resolvedRef: React.MutableRefObject<PreparedNote[]>;
   currentNoteColorRef: React.MutableRefObject<string | null>;
+  currentBgRef: React.MutableRefObject<{ gradientStart: string; gradientEnd: string } | null>;
   chartRef: React.MutableRefObject<ChartData>;
   layerTreeRef: React.MutableRefObject<LayerTree | null>;
   layerOffsRef: React.MutableRefObject<LayerOffset[]>;
@@ -147,6 +149,7 @@ export interface CreateRenderTickDeps {
   activeBurstsRef: React.MutableRefObject<ActiveBurstItem[]>;
   particleFieldRef: React.MutableRefObject<THREE.Points | null>;
   particleVelRef: React.MutableRefObject<Float32Array | null>;
+  stageBgControllerRef: React.MutableRefObject<StageBgController | null>;
   shatterSystemsRef: React.MutableRefObject<ShatterSystemItem[]>;
   bloomComposerRef: React.MutableRefObject<BloomComposerState | null>;
   songEndedRef: React.MutableRefObject<boolean>;
@@ -205,6 +208,7 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
     activeToolRef,
     resolvedRef,
     currentNoteColorRef,
+    currentBgRef,
     chartRef,
     layerTreeRef,
     layerOffsRef,
@@ -256,6 +260,7 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
     activeBurstsRef,
     particleFieldRef,
     particleVelRef,
+    stageBgControllerRef,
     shatterSystemsRef,
     bloomComposerRef,
     songEndedRef,
@@ -795,9 +800,17 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
     });
 
     const now = performance.now();
+    const chartMeta = chartRef.current.metadata;
+    const curBeat = secondsToBeatMultiBpm(
+      curTime,
+      chartMeta.bpm,
+      chartMeta.offset || 0,
+      chartMeta.bpmlist,
+    );
     renderEffectsAndCommitFrame({
       now,
       curTime,
+      curBeat,
       audioDt,
       globalSpeed,
       playing,
@@ -808,6 +821,8 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
       activeBursts: activeBurstsRef.current,
       particleField: particleFieldRef.current,
       particleVel: particleVelRef.current,
+      stageBgController: stageBgControllerRef.current,
+      chartBgColors: currentBgRef.current,
       runtime: runtimeRef.current,
       renderDist: renderDistRef.current,
       shatterSystems: shatterSystemsRef.current,

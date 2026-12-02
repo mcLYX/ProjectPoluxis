@@ -21,6 +21,9 @@ import {
   fitCameraDistance,
 } from './canvasHelpers';
 import { PLANE_HALF_X, PLANE_HALF_Y, TIME_PLANE_MAX_STEPS, TP_RECT_EDGES } from './timePlane';
+import type { BgThemeId } from '../../themeStore';
+import { createStageBgController } from './stageBg/StageBgController';
+import { resolveStageBgMode, type StageBgController } from './stageBg/types';
 
 export interface BloomComposerState {
   bloomCam: THREE.PerspectiveCamera;
@@ -44,6 +47,8 @@ export interface SetupThreeSceneDeps {
   projectorRef?: React.MutableRefObject<JudgeProjector | null>;
   storyboardBridge?: StoryboardPointerBridge | null;
   gameCanvasRef?: React.MutableRefObject<HTMLCanvasElement | null>;
+  /** 当前歌曲自带 story.js / bg.jpg / bga.mp4；存在时 3D 背景让位。 */
+  hasAuthoredBg?: boolean;
 
   sceneRef: React.MutableRefObject<THREE.Scene | null>;
   cameraRef: React.MutableRefObject<THREE.PerspectiveCamera | null>;
@@ -54,6 +59,7 @@ export interface SetupThreeSceneDeps {
   particleFieldRef: React.MutableRefObject<THREE.Points | null>;
   particleVelRef: React.MutableRefObject<Float32Array | null>;
   particleSpriteRef: React.MutableRefObject<THREE.CanvasTexture | null>;
+  stageBgControllerRef: React.MutableRefObject<StageBgController | null>;
   ultraWallsRef: React.MutableRefObject<THREE.Group | null>;
   ultraLightPoolRef: React.MutableRefObject<THREE.PointLight[]>;
   shatterSystemsRef: React.MutableRefObject<ShatterSystemItem[]>;
@@ -70,6 +76,9 @@ export interface SetupThreeSceneDeps {
   allowBloomRef: React.MutableRefObject<boolean>;
   allowParticlesRef: React.MutableRefObject<boolean>;
   allowDynamicLightingRef: React.MutableRefObject<boolean>;
+  bgThemeRef: React.MutableRefObject<BgThemeId>;
+  disableExtraContentRef: React.MutableRefObject<boolean>;
+  songIdRef: React.MutableRefObject<string | undefined>;
   renderDistRef: React.MutableRefObject<number>;
   containerRectRef: React.MutableRefObject<DOMRect | null>;
   resizeRendererRef: React.MutableRefObject<() => void>;
@@ -91,6 +100,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     projectorRef,
     storyboardBridge,
     gameCanvasRef,
+    hasAuthoredBg = false,
     sceneRef,
     cameraRef,
     rendererRef,
@@ -100,6 +110,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     particleFieldRef,
     particleVelRef,
     particleSpriteRef,
+    stageBgControllerRef,
     ultraWallsRef,
     ultraLightPoolRef,
     shatterSystemsRef,
@@ -115,6 +126,9 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     allowBloomRef,
     allowParticlesRef,
     allowDynamicLightingRef,
+    bgThemeRef,
+    disableExtraContentRef,
+    songIdRef,
     renderDistRef,
     containerRectRef,
     resizeRendererRef,
@@ -357,6 +371,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
   }
   planeHintGizmosRef.current = hintPool;
 
+  scene.add(groups.bg);
   scene.add(groups.gameplay);
   scene.add(groups.fx);
   scene.add(groups.lighting);
@@ -414,8 +429,18 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
   spriteTex.colorSpace = THREE.SRGBColorSpace;
   particleSpriteRef.current = spriteTex;
 
-  const useParticles = allowParticlesRef.current && toggles.particles !== false;
-  if (useParticles) {
+  const stageBgMode = resolveStageBgMode({
+    allowParticles: allowParticlesRef.current,
+    chartParticlesToggle: toggles.particles,
+    disableExtraContent: disableExtraContentRef.current,
+    hasAuthoredBg,
+    selectedTheme: bgThemeRef.current,
+    synthScoreId: chart.metadata.synthScoreId,
+    songId: songIdRef.current,
+  });
+
+  if (stageBgMode.kind === 'particle-flow') {
+    stageBgControllerRef.current = null;
     const renderDist = renderDistRef.current;
     const PCOUNT = Math.min(180, Math.max(40, Math.round(renderDist * 1.6)));
     const pos = new Float32Array(PCOUNT * 3);
@@ -445,9 +470,19 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     groups.fx.add(field);
     particleFieldRef.current = field;
     particleVelRef.current = vel;
+  } else if (stageBgMode.kind === 'story' || stageBgMode.kind === 'theme') {
+    particleFieldRef.current = null;
+    particleVelRef.current = null;
+    stageBgControllerRef.current = createStageBgController({
+      groups,
+      chart,
+      mode: stageBgMode,
+      allowBloom: useBloom,
+    });
   } else {
     particleFieldRef.current = null;
     particleVelRef.current = null;
+    stageBgControllerRef.current = null;
   }
 
   if (allowDynamicLightingRef.current) {
@@ -586,6 +621,10 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
       (particleFieldRef.current.material as THREE.Material).dispose();
       particleFieldRef.current = null;
       particleVelRef.current = null;
+    }
+    if (stageBgControllerRef.current) {
+      stageBgControllerRef.current.dispose();
+      stageBgControllerRef.current = null;
     }
     shatterSystemsRef.current.forEach((s) => {
       s.points.removeFromParent();

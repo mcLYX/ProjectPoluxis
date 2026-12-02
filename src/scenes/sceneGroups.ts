@@ -6,6 +6,8 @@ import * as THREE from 'three';
  * 也不影响 BLOOM_LAYER（仅对象所在层决定选择性辉光）。
  */
 export interface SceneGroups {
+  /** 3D 舞台背景对象：内置故事 BGA 与可复用循环主题（独立外围场景）。 */
+  bg: THREE.Group;
   /** 玩法对象：note 网格、slide 管道等（含 BLOOM_LAYER）。 */
   gameplay: THREE.Group;
   /** 特效对象：打击 burst、碎裂粒子（含 BLOOM_LAYER）。 */
@@ -17,6 +19,8 @@ export interface SceneGroups {
 }
 
 export function createSceneGroups(): SceneGroups {
+  const bg = new THREE.Group();
+  bg.name = 'bg';
   const gameplay = new THREE.Group();
   gameplay.name = 'gameplay';
   const fx = new THREE.Group();
@@ -25,7 +29,7 @@ export function createSceneGroups(): SceneGroups {
   lighting.name = 'lighting';
   const editor = new THREE.Group();
   editor.name = 'editor';
-  return { gameplay, fx, lighting, editor };
+  return { bg, gameplay, fx, lighting, editor };
 }
 
 /**
@@ -34,6 +38,7 @@ export function createSceneGroups(): SceneGroups {
  * 此处避免重复释放导致 shared-geometry 失效。
  */
 export function disposeSceneGroups(g: SceneGroups): void {
+  g.bg.clear();
   g.gameplay.clear();
   g.fx.clear();
   g.lighting.clear();

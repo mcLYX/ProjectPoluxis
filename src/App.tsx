@@ -1671,6 +1671,7 @@ export function App() {
         currentChartRef={currentChartRef}
         bgMedia={bgMedia}
         disableExtraContent={disableExtraContent}
+        songId={currentSongInfo?.songId}
         ambientBgRef={ambientBgRef}
         storyBgRef={storyBgRef}
         storyOverlayRef={storyOverlayRef}

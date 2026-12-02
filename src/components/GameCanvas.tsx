@@ -20,6 +20,8 @@ import { type SceneGroups } from '../scenes/sceneGroups';
 import { usePropRefs } from '../hooks/usePropRefs';
 import { selectionStore } from '../selectionStore';
 import { timePlaneStore } from '../timePlaneStore';
+import { DEFAULT_BG_THEME, type BgThemeId } from '../themeStore';
+import type { StageBgController } from '../renderers/three/stageBg/types';
 import type { JudgeSystemContext } from '../hooks/judgeContext';
 import { useJudgeSystem } from '../hooks/useJudgeSystem';
 import { useNoteEffects } from '../hooks/useNoteEffects';
@@ -159,6 +161,14 @@ interface GameCanvasProps {
    * 渲染优先级：video > image > 内置渐变；bg_change 事件只改渐变色，不再切换媒体。
    */
   bgMedia?: { image?: string; video?: string };
+  /** 当前歌曲有外部 story.js（附加内容可见时优先于 3D 主题）。 */
+  hasStoryboard?: boolean;
+  /** 玩家在「设置 - 主题」选择的循环动态背景主题。 */
+  bgTheme?: BgThemeId;
+  /** 勾选「禁用附加内容」时跳过内置曲目 3D 故事 BGA，改用所选循环主题。 */
+  disableExtraContent?: boolean;
+  /** 当前游玩曲目 ID（用于识别内置曲目）。 */
+  songId?: string;
 }
 
 // 共享游戏常数（TAP_SIZE/SLIDE_HALF/BLOOM_LAYER/JUDGE_Z/判定窗口/ring 外观等）
@@ -169,6 +179,7 @@ interface GameCanvasProps {
 const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   chart,
   bgMedia,
+  hasStoryboard = false,
   viewportActive = true,
   isPlaying,
   isPaused,
@@ -208,7 +219,11 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   defaultSkinOuterColor = '#22d3ee',
   defaultSkinOuterAlpha = 1,
   defaultSkinJudgeWidth = 0.05,
+  bgTheme = DEFAULT_BG_THEME,
+  disableExtraContent = false,
+  songId,
 }) => {
+  const hasAuthoredBg = Boolean(hasStoryboard || bgMedia?.image || bgMedia?.video);
   const containerRef = useRef<HTMLDivElement>(null);
   // Renders only while the viewport is active (see viewportActive prop). Kept in
   // refs so the mount-effect loop can read/restart it without re-running setup.
@@ -516,6 +531,10 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   const allowParticlesRef = useRef(allowParticles);
   const allowDynamicLightingRef = useRef(allowDynamicLighting);
   const allowHitEffectsRef = useRef(allowHitEffects);
+  const bgThemeRef = useRef<BgThemeId>(bgTheme);
+  const disableExtraContentRef = useRef<boolean>(disableExtraContent);
+  const songIdRef = useRef<string | undefined>(songId);
+  const stageBgControllerRef = useRef<StageBgController | null>(null);
   /** Chart effect toggles mirror — when false, projection/gridLines are
    *  forcibly disabled regardless of `projectionLeadMs` / tunnel.visible.
    *  Default to all-true if the chart omits effectToggles (see chartParser). */
@@ -547,7 +566,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     {
       isPlaying, isPaused, gameTime, speedMultiplier, projectionLeadMs, noteRenderDistance, noteSizeScale,
       antialias, renderScale, allowBloom, allowParticles,
-      allowDynamicLighting, allowHitEffects, autoPlay, isEditorMode, activeEditorTool, snapSubdivision,
+      allowDynamicLighting, allowHitEffects, bgTheme, disableExtraContent, songId, autoPlay, isEditorMode, activeEditorTool, snapSubdivision,
       chart, speedPoints,
       onSelectEditorNote, onMoveEditorNote, onMoveEditorNotes, onPlaceEditorNote, onApplyQuickCreateDelta, onJudgement, onSongEnd,
       onFirstFrame,
@@ -557,6 +576,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       projectionLeadMs: projectionLeadRef, noteRenderDistance: renderDistRef, noteSizeScale: sizeScaleRef,
       antialias: antialiasRef, renderScale: renderScaleRef, allowBloom: allowBloomRef,
       allowParticles: allowParticlesRef, allowDynamicLighting: allowDynamicLightingRef, allowHitEffects: allowHitEffectsRef,
+      bgTheme: bgThemeRef, disableExtraContent: disableExtraContentRef, songId: songIdRef,
       autoPlay: autoPlayRef, isEditorMode: isEditorModeRef, activeEditorTool: activeToolRef, snapSubdivision: snapSubdivisionRef,
       chart: chartRef, speedPoints: speedPointsRef,
       onSelectEditorNote: onSelectEditorNoteRef, onMoveEditorNote: onMoveEditorNoteRef, onMoveEditorNotes: onMoveEditorNotesRef,
@@ -737,18 +757,19 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     if (!containerRef.current) return;
     return setupThreeScene({
       container: containerRef.current,
-      chart, projectorRef, storyboardBridge, gameCanvasRef,
+      chart, projectorRef, storyboardBridge, gameCanvasRef, hasAuthoredBg,
       sceneRef, cameraRef, rendererRef, groupsRef, composerRef, bloomComposerRef,
-      particleFieldRef, particleVelRef, particleSpriteRef, ultraWallsRef, ultraLightPoolRef,
+      particleFieldRef, particleVelRef, particleSpriteRef, stageBgControllerRef, ultraWallsRef, ultraLightPoolRef,
       shatterSystemsRef, selectionGizmoRef, beatPlaneFillRef, timePlaneEdgeRef, timePlaneFillRef,
       timePlaneCandidatesRef, multiGizmosRef, planeHintGizmosRef,
       antialiasRef, renderScaleRef, allowBloomRef, allowParticlesRef, allowDynamicLightingRef,
+      bgThemeRef, disableExtraContentRef, songIdRef,
       renderDistRef, containerRectRef, resizeRendererRef, viewportActiveRef, runningRef,
       animIdRef, lastTickPerfRef, startLoopRef, songEndTimerRef,
       tick, resetPlayState,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chart.metadata.bgScheme.accentColor, chart.metadata.bgScheme.gradientStart, chart.metadata.bgScheme.gradientEnd, chart.metadata.noteColor, chart.metadata.effectToggles?.bloom, chart.metadata.effectToggles?.particles, chart.metadata.effectToggles?.gridLines, chart.metadata.effectToggles?.projection, antialias, renderScale, allowBloom, allowParticles, allowDynamicLighting, allowHitEffects, vpKey]);
+  }, [chart.metadata.bgScheme.accentColor, chart.metadata.bgScheme.gradientStart, chart.metadata.bgScheme.gradientEnd, chart.metadata.noteColor, chart.metadata.synthScoreId, chart.metadata.effectToggles?.bloom, chart.metadata.effectToggles?.particles, chart.metadata.effectToggles?.gridLines, chart.metadata.effectToggles?.projection, antialias, renderScale, allowBloom, allowParticles, allowDynamicLighting, allowHitEffects, bgTheme, disableExtraContent, hasAuthoredBg, songId, vpKey]);
 
   // ====== Quick-Create time/beat helpers =========================================
   /** Chart-clock timestamp -> beat, via the shared inverse in beatTime.ts.
@@ -990,7 +1011,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     lastTickPerfRef, sceneRef, cameraRef, rendererRef,
     isPlayingRef, isPausedRef, gameTimeRef, lastTickTimeRef,
     eventsRef, nextEventIdxRef, runtimeRef, speedRef, editorDepthRef,
-    isEditorModeRef, activeToolRef, resolvedRef, currentNoteColorRef,
+    isEditorModeRef, activeToolRef, resolvedRef, currentNoteColorRef, currentBgRef,
     chartRef, layerTreeRef, layerOffsRef, eventTextRef, currentTextRef,
     lastTextStyleRef, lastCurTimeRef, multiDragUnitsRef, multiDragGrabIdRef,
     multiDragPositionsRef, dragPointerIdRef, pointerDownStartRef,
@@ -1004,7 +1025,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     defaultSkinInnerEnabledRef, defaultSkinOuterEnabledRef,
     defaultSkinOuterColorRef, defaultSkinOuterAlphaRef, projectionLeadRef,
     effectTogglesRef, ultraLightPoolRef, activeBurstsRef, particleFieldRef,
-    particleVelRef, shatterSystemsRef, bloomComposerRef, songEndedRef,
+    particleVelRef, stageBgControllerRef, shatterSystemsRef, bloomComposerRef, songEndedRef,
     totalNotesRef, judgedCountRef, lastNoteTimeRef, songEndTimerRef,
     onSongEndRef, firstFrameReportedRef, onFirstFrameRef,
     rebuildEventState, handleEvent, computeTimePlaneFrame,
