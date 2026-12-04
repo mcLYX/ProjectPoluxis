@@ -63,6 +63,9 @@ export interface GameplayHudProps {
   isLiteRenderer: boolean;
   isPlayTestMode: boolean;
   isVisualSettingsMode?: boolean;
+  tutorialMode?: boolean;
+  tutorialRetryOpen?: boolean;
+  tutorialCanRetry?: boolean;
   isSongEnded: boolean;
   countdownVal: number | null;
   playSession: number;
@@ -145,7 +148,7 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
 
         {!p.isVisualSettingsMode && (
         <div className="flex items-start justify-between px-4 pt-2">
-          <div>
+          <div data-tutorial-anchor="song">
             <div className="flex items-center gap-2">
               <span
                 className="px-2 py-0.5 rounded text-[10px] font-bold uppercase border backdrop-blur-md"
@@ -166,7 +169,7 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
               {p.currentChart.metadata.title}
             </h2>
           </div>
-          <div className="text-right">
+          <div data-tutorial-anchor="score" className="text-right">
             <div className="text-[10px] font-bold uppercase tracking-widest text-white/50">Score</div>
             <div
               ref={p.scoreRef}
@@ -209,7 +212,7 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
       )}
 
       {/* Dark Pause Overlay with Action Cards */}
-      {p.gameState === 'paused' && p.countdownVal === null && (
+      {p.gameState === 'paused' && p.countdownVal === null && !p.tutorialRetryOpen && (
         <div className="absolute inset-0 z-30 flex flex-col items-center justify-center pointer-events-auto">
           <div aria-hidden className="absolute inset-0 bg-black/65 backdrop-blur-md" />
           <div
@@ -230,7 +233,7 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
               <button
                 onClick={p.onExit}
                 className="glass-btn w-14 h-14 rounded-full text-white/85 hover:text-white flex items-center justify-center cursor-pointer group"
-                title={p.isPlayTestMode ? t('hud.backToEditor') : t('hud.backToMenu')}
+                title={p.tutorialMode ? '退出教程（计为完成）' : p.isPlayTestMode ? t('hud.backToEditor') : t('hud.backToMenu')}
               >
                 <ArrowLeft size={22} className="group-hover:-translate-x-0.5 transition" />
               </button>
@@ -250,29 +253,31 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
                 <Play size={26} className="fill-white translate-x-0.5" />
               </button>
 
-              <button
-                onClick={p.onRetry}
-                className="w-14 h-14 rounded-full border flex items-center justify-center transition cursor-pointer group"
-                title={t('hud.retry')}
-                style={{
-                  borderColor: pal.hudAccent40,
-                  background: withAlpha(pal.accent, 0.1),
-                  color: pal.hudAccentLight,
-                  boxShadow: `0 0 16px ${pal.hudAccent10}, inset 0 1px 0 rgba(255,255,255,0.12)`,
-                }}
-                onMouseEnter={(e) => {
-                  const el = e.currentTarget as HTMLButtonElement;
-                  el.style.background = withAlpha(pal.accent, 0.2);
-                  el.style.color = pal.hudAccentBright;
-                }}
-                onMouseLeave={(e) => {
-                  const el = e.currentTarget as HTMLButtonElement;
-                  el.style.background = withAlpha(pal.accent, 0.1);
-                  el.style.color = pal.hudAccentLight;
-                }}
-              >
-                <RotateCcw size={20} className="group-hover:rotate-45 transition" />
-              </button>
+              {(!p.tutorialMode || p.tutorialCanRetry !== false) && (
+                <button
+                  onClick={p.onRetry}
+                  className="w-14 h-14 rounded-full border flex items-center justify-center transition cursor-pointer group"
+                  title={p.tutorialMode ? '重开本节' : t('hud.retry')}
+                  style={{
+                    borderColor: pal.hudAccent40,
+                    background: withAlpha(pal.accent, 0.1),
+                    color: pal.hudAccentLight,
+                    boxShadow: `0 0 16px ${pal.hudAccent10}, inset 0 1px 0 rgba(255,255,255,0.12)`,
+                  }}
+                  onMouseEnter={(e) => {
+                    const el = e.currentTarget as HTMLButtonElement;
+                    el.style.background = withAlpha(pal.accent, 0.2);
+                    el.style.color = pal.hudAccentBright;
+                  }}
+                  onMouseLeave={(e) => {
+                    const el = e.currentTarget as HTMLButtonElement;
+                    el.style.background = withAlpha(pal.accent, 0.1);
+                    el.style.color = pal.hudAccentLight;
+                  }}
+                >
+                  <RotateCcw size={20} className="group-hover:rotate-45 transition" />
+                </button>
+              )}
             </div>
 
             <div className="text-[10px] text-white/45 uppercase tracking-wider">
@@ -293,6 +298,7 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
             }`}
           >
             <div
+              data-tutorial-anchor="progress"
               className="w-full h-1 rounded-full overflow-hidden border backdrop-blur-sm"
               style={{
                 background: 'rgba(255,255,255,0.06)',
@@ -333,19 +339,28 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
           </div>
 
           {/* Speed & Active Mods */}
-          <GameplayModsBadges speedMultiplier={p.speedMultiplier} isPlayTestMode={p.isPlayTestMode} />
+          <GameplayModsBadges
+            speedMultiplier={p.speedMultiplier}
+            isPlayTestMode={p.isPlayTestMode}
+            tutorialMode={p.tutorialMode === true}
+          />
         </>
       )}
     </div>
   );
 };
 
-const GameplayModsBadges: React.FC<{ speedMultiplier: number; isPlayTestMode: boolean }> = ({
+const GameplayModsBadges: React.FC<{
+  speedMultiplier: number;
+  isPlayTestMode: boolean;
+  tutorialMode: boolean;
+}> = ({
   speedMultiplier,
   isPlayTestMode,
+  tutorialMode,
 }) => {
   const mods = useMods();
-  const eff = getEffectiveMods(mods, false, isPlayTestMode);
+  const eff = getEffectiveMods(mods, tutorialMode, isPlayTestMode);
   return (
     <div className="absolute right-4 bottom-4 z-20 pointer-events-none font-mono text-[11px] text-white/55 flex items-center gap-2.5">
       <span>×{speedMultiplier.toFixed(1)}</span>

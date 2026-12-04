@@ -162,12 +162,18 @@ function readBuiltinText(id, file) {
 }
 const chartText = BUILTIN_TRACKS.map((id, i) =>
   stripFormatComments(readBuiltinText(id, 'chart.lc1'), '#LC1', i === 0)).join('\n');
-const scoreText = BUILTIN_TRACKS.map((id, i) =>
-  stripFormatComments(readBuiltinText(id, 'score.lms1'), '#LMS1', i === 0)).join('\n');
+const tutorialScoreText = stripFormatComments(
+  fs.readFileSync(path.join(root, 'src', 'data', 'system-scores', 'tutorial.lms1'), 'utf8'),
+  '#LMS1', false);
+const scoreText = [
+  ...BUILTIN_TRACKS.map((id, i) =>
+    stripFormatComments(readBuiltinText(id, 'score.lms1'), '#LMS1', i === 0)),
+  tutorialScoreText,
+].join('\n');
 const fallbackScoreText = stripFormatComments(
   fs.readFileSync(path.join(root, 'src', 'data', 'system-scores', 'fallback.lms1'), 'utf8'),
   '#LMS1', true);
-if (!chartText || !scoreText || !fallbackScoreText) {
+if (!chartText || !scoreText || !fallbackScoreText || !tutorialScoreText) {
   throw new Error('Built-in LC1/LMS1 data sources are empty');
 }
 const jsString = function (s) { return JSON.stringify(s).replace(/</g, '\\u003c'); };

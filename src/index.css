@@ -426,6 +426,90 @@ canvas {
   100% { transform: scale(1.2); opacity: 0; filter: blur(8px); }
 }
 
+/* Tutorial cinematic + coach motion */
+@keyframes tutorialTitleIn {
+  0% { opacity: 0; transform: translateY(26px) scaleX(0.82) scaleY(0.94); filter: blur(12px); }
+  55% { opacity: 1; transform: translateY(-4px) scaleX(1.04) scaleY(0.98); filter: blur(0); }
+  100% { opacity: 1; transform: none; filter: blur(0); }
+}
+@keyframes tutorialTitleOut {
+  0% { opacity: 1; transform: none; filter: blur(0); }
+  100% { opacity: 0; transform: translateY(-28px) scale(1.04); filter: blur(8px); }
+}
+@keyframes tutorialCoachIn {
+  0% { opacity: 0; transform: translateY(12px) scale(0.98); }
+  100% { opacity: 1; transform: none; }
+}
+.tutorial-title-in { animation: tutorialTitleIn 900ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.tutorial-title-out { animation: tutorialTitleOut 520ms ease-in both; }
+.tutorial-title-glow {
+  text-shadow: 0 0 18px rgba(103, 232, 249, 0.55), 0 0 70px rgba(103, 232, 249, 0.28);
+}
+.tutorial-aurora {
+  background:
+    radial-gradient(58% 48% at 50% 40%, rgba(34, 211, 238, 0.24) 0%, rgba(14, 116, 144, 0.10) 38%, transparent 72%),
+    radial-gradient(42% 38% at 68% 60%, rgba(52, 211, 153, 0.12) 0%, transparent 70%),
+    linear-gradient(180deg, #05070b 0%, #0a1820 55%, #05070b 100%);
+}
+.tutorial-coach-in { animation: tutorialCoachIn 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+
+@keyframes tutorialCursorBlink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+.tutorial-type-cursor {
+  display: inline-block;
+  animation: tutorialCursorBlink 1s steps(1, end) infinite;
+}
+
+.tutorial-cal-copy {
+  position: absolute;
+  top: 5vh;
+  left: 50%;
+  width: min(42rem, calc(100vw - 2.5rem));
+  transform: translateX(-50%);
+  transition: left 1s ease-in-out, transform 1s ease-in-out, opacity 300ms ease;
+}
+.tutorial-cal-copy[data-docked='true'] {
+  left: max(0.75rem, env(safe-area-inset-left));
+  width: clamp(180px, 22vw, 260px);
+  max-height: calc(95vh - 1rem);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  transform: none;
+}
+.tutorial-cal-copy[data-docked='true']::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+.tutorial-cal-title,
+.tutorial-cal-desc {
+  transition: font-size 1s ease-in-out;
+}
+.tutorial-cal-controls {
+  transition: opacity 350ms ease, transform 350ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tutorial-title-in,
+  .tutorial-title-out,
+  .tutorial-coach-in,
+  .tutorial-type-cursor {
+    animation: none !important;
+  }
+  .tutorial-title-out { opacity: 0; }
+  .tutorial-cal-copy,
+  .tutorial-cal-title,
+  .tutorial-cal-desc,
+  .tutorial-cal-controls {
+    transition: none !important;
+  }
+}
+
 /* Responsive viewport adaptation for small devices (e.g., iPhone SE) */
 @media (max-width: 640px) or (max-height: 720px) {
   html {

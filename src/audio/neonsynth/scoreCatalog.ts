@@ -88,7 +88,7 @@ export function getCalibrationScore(bpm = 60): ScoreFile {
   return calibrationCache[key];
 }
 
-export function getTutorialTranceScore(bpm = 120): ScoreFile {
+export function getTutorialTranceScore(bpm = 96): ScoreFile {
   const key = String(Math.round(safeBpm(bpm) * 10) / 10);
   if (!tutorialCache[key]) tutorialCache[key] = withBpm(allScores['tutorial-trance'], Number(key));
   return tutorialCache[key];

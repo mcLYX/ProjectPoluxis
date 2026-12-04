@@ -2,36 +2,32 @@ import { safeStorage } from './storage';
 
 const ONBOARDING_STORAGE_KEY = 'poluxis_onboarding_v1';
 
-export type OnboardingStatus = 'pending' | 'completed' | 'skipped';
+/** 只有“未完成”和“完成”两种状态；跳过同样记为完成。 */
+export type OnboardingStatus = 'pending' | 'completed';
 
 /**
- * 新手引导状态流转：
- * idle -> welcome -> calibrating -> tutorial -> completed -> idle
+ * 新手引导流程阶段：
+ * idle -> welcome -> intro -> calibrating -> tutorial -> idle
  */
 export type OnboardingStep =
   | 'idle'
   | 'welcome'
+  | 'intro'
   | 'calibrating'
-  | 'tutorial'
-  | 'completed';
+  | 'tutorial';
 
 export function getOnboardingStatus(): OnboardingStatus {
   const raw = safeStorage.getItem(ONBOARDING_STORAGE_KEY);
-  if (raw === 'completed' || raw === 'skipped') return raw;
-  return 'pending';
+  // 旧版本曾写入 'skipped'；它表示玩家已选择不再引导，迁移为 completed。
+  return raw === 'completed' || raw === 'skipped' ? 'completed' : 'pending';
 }
 
 export function isOnboardingDone(): boolean {
-  const status = getOnboardingStatus();
-  return status === 'completed' || status === 'skipped';
+  return getOnboardingStatus() === 'completed';
 }
 
 export function markOnboardingCompleted(): void {
   safeStorage.setItem(ONBOARDING_STORAGE_KEY, 'completed');
-}
-
-export function markOnboardingSkipped(): void {
-  safeStorage.setItem(ONBOARDING_STORAGE_KEY, 'skipped');
 }
 
 export function resetOnboardingStatus(): void {

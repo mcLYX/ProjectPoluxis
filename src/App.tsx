@@ -15,12 +15,23 @@ import { dirOfUrl, isFetchableAssetBase, resolveAssetPath } from './utils/storyb
 import { SongSelect, SongSelectNavState, ResultInfo } from './components/SongSelect';
 import { OrientationHint } from './components/OrientationHint';
 import { ConfirmDialog } from './components/ConfirmDialog';
-import { OnboardingModal, TutorialCueBanner } from './components/OnboardingModal';
-import { createTutorialChart } from './utils/tutorialChart';
+import { OnboardingModal } from './components/OnboardingModal';
+import { createTutorialChart, TUTORIAL_SECTIONS } from './utils/tutorialChart';
+import { IntroCinematic } from './tutorial/IntroCinematic';
+import { CalibrationFlow } from './tutorial/CalibrationFlow';
+import { GameplayCoach } from './tutorial/GameplayCoach';
+import { TutorialHandoff } from './tutorial/TutorialHandoff';
+import { TutorialOutro } from './tutorial/TutorialOutro';
+import { TUTORIAL_DEFINITION } from './tutorial/tutorialDefinition';
+import { validateTutorialDefinition } from './tutorial/validateTutorialDefinition';
+import type {
+  TutorialCheckpoint,
+  TutorialJudgementStats,
+} from './tutorial/types';
 import {
   isOnboardingDone,
   markOnboardingCompleted,
-  markOnboardingSkipped,
+  resetOnboardingStatus,
   type OnboardingStep,
 } from './utils/onboarding';
 import type { TimingBarHandle, TimingMarker } from './components/TimingBar';
@@ -35,7 +46,7 @@ import { calculateNoteScore, calculateRank } from './utils/scoring';
 import { chartHistoryStore } from './chartHistoryStore';
 import { inferChartEdit, filterValidSelectionIds } from './utils/chartHistory';
 import { createFrameGate } from './utils/frameLimiter';
-import { getChartDuration, secondsToBeatMultiBpm, countPlayableNotes, getFirstNoteTime } from './utils/beatTime';
+import { getChartDuration, secondsToBeatMultiBpm, beatToSecondsMultiBpm, countPlayableNotes, getFirstNoteTime } from './utils/beatTime';
 import { exportChartJson } from './utils/chartParser';
 import { mergeCloudHighScores, type HighScoreMap } from './utils/scoreStore';
 import { getPlatform, hasPlatformIdentity } from './platform';
@@ -43,7 +54,7 @@ import { usePlatform } from './platform/PlatformContext';
 import { accountStore } from './accountStore';
 import { globalAudio } from './audio/AudioManager';
 import { AnswerSoundScheduler, isAnswerSoundEnabled, setAnswerSoundEnabled, useAnswerSound } from './utils/answerSound';
-import { getJudgeOffsetMs, setJudgeOffsetMs } from './utils/judgeOffset';
+import { getJudgeOffsetMs, setJudgeOffsetMs, useJudgeOffsetMs } from './utils/judgeOffset';
 import { setActiveJudgeMode } from './utils/scoring';
 import { applyFlipModToChart, getEffectiveMods, isModsRanked, modsStore, useMods } from './modsStore';
 import { useI18n } from './i18n';
@@ -191,8 +202,8 @@ export function App() {
   const isVisualSettingsModeRef = useRef(false);
   isVisualSettingsModeRef.current = isVisualSettingsMode;
   const [visualAutoDemo, setVisualAutoDemo] = useState(false);
-  const [wizardStep, setWizardStep] = useState<'idle' | 'step1' | 'step2'>('idle');
-  const wizardStepRef = useRef<'idle' | 'step1' | 'step2'>('idle');
+  const [wizardStep, setWizardStep] = useState<'idle' | 'audio' | 'speed' | 'hit'>('idle');
+  const wizardStepRef = useRef<'idle' | 'audio' | 'speed' | 'hit'>('idle');
   wizardStepRef.current = wizardStep;
   const [onboardingStep, setOnboardingStep] = useState<OnboardingStep>(() =>
     isOnboardingDone() ? 'idle' : 'welcome'
@@ -200,7 +211,28 @@ export function App() {
   const onboardingStepRef = useRef<OnboardingStep>(onboardingStep);
   onboardingStepRef.current = onboardingStep;
   const onboardingShouldEnterTutorialRef = useRef(false);
+  const [calibrationReady, setCalibrationReady] = useState(false);
+  const [tutorialHandoffOpen, setTutorialHandoffOpen] = useState(false);
+  const [tutorialSceneReady, setTutorialSceneReady] = useState(false);
+  const tutorialHandoffOpenRef = useRef(false);
+  const tutorialHandoffPreparedRef = useRef(false);
+  tutorialHandoffOpenRef.current = tutorialHandoffOpen;
   const [wizardDts, setWizardDts] = useState<number[]>([]);
+  const judgeOffsetMs = useJudgeOffsetMs();
+  const [tutorialSectionIndex, setTutorialSectionIndex] = useState(0);
+  const tutorialSectionIndexRef = useRef(0);
+  const [tutorialHits, setTutorialHits] = useState<TutorialJudgementStats>({ tap: 0, touch: 0, slide: 0 });
+  const tutorialHitsRef = useRef<TutorialJudgementStats>({ tap: 0, touch: 0, slide: 0 });
+  /** 判定 flush 后的真实分数快照，避免教程任务读到上一拍的 statsRef。 */
+  const [tutorialScore, setTutorialScore] = useState(0);
+  const [tutorialRetryOpen, setTutorialRetryOpen] = useState(false);
+  const tutorialRetryOpenRef = useRef(false);
+  const tutorialCheckpointRef = useRef<TutorialCheckpoint | null>(null);
+  const tutorialContinuedSectionsRef = useRef<Set<string>>(new Set());
+  const tutorialRestartRef = useRef<{ startBeat: number; stats: GameStats } | null>(null);
+  const tutorialSongEndHoldRef = useRef(false);
+  const tutorialOutroStartedRef = useRef(false);
+  const [tutorialOutroOpen, setTutorialOutroOpen] = useState(false);
   const wizardSavedRef = useRef<{
     answerSound: boolean;
     effectVolume: number;
@@ -209,7 +241,12 @@ export function App() {
     judgeOffsetMs: number;
   } | null>(null);
   const step2SavedRef = useRef<{ audioOffsetMs: number; judgeOffsetMs: number } | null>(null);
-  const effectiveMods = getEffectiveMods(mods, gameState === 'editor' || isVisualSettingsMode, isPlayTestMode);
+  const tutorialModsDisabled = onboardingStep === 'tutorial' || tutorialHandoffPreparedRef.current;
+  const effectiveMods = getEffectiveMods(
+    mods,
+    gameState === 'editor' || isVisualSettingsMode || tutorialModsDisabled,
+    isPlayTestMode,
+  );
   const autoPlay = isVisualSettingsMode ? visualAutoDemo : effectiveMods.auto;
   const {
     speedMultiplier, setSpeedMultiplier,
@@ -347,6 +384,12 @@ export function App() {
     statsRef.current = stats;
     hudDirtyRef.current = true;
   }, [stats]);
+
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const errors = validateTutorialDefinition(TUTORIAL_DEFINITION);
+    if (errors.length > 0) console.error('[tutorial] definition errors', errors);
+  }, []);
 
   // 判定精度条 marker 现由 TimingBar 组件内部维护（经 ref 的命令式接口 push），
   // 不再经过 App 的 React state —— 否则每 ~33ms 一次 setTimingMarkers 仍会让
@@ -511,6 +554,7 @@ export function App() {
         const txt = scoreInt.toLocaleString().padStart(8, '0');
         if (scoreEl.textContent !== txt) scoreEl.textContent = txt;
       }
+      if (onboardingStepRef.current === 'tutorial') setTutorialScore(scoreInt);
     }
     const accEl = accRankRef.current;
     if (accEl) {
@@ -765,6 +809,9 @@ export function App() {
   const handleFirstFrame = useCallback(() => {
     firstFrameRef.current = true;
     maybeStartAudio();
+    if (tutorialHandoffOpenRef.current && tutorialHandoffPreparedRef.current) {
+      setTutorialSceneReady(true);
+    }
   }, [maybeStartAudio]);
   const handleStoryboardReady = useCallback(() => {
     storyboardReadyRef.current = true;
@@ -797,6 +844,20 @@ export function App() {
   }, [songAssetBase, storyUrl]);
 
   const handleStartGame = useCallback((chartData: ChartData = currentChart, useCustomAudio = hasCustomAudio, songId?: string, scoreKey?: string, diffName?: string, bgMedia?: { image?: string; video?: string }, storyboardUrl?: string, assetBase?: string, assets?: Record<string, string>, origin?: ChartOrigin) => {
+    tutorialSongEndHoldRef.current = false;
+    tutorialOutroStartedRef.current = false;
+    setTutorialOutroOpen(false);
+    const tutorialRestart = tutorialRestartRef.current;
+    tutorialRestartRef.current = null;
+    const startSec = tutorialRestart
+      ? beatToSecondsMultiBpm(
+          tutorialRestart.startBeat,
+          chartData.metadata.bpm,
+          chartData.metadata.offset || 0,
+          chartData.metadata.bpmlist,
+        )
+      : 0;
+    const leadIn = tutorialRestart ? 0 : Math.max(0, 2 - getFirstNoteTime(chartData));
     setIsVisualSettingsMode(false);
     setVisualAutoDemo(false);
     // 记下来源快照：游玩退出后经头像/FAB 进入编辑器时，据此加载同一首谱面与音频。
@@ -848,7 +909,9 @@ export function App() {
         countdownTimerRef.current = null;
       }
       setCountdownVal(null);
-      globalAudio.setPlaybackRate(modsStore.getSnapshot().speed);
+      const tutorialRun = tutorialHandoffPreparedRef.current
+        || onboardingStepRef.current === 'tutorial';
+      globalAudio.setPlaybackRate(tutorialRun ? 1 : modsStore.getSnapshot().speed);
       globalAudio.setOffset(audioOffsetMs / 1000);
       if (!useCustomAudio) {
         globalAudio.setSynthesizedTrack(
@@ -859,25 +922,28 @@ export function App() {
 
       // Lead-in is a pure wall-clock delay before the song starts; the audio
       // offset is not part of it (AudioManager applies the offset internally).
-      const firstNoteTime = getFirstNoteTime(chartData);
-      const leadIn = Math.max(0, 2 - firstNoteTime);
       // 时钟不在这里启动：挂起为 pending，等「画布首帧 + 故事板预热完成」再 play()
       // （见 maybeStartAudio）。resetClock 让等待期的 getCurrentTime() 回退到 0；
-      // 画布据此以 gameTime 渲染——下面把 gameTime 置为 -leadIn（预滚动位），于是
-      // 等待期画面停在 lead-in 起点、且完全不做判定（不再闪一帧被judge 的 t=0 帧）。
+      // 画布据此以 gameTime 渲染——下面把 gameTime 置为预滚动位，于是等待期画面
+      // 停在 lead-in 起点、且完全不做判定（不再闪一帧被judge 的 t=0 帧）。
       globalAudio.resetClock();
       firstFrameRef.current = false;
       // 无故事板、或 lite 渲染器（不挂载故事板宿主）→ 没有预热，立即可启动。
       storyboardReadyRef.current = !storyboardUrl || lite;
-      pendingAudioStartRef.current = { startSec: 0, leadIn };
+      pendingAudioStartRef.current = { startSec, leadIn };
       audioStartFallbackRef.current = window.setTimeout(startPendingAudio, 5000);
 
       setCurrentChart(chartData, { reset: true, labelKey: 'editor.historyLoadChart' });
       setHasCustomAudio(useCustomAudio);
-      setStats({
-        score: 0, combo: 0, maxCombo: 0, sPerfectCount: 0, perfectCount: 0, perfectEarly: 0, perfectLate: 0, goodEarly: 0, goodLate: 0,
-        goodCount: 0, missCount: 0, totalNotes: countPlayableNotes(chartData), accuracy: 100, rank: calculateRank(0),
-      });
+      setStats(
+        tutorialRestart
+          ? { ...tutorialRestart.stats }
+          : {
+              score: 0, combo: 0, maxCombo: 0, sPerfectCount: 0, perfectCount: 0, perfectEarly: 0, perfectLate: 0, goodEarly: 0, goodLate: 0,
+              goodCount: 0, missCount: 0, totalNotes: countPlayableNotes(chartData), accuracy: 100, rank: calculateRank(0),
+            },
+      );
+      setTutorialScore(tutorialRestart ? tutorialRestart.stats.score : 0);
       resetComboBurst();
       // 丢弃上一局可能尚未 flush 的判定缓冲，避免开局后被追加到新一局的 stats 上。
       judgementQueueRef.current.length = 0;
@@ -888,8 +954,8 @@ export function App() {
         setCurrentSongInfo(null);
       }
       // 预滚动位（lead-in 起点）：等待期画布以它渲染；音频一旦启动 getCurrentTime()
-      // 也正好从这里（-leadIn）开始 —— 两者无缝衔接，不再闪一帧 t=0 的帧。
-      setGameTime(-leadIn);
+      // 也正好从同一位置开始 —— 两者无缝衔接，不再闪一帧 t=0 的帧。
+      setGameTime(tutorialRestart ? startSec - leadIn : -leadIn);
       setPlaySession((s) => s + 1);
       setGameState('playing');
       setTransitionPhase('fade-in');
@@ -1027,7 +1093,8 @@ export function App() {
     }, 200);
   }, []);
 
-  const handleStartVisualSettings = useCallback(() => {
+  const handleStartVisualSettings = useCallback((deferAudio = false) => {
+    setCalibrationReady(false);
     songEndedRef.current = false;
     setIsSongEnded(false);
     waitingForAudioRef.current = false;
@@ -1080,8 +1147,10 @@ export function App() {
       globalAudio.resetClock();
       firstFrameRef.current = false;
       storyboardReadyRef.current = true;
-      pendingAudioStartRef.current = { startSec: 0, leadIn: 0 };
-      audioStartFallbackRef.current = window.setTimeout(startPendingAudio, 5000);
+      if (!deferAudio) {
+        pendingAudioStartRef.current = { startSec: 0, leadIn: 0 };
+        audioStartFallbackRef.current = window.setTimeout(startPendingAudio, 5000);
+      }
 
       setCurrentChart(visualChart, { reset: true, labelKey: 'editor.historyLoadChart' });
       setHasCustomAudio(false);
@@ -1098,6 +1167,7 @@ export function App() {
       setPlaySession((s) => s + 1);
       setGameState('playing');
       setTransitionPhase('idle');
+      setCalibrationReady(true);
     })();
   }, [audioOffsetMs, quality.qualityMode, ensureSkinAssets, resetComboBurst]);
 
@@ -1127,13 +1197,48 @@ export function App() {
     setVisualAutoDemo(false);
     setGameState('menu');
     if (onboardingStepRef.current === 'calibrating') {
-      markOnboardingSkipped();
+      markOnboardingCompleted();
       onboardingShouldEnterTutorialRef.current = false;
       setOnboardingStep('idle');
     } else {
       setShowSettings(true);
     }
   }, [clearPendingAudioStart, setEffectVolume]);
+
+  const resetTutorialProgress = useCallback(() => {
+    tutorialSectionIndexRef.current = 0;
+    setTutorialSectionIndex(0);
+    const zeroHits: TutorialJudgementStats = { tap: 0, touch: 0, slide: 0 };
+    tutorialHitsRef.current = zeroHits;
+    setTutorialHits(zeroHits);
+    setTutorialScore(0);
+    tutorialRetryOpenRef.current = false;
+    setTutorialRetryOpen(false);
+    tutorialCheckpointRef.current = null;
+    tutorialContinuedSectionsRef.current.clear();
+    tutorialRestartRef.current = null;
+    tutorialSongEndHoldRef.current = false;
+    tutorialOutroStartedRef.current = false;
+    setTutorialOutroOpen(false);
+  }, []);
+
+  const beginTutorialGameplay = useCallback(() => {
+    resetTutorialProgress();
+    setResultInfo(null);
+    setOnboardingStep('tutorial');
+    handleStartGame(createTutorialChart(), false);
+  }, [resetTutorialProgress, handleStartGame]);
+
+  const handleTutorialHandoffPrepare = useCallback(() => {
+    tutorialHandoffPreparedRef.current = true;
+    beginTutorialGameplay();
+  }, [beginTutorialGameplay]);
+
+  const handleTutorialHandoffComplete = useCallback(() => {
+    tutorialHandoffPreparedRef.current = false;
+    setTutorialSceneReady(false);
+    setTutorialHandoffOpen(false);
+  }, []);
 
   const handleStartWizard = useCallback(() => {
     wizardSavedRef.current = {
@@ -1147,20 +1252,26 @@ export function App() {
     setEffectVolume(1.0);
     setVisualAutoDemo(true);
     setWizardDts([]);
-    setWizardStep('step1');
+    setWizardStep('audio');
   }, [effectVolume, visualAutoDemo, audioOffsetMs, setEffectVolume]);
 
   const handleWizardNext = useCallback(() => {
+    if (wizardStepRef.current === 'audio') {
+      if (Math.abs(audioOffsetMs) <= 100 && wizardSavedRef.current) {
+        setAnswerSoundEnabled(wizardSavedRef.current.answerSound);
+      }
+      setWizardDts([]);
+      setWizardStep('speed');
+      return;
+    }
+    if (wizardStepRef.current !== 'speed') return;
     step2SavedRef.current = {
       audioOffsetMs,
       judgeOffsetMs: getJudgeOffsetMs(),
     };
-    if (Math.abs(audioOffsetMs) <= 100 && wizardSavedRef.current) {
-      setAnswerSoundEnabled(wizardSavedRef.current.answerSound);
-    }
     setVisualAutoDemo(false);
     setWizardDts([]);
-    setWizardStep('step2');
+    setWizardStep('hit');
     const tapChart = createVisualSettingsChart(300, 'tapOnly');
     setCurrentChart(tapChart, { reset: true, labelKey: 'editor.historyLoadChart' });
   }, [audioOffsetMs, setCurrentChart]);
@@ -1176,10 +1287,7 @@ export function App() {
   const handleWizardFinish = useCallback(() => {
     if (wizardSavedRef.current) {
       setEffectVolume(wizardSavedRef.current.effectVolume);
-      // Step 2 exposes the Answer Sound toggle directly; if still in step 1, restore it too.
-      if (wizardStepRef.current === 'step1') {
-        setAnswerSoundEnabled(wizardSavedRef.current.answerSound);
-      }
+      setAnswerSoundEnabled(wizardSavedRef.current.answerSound);
       wizardSavedRef.current = null;
     }
     step2SavedRef.current = null;
@@ -1191,18 +1299,20 @@ export function App() {
     if (onboardingStepRef.current === 'calibrating') {
       const goTutorial = onboardingShouldEnterTutorialRef.current;
       onboardingShouldEnterTutorialRef.current = false;
+      clearPendingAudioStart();
       globalAudio.stop();
       setIsVisualSettingsMode(false);
       if (goTutorial) {
-        setOnboardingStep('tutorial');
-        handleStartGame(createTutorialChart(), false);
+        tutorialHandoffPreparedRef.current = false;
+        setTutorialSceneReady(false);
+        setTutorialHandoffOpen(true);
       } else {
         setGameState('menu');
         markOnboardingCompleted();
         setOnboardingStep('idle');
       }
     }
-  }, [setEffectVolume, setCurrentChart, handleStartGame]);
+  }, [setEffectVolume, setCurrentChart, clearPendingAudioStart]);
 
   const handleWizardCancel = useCallback(() => {
     if (wizardSavedRef.current) {
@@ -1214,7 +1324,7 @@ export function App() {
       wizardSavedRef.current = null;
     }
     step2SavedRef.current = null;
-    if (wizardStepRef.current === 'step2') {
+    if (wizardStepRef.current === 'hit' || wizardStepRef.current === 'speed') {
       const mixedChart = createVisualSettingsChart(300, 'mixed');
       setCurrentChart(mixedChart, { reset: true, labelKey: 'editor.historyLoadChart' });
     }
@@ -1234,7 +1344,7 @@ export function App() {
   }, []);
 
   const handleValidHitDelta = useCallback((dtMs: number) => {
-    if (!isVisualSettingsModeRef.current || wizardStepRef.current !== 'step2') return;
+    if (!isVisualSettingsModeRef.current || wizardStepRef.current !== 'hit') return;
     setWizardDts((prev) => [...prev.slice(-3), dtMs]);
   }, []);
 
@@ -1244,10 +1354,24 @@ export function App() {
 
   const handleOnboardingStartFullGuide = useCallback(() => {
     onboardingShouldEnterTutorialRef.current = true;
-    setOnboardingStep('calibrating');
-    handleStartVisualSettings();
+    setCalibrationReady(false);
+    setTutorialHandoffOpen(false);
+    setTutorialSceneReady(false);
+    setOnboardingStep('intro');
+  }, []);
+
+  const handleOnboardingPreloadCalibration = useCallback(() => {
+    setCalibrationReady(false);
+    handleStartVisualSettings(true);
     handleStartWizard();
   }, [handleStartVisualSettings, handleStartWizard]);
+
+  const handleOnboardingIntroComplete = useCallback(() => {
+    setOnboardingStep('calibrating');
+    pendingAudioStartRef.current = { startSec: 0, leadIn: 0 };
+    audioStartFallbackRef.current = window.setTimeout(startPendingAudio, 5000);
+    maybeStartAudio();
+  }, [maybeStartAudio, startPendingAudio]);
 
   const handleOnboardingStartCalibrationOnly = useCallback(() => {
     onboardingShouldEnterTutorialRef.current = false;
@@ -1257,30 +1381,18 @@ export function App() {
   }, [handleStartVisualSettings, handleStartWizard]);
 
   const handleOnboardingSkip = useCallback(() => {
-    markOnboardingSkipped();
-    onboardingShouldEnterTutorialRef.current = false;
-    setOnboardingStep('idle');
-  }, []);
-
-  const handleOnboardingFinishToMenu = useCallback(() => {
     markOnboardingCompleted();
     onboardingShouldEnterTutorialRef.current = false;
     setOnboardingStep('idle');
-    setGameState('menu');
   }, []);
 
-  const handleOnboardingReplayTutorial = useCallback(() => {
+  const handleReplayOnboardingFromSettings = useCallback(() => {
+    resetOnboardingStatus();
     onboardingShouldEnterTutorialRef.current = false;
-    setOnboardingStep('tutorial');
-    handleStartGame(createTutorialChart(), false);
-  }, [handleStartGame]);
-
-  useEffect(() => {
-    if (onboardingStep === 'tutorial' && gameState === 'menu' && resultInfo !== null) {
-      setResultInfo(null);
-      setOnboardingStep('completed');
-    }
-  }, [onboardingStep, gameState, resultInfo]);
+    setShowSettings(false);
+    setGameState('menu');
+    setOnboardingStep('welcome');
+  }, []);
 
   const handleReturnToMenu = useCallback(() => {
     // 离开编辑器时留一份内存快照：同来源再次进入可直接恢复旧行为。
@@ -1303,7 +1415,10 @@ export function App() {
     }
     editorActiveRef.current = false;
     if (onboardingStepRef.current === 'tutorial') {
-      markOnboardingSkipped();
+      markOnboardingCompleted();
+      tutorialSongEndHoldRef.current = false;
+      tutorialOutroStartedRef.current = false;
+      setTutorialOutroOpen(false);
       setOnboardingStep('idle');
     }
     if (transitionTimerRef.current) {
@@ -1428,7 +1543,119 @@ export function App() {
     writeHudFromStats,
     clearPendingAudioStart,
     onValidHitDelta: handleValidHitDelta,
+    songEndHoldRef: tutorialSongEndHoldRef,
+    modsDisabled: onboardingStep === 'tutorial' || tutorialHandoffPreparedRef.current,
   });
+
+  const handleSongEndWithTutorial = useCallback(() => {
+    if (onboardingStepRef.current === 'tutorial' && !tutorialOutroStartedRef.current) {
+      tutorialOutroStartedRef.current = true;
+      tutorialSongEndHoldRef.current = true;
+      setTutorialOutroOpen(true);
+    }
+    handleSongEnd();
+  }, [handleSongEnd]);
+
+  const handleTutorialOutroDone = useCallback(() => {
+    tutorialSongEndHoldRef.current = false;
+    setTutorialOutroOpen(false);
+    markOnboardingCompleted();
+    setOnboardingStep('idle');
+    finishWaitingSong();
+  }, [finishWaitingSong]);
+
+  const handleJudgementWithTutorial = useCallback((fb: JudgementFeedback) => {
+    if (onboardingStepRef.current === 'tutorial' && !fb.noScore && fb.type !== 'Miss') {
+      const key = fb.noteType;
+      if (key === 'tap' || key === 'touch' || key === 'slide') {
+        setTutorialHits((prev) => {
+          const next = { ...prev, [key]: prev[key] + 1 };
+          tutorialHitsRef.current = next;
+          return next;
+        });
+      }
+    }
+    handleJudgementStable(fb);
+  }, [handleJudgementStable]);
+
+  useEffect(() => {
+    if (onboardingStep !== 'tutorial') return;
+
+    const update = () => {
+      if (gameStateRef.current !== 'playing' || tutorialRetryOpenRef.current) return;
+      if (currentChartRef.current.metadata.title !== TUTORIAL_DEFINITION.song.title) return;
+      const beat = playheadStore.getSnapshot().beat;
+      let index = TUTORIAL_SECTIONS.findIndex(
+        (section) => beat >= section.startBeat && beat < section.endBeat,
+      );
+      if (index < 0) index = TUTORIAL_SECTIONS.length - 1;
+
+      if (index !== tutorialSectionIndexRef.current) {
+        const next = TUTORIAL_SECTIONS[index];
+        tutorialSectionIndexRef.current = index;
+        setTutorialSectionIndex(index);
+        if (next.checkpoint) {
+          const checkpointHits = { ...tutorialHitsRef.current };
+          if (next.task?.kind === 'hit') checkpointHits[next.task.noteType] = 0;
+          tutorialCheckpointRef.current = {
+            sectionId: next.id,
+            stats: { ...statsRef.current },
+            hits: checkpointHits,
+          };
+          if (next.task?.kind === 'hit') {
+            tutorialHitsRef.current = checkpointHits;
+            setTutorialHits(checkpointHits);
+          }
+        }
+      }
+
+      const section = TUTORIAL_SECTIONS[tutorialSectionIndexRef.current];
+      if (
+        section.task?.kind === 'hit'
+        && beat >= section.endBeat - 0.2
+        && beat < section.endBeat + 0.8
+        && !tutorialContinuedSectionsRef.current.has(section.id)
+      ) {
+        const hits = tutorialHitsRef.current[section.task.noteType];
+        if (hits < section.task.target) {
+          tutorialRetryOpenRef.current = true;
+          setTutorialRetryOpen(true);
+          pauseGame();
+        }
+      }
+    };
+
+    const unsubscribe = playheadStore.subscribe(update);
+    update();
+    return unsubscribe;
+  }, [onboardingStep, pauseGame]);
+
+  const handleTutorialRetry = useCallback(() => {
+    const checkpoint = tutorialCheckpointRef.current;
+    if (!checkpoint) return;
+    const index = TUTORIAL_SECTIONS.findIndex((section) => section.id === checkpoint.sectionId);
+    if (index < 0) return;
+    tutorialRestartRef.current = {
+      startBeat: TUTORIAL_SECTIONS[index].startBeat,
+      stats: checkpoint.stats,
+    };
+    tutorialHitsRef.current = { ...checkpoint.hits };
+    setTutorialHits({ ...checkpoint.hits });
+    tutorialSectionIndexRef.current = index;
+    setTutorialSectionIndex(index);
+    tutorialRetryOpenRef.current = false;
+    setTutorialRetryOpen(false);
+    setOnboardingStep('tutorial');
+    handleStartGame(createTutorialChart(), false);
+  }, [handleStartGame]);
+
+  const handleTutorialContinue = useCallback(() => {
+    const section = TUTORIAL_SECTIONS[tutorialSectionIndexRef.current];
+    if (section) tutorialContinuedSectionsRef.current.add(section.id);
+    tutorialRetryOpenRef.current = false;
+    setTutorialRetryOpen(false);
+    handleTogglePause();
+  }, [handleTogglePause]);
 
   // 账号：具备平台账号能力的构建，每次启动（且用户未手动登出）尝试拉取平台身份
   // 刷新头像与昵称。公开版 getIdentity() 恒返回 null，天然走本地账号分支；失败静默回落。
@@ -1746,7 +1973,10 @@ export function App() {
   const viewportActive = gameState !== 'menu' &&
     !(gameState === 'editor' && editorViewMode === '2d' && !editorPreview3D);
 
-
+  const activeTutorialSection = TUTORIAL_SECTIONS[tutorialSectionIndex];
+  const activeTutorialHitCount = activeTutorialSection.task?.kind === 'hit'
+    ? tutorialHits[activeTutorialSection.task.noteType]
+    : 0;
 
   return (
     <div className="relative w-full app-viewport overflow-hidden bg-[#0a0d12] select-none text-white font-rajdhani">
@@ -1803,8 +2033,8 @@ export function App() {
         defaultSkinOuterColor={defaultSkinOuterColor}
         defaultSkinOuterAlpha={defaultSkinOuterAlpha}
         defaultSkinJudgeWidth={defaultSkinJudgeWidth}
-        onJudgement={handleJudgementStable}
-        onSongEnd={handleSongEnd}
+        onJudgement={handleJudgementWithTutorial}
+        onSongEnd={handleSongEndWithTutorial}
         onFirstFrame={handleFirstFrame}
         onRegisterJudgeSink={registerJudgeSink}
         onSelectEditorNote={handleSelectEditorNote}
@@ -1916,7 +2146,8 @@ export function App() {
       )}
 
       {/* Visual Settings Sidebar */}
-      {gameState === 'playing' && isVisualSettingsMode && (
+      {gameState === 'playing' && isVisualSettingsMode
+        && onboardingStep !== 'calibrating' && onboardingStep !== 'intro' && (
         <Suspense fallback={null}>
           <VisualSettingsSidebar
             onExit={handleExitVisualSettings}
@@ -1966,14 +2197,20 @@ export function App() {
         </Suspense>
       )}
 
-      {/* Normal Gameplay In-Game HUD */}
-      {(gameState === 'playing' || gameState === 'paused') && (
+      {/* Normal Gameplay In-Game HUD: mounted only after calibration/black handoff. */}
+      {(gameState === 'playing' || gameState === 'paused')
+        && !tutorialHandoffOpen
+        && onboardingStep !== 'intro'
+        && onboardingStep !== 'calibrating' && (
         <GameplayHud
           gameState={gameState}
           transitionPhase={transitionPhase}
           isLiteRenderer={isLiteRenderer}
           isPlayTestMode={isPlayTestMode}
           isVisualSettingsMode={isVisualSettingsMode}
+          tutorialMode={onboardingStep === 'tutorial'}
+          tutorialRetryOpen={tutorialRetryOpen}
+          tutorialCanRetry={onboardingStep === 'tutorial' ? activeTutorialSection.checkpoint : true}
           isSongEnded={isSongEnded}
           countdownVal={countdownVal}
           playSession={playSession}
@@ -1990,11 +2227,28 @@ export function App() {
           progressRef={progressRef}
           onTogglePause={handleTogglePause}
           onExit={isPlayTestMode ? handleExitPlayTest : handleReturnToMenu}
-          onRetry={() => (isPlayTestMode ? handleStartPlayTest(false, true) : handleStartGame(currentChart, hasCustomAudio, currentSongInfo?.songId, currentSongInfo?.scoreKey, currentSongInfo?.diffName, bgMedia, storyUrl))}
+          onRetry={() => {
+            if (onboardingStep === 'tutorial') {
+              handleTutorialRetry();
+              return;
+            }
+            if (isPlayTestMode) handleStartPlayTest(false, true);
+            else handleStartGame(currentChart, hasCustomAudio, currentSongInfo?.songId, currentSongInfo?.scoreKey, currentSongInfo?.diffName, bgMedia, storyUrl);
+          }}
         />
       )}
 
-      {onboardingStep === 'tutorial' && gameState === 'playing' && <TutorialCueBanner />}
+      {onboardingStep === 'tutorial' && !tutorialOutroOpen && (gameState === 'playing' || gameState === 'paused') && (
+        <GameplayCoach
+          key={playSession}
+          section={activeTutorialSection}
+          hitCount={activeTutorialHitCount}
+          score={tutorialScore}
+          pausedForRetry={tutorialRetryOpen}
+          onRetry={handleTutorialRetry}
+          onContinue={handleTutorialContinue}
+        />
+      )}
 
       </div>{/* /UI 框 */}
 
@@ -2019,20 +2273,62 @@ export function App() {
       )}
 
       <Suspense fallback={null}>
-      {(onboardingStep === 'welcome' || onboardingStep === 'completed') && gameState === 'menu' && (
+      {onboardingStep === 'welcome' && gameState === 'menu' && (
         <OnboardingModal
-          step={onboardingStep}
           onStartFullGuide={handleOnboardingStartFullGuide}
           onStartCalibrationOnly={handleOnboardingStartCalibrationOnly}
           onSkip={handleOnboardingSkip}
-          onReplayTutorial={handleOnboardingReplayTutorial}
-          onFinishToMenu={handleOnboardingFinishToMenu}
+        />
+      )}
+
+      {onboardingStep === 'intro' && (
+        <IntroCinematic
+          onComplete={handleOnboardingIntroComplete}
+          onPreloadCalibration={handleOnboardingPreloadCalibration}
+          ready={calibrationReady}
+        />
+      )}
+
+      {tutorialHandoffOpen && (
+        <TutorialHandoff
+          ready={tutorialSceneReady}
+          onPrepare={handleTutorialHandoffPrepare}
+          onComplete={handleTutorialHandoffComplete}
+        />
+      )}
+
+      {onboardingStep === 'calibrating' && gameState === 'playing' && wizardStep !== 'idle' && (
+        <CalibrationFlow
+          step={wizardStep}
+          audioOffsetMs={audioOffsetMs}
+          judgeOffsetMs={judgeOffsetMs}
+          setAudioOffsetMs={setAudioOffsetMs}
+          speedMultiplier={speedMultiplier}
+          setSpeedMultiplier={setSpeedMultiplier}
+          hits={wizardDts}
+          onNext={handleWizardNext}
+          onFinish={handleWizardFinish}
+          onCancel={handleExitVisualSettings}
+          onResetHits={handleWizardResetStep2}
+          onClearSamples={handleWizardClearDts}
+          onApplyAudio={handleWizardApplyAudio}
+          onApplyJudge={handleWizardApplyJudge}
+          onSkipStep={handleWizardFinish}
+          variant="tutorial"
+        />
+      )}
+
+      {tutorialOutroOpen && (
+        <TutorialOutro
+          stats={statsRef.current}
+          onDone={handleTutorialOutroDone}
         />
       )}
 
       <SettingsModal
         isOpen={showSettings}
         onClose={() => setShowSettings(false)}
+        onReplayOnboarding={handleReplayOnboardingFromSettings}
         speedMultiplier={speedMultiplier}
         setSpeedMultiplier={setSpeedMultiplier}
         audioOffsetMs={audioOffsetMs}

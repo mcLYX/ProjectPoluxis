@@ -353,10 +353,13 @@ export function createEngineState2D(deps: EngineState2DDeps) {
       }
       game.counts[j]++;
     }
-    if (typeof wx === 'number' && typeof wy === 'number' && nt) {
-      spawnBurst(wx, wy, j, nt, angle ?? 0);
-    }
     const trigNote = noteById.get(id.split('#')[0]);
+    // Callers that only care about scoring may omit `nt`; infer from the note
+    // so Touch/Slide hits never get reported as Tap in tutorial telemetry.
+    const noteType = nt ?? trigNote?.type ?? 'tap';
+    if (typeof wx === 'number' && typeof wy === 'number') {
+      spawnBurst(wx, wy, j, noteType, angle ?? 0);
+    }
     if (trigNote) dispatchTrigger2D(trigNote, j);
     getProps().onJudgement({
       id,
@@ -366,7 +369,7 @@ export function createEngineState2D(deps: EngineState2DDeps) {
       deltaT: dt,
       scoreGained: sc,
       createdAt: performance.now(),
-      noteType: nt ?? 'tap',
+      noteType,
       noScore: noScore || undefined,
     });
   }
@@ -549,7 +552,7 @@ export function createEngineState2D(deps: EngineState2DDeps) {
       autoPlay: game.autoPlay,
       commit: (idx, j, dtMs) => {
         const nd = allNodes[idx];
-        commitJudge(note.id + '#' + idx, j, dtMs);
+        commitJudge(note.id + '#' + idx, j, dtMs, undefined, undefined, 'slide');
         if (j !== 'Miss') {
           if (!isAnswerSoundEnabled()) globalAudio.playHitSound('slide');
           const rawNode = idx === 0 ? note : note.resolvedNodes?.[idx - 1];
@@ -616,7 +619,7 @@ export function createEngineState2D(deps: EngineState2DDeps) {
       );
       return;
     }
-    commitJudge(note.id, dec.judgement, dec.dtMs);
+    commitJudge(note.id, dec.judgement, dec.dtMs, lp.x, lp.y, 'touch', lAng);
     if (!isAnswerSoundEnabled()) globalAudio.playHitSound('touch');
     spawnBurst(lp.x, lp.y, dec.judgement, 'touch', lAng);
   }

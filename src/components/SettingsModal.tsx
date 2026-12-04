@@ -90,6 +90,7 @@ interface SettingsModalProps {
   defaultSkinJudgeWidth: number;
   setDefaultSkinJudgeWidth: (value: number) => void;
   onOpenVisualSettings?: () => void;
+  onReplayOnboarding?: () => void;
 }
 
 type SettingsTab = 'game' | 'graphics' | 'theme' | 'skin' | 'account' | 'sound' | 'storage' | 'language' | 'network' | 'about';
@@ -126,6 +127,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   defaultSkinOuterAlpha, setDefaultSkinOuterAlpha,
   defaultSkinJudgeWidth, setDefaultSkinJudgeWidth,
   onOpenVisualSettings,
+  onReplayOnboarding,
 }) => {
   const { t, lang, setLang } = useI18n();
   const useAnswerSoundFlag = useAnswerSound();
@@ -1007,7 +1009,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {tab === 'storage' && <StorageSettings selectedSkinId={selectedSkinId} onSelectSkin={setSelectedSkinId} />}
             {tab === 'network' && !canLink && <NetworkSettings />}
             {tab === 'language' && languageContent}
-            {tab === 'about' && <DocContent />}
+            {tab === 'about' && <DocContent onReplayOnboarding={onReplayOnboarding} />}
           </div>
         </div>
       </div>

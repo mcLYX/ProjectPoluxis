@@ -93,6 +93,7 @@
     /* 不计分音符（noScore）：参与判定，但不计分 / 不计数量（judgedCount）/ 不计连击。
      * id 形如 `headId` 或 `headId#idx`，按头节点查旗标（slide 子节点继承头语义）。 */
     var _hn = game.noteById ? game.noteById[id.split('#')[0]] : null;
+    var _noteType = nt || (_hn && _hn.type) || 'tap';
     var noScore = !!(_hn && _hn.noScore);
     if (!noScore) game.judgedCount++;
     var sc = noScore ? 0 : calculateNoteScore(j, game.totalNotes);
@@ -104,8 +105,8 @@
         comboBursts.push({ value: game.combo, start: now(), dur: 600 });
       }
     }
-    if (typeof wx === 'number' && typeof wy === 'number' && nt) {
-      spawnBurst(wx, wy, j, nt, angle);
+    if (typeof wx === 'number' && typeof wy === 'number' && _noteType) {
+      spawnBurst(wx, wy, j, _noteType, angle);
     }
     /* 音符触发器（§3.4）：slide 子节点沿用头节点的 trigger。 */
     if (_hn) dispatchTriggerLite(_hn, j);

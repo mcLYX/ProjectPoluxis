@@ -20,7 +20,7 @@ const GithubIcon: React.FC<{ size?: number; className?: string }> = ({ size = 16
 );
 
 /** 说明 / 关于 的正文内容，用于设置-关于页。 */
-export const DocContent: React.FC = () => {
+export const DocContent: React.FC<{ onReplayOnboarding?: () => void }> = ({ onReplayOnboarding }) => {
   const { t } = useI18n();
   return (
     <div className="p-6 overflow-y-auto space-y-6 text-sm">
@@ -105,18 +105,30 @@ export const DocContent: React.FC = () => {
         </div>
       </div>
 
-      {/* 底部：版本号 + GitHub 链接 */}
-      <div className="flex items-center justify-between pt-2 border-t border-white/10">
+      {/* 底部：版本号 + 回看新手引导 + GitHub 链接 */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/10">
         <span className="text-[11px] text-white/40 font-mono">v{APP_VERSION}</span>
-        <a
-          href={GITHUB_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/5 border border-white/10 text-white/80 hover:bg-white/10 hover:text-white transition cursor-pointer active:scale-95 text-sm font-bold"
-        >
-          <GithubIcon size={16} />
-          GitHub
-        </a>
+        <div className="flex flex-wrap items-center gap-2">
+          {onReplayOnboarding && (
+            <button
+              type="button"
+              onClick={onReplayOnboarding}
+              className="glass-btn inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-[11px] font-bold text-white/75 transition hover:text-white cursor-pointer"
+            >
+              <Sparkles size={14} aria-hidden="true" />
+              {t('doc.replayOnboarding')}
+            </button>
+          )}
+          <a
+            href={GITHUB_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/5 border border-white/10 text-white/80 hover:bg-white/10 hover:text-white transition cursor-pointer active:scale-95 text-sm font-bold"
+          >
+            <GithubIcon size={16} />
+            GitHub
+          </a>
+        </div>
       </div>
     </div>
   );

@@ -32,7 +32,7 @@
     var win = findWindowOf(tapNotes, curTime, -game.renderDist);
     var dec = judgeTapCore(tapNotes.slice(win.first, win.last), w.x, w.y, curTime, _tapEnvLite, _TAP_DEPS);
     if (!dec) return; /* no hittable tap / outside judgement window → per-frame miss detection handles it */
-    commitJudge(dec.note.id, dec.judgement, dec.dtMs);
+    commitJudge(dec.note.id, dec.judgement, dec.dtMs, undefined, undefined, 'tap');
     /* 特效钉落位：`note.x/note.y` 是裸 base，必须补上该音符**自己 timeSec** 的图层偏移
      * （与完整版及本文件 touch/slide 的落位口径一致）——漏掉会让命中的环出现在 base 处，
      * 与渲染中的音符（base+offset）错位。 */

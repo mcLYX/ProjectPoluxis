@@ -217,7 +217,7 @@
       commitJudge(note.id + '#' + idx, 'Miss', dt, lm.x, lm.y, 'slide', lm.angle);
       return;
     }
-    commitJudge(note.id + '#' + idx, j, dt);
+    commitJudge(note.id + '#' + idx, j, dt, undefined, undefined, 'slide');
     audio.playHitSound('slide');
     var lp = _slideLanding(note, cnd);
     spawnBurst(lp.x, lp.y, j, 'slide', lp.angle);
@@ -273,7 +273,7 @@
       commitJudge(note.id, 'Miss', dec.dtMs, _tlp.x, _tlp.y, 'touch', _tAng);
       return;
     }
-    commitJudge(note.id, dec.judgement, dec.dtMs);
+    commitJudge(note.id, dec.judgement, dec.dtMs, _tlp.x, _tlp.y, 'touch', _tAng);
     audio.playHitSound('touch'); spawnBurst(_tlp.x, _tlp.y, dec.judgement, 'touch', _tAng);
   }
 

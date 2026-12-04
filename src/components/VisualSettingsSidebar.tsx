@@ -1,14 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
-  Check,
   ChevronLeft,
   ChevronRight,
   Crosshair,
   Gamepad2,
   Music,
   Palette,
-  RotateCcw,
   Sliders,
   Volume2,
   Zap,
@@ -31,6 +29,7 @@ import {
   useJudgeOffsetMs,
 } from '../utils/judgeOffset';
 import SkinManager from './SkinManager';
+import { CalibrationFlow, type CalibrationStep } from '../tutorial/CalibrationFlow';
 
 export interface VisualSettingsSidebarProps {
   onExit: () => void;
@@ -66,7 +65,7 @@ export interface VisualSettingsSidebarProps {
   setDefaultSkinOuterAlpha: (v: number) => void;
   defaultSkinJudgeWidth: number;
   setDefaultSkinJudgeWidth: (v: number) => void;
-  wizardStep: 'idle' | 'step1' | 'step2';
+  wizardStep: 'idle' | CalibrationStep;
   wizardDts: number[];
   onStartWizard: () => void;
   onWizardNext: () => void;
@@ -115,7 +114,7 @@ export const VisualSettingsSidebar: React.FC<VisualSettingsSidebarProps> = (p) =
 
   // 手动或自动调整音频/判定偏移后清空旧采样，避免混合不同偏移下的误差数据。
   useEffect(() => {
-    if (p.wizardStep === 'step2') {
+    if (p.wizardStep === 'hit') {
       p.onWizardClearDts();
     }
   }, [p.wizardStep, p.audioOffsetMs, judgeOffsetMs, p.onWizardClearDts]);
@@ -273,225 +272,39 @@ export const VisualSettingsSidebar: React.FC<VisualSettingsSidebarProps> = (p) =
 
           {/* 伴奏节奏与音符对应说明 / 延迟调整助手 */}
           {p.wizardStep === 'idle' ? (
-            <>
+            <div className="space-y-2">
               <button
                 type="button"
                 onClick={p.onStartWizard}
-                className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25 text-xs font-bold transition cursor-pointer"
+                className="glass-btn-primary glass-btn-primary-soft w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-bold text-white/95 transition cursor-pointer"
               >
                 <Crosshair size={14} />
                 <span>{t('settings.wizard.open')}</span>
               </button>
-              <div className="flex items-start gap-2 rounded-xl border border-cyan-400/20 bg-cyan-500/[0.07] px-2.5 py-2 text-[11px] leading-relaxed text-cyan-100/85">
-                <Music size={14} className="mt-0.5 shrink-0 text-cyan-300" />
+              <div className="glass-sub flex items-start gap-2 rounded-xl px-2.5 py-2 text-[11px] leading-relaxed text-white/55">
+                <Music size={14} className="mt-0.5 shrink-0 text-cyan-200/80" />
                 <span>{t('settings.visualBeatHint')}</span>
               </div>
-            </>
-          ) : p.wizardStep === 'step1' ? (
-            <div className="rounded-xl border border-cyan-400/40 bg-cyan-500/10 p-3 space-y-3">
-              <div className="text-xs font-bold text-cyan-200">{t('settings.wizard.step1Title')}</div>
-              <p className="text-[11px] leading-relaxed text-white/75">{t('settings.wizard.step1Desc')}</p>
-              <section className="space-y-1">
-                <div className="flex justify-between">
-                  <label className="font-bold text-cyan-300">{t('settings.audioOffset')}</label>
-                  <span className={valueClass}>
-                    {p.audioOffsetMs > 0 ? '+' : ''}
-                    {p.audioOffsetMs}ms
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min="-600"
-                  max="400"
-                  step="5"
-                  value={p.audioOffsetMs}
-                  onChange={(e) => p.setAudioOffsetMs(Number(e.target.value))}
-                  className={sliderClass}
-                />
-                <div className="flex justify-between text-[10px] text-white/40 font-mono">
-                  <span>-600ms</span>
-                  <span>+400ms</span>
-                </div>
-              </section>
-              <div className="flex items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={p.onWizardCancel}
-                  className="px-3 py-1.5 rounded-lg border border-white/15 bg-white/5 text-white/75 hover:text-white hover:bg-white/10 text-xs font-bold transition cursor-pointer"
-                >
-                  {t('settings.wizard.cancel')}
-                </button>
-                <button
-                  type="button"
-                  onClick={p.onWizardNext}
-                  className="flex-1 py-1.5 px-3 rounded-lg border border-cyan-400/50 bg-cyan-500/25 text-cyan-100 hover:bg-cyan-500/35 text-xs font-bold transition cursor-pointer"
-                >
-                  {t('settings.wizard.next')}
-                </button>
-              </div>
             </div>
-          ) : (() => {
-            const count = p.wizardDts.length;
-            const hasEnoughSamples = count >= 4;
-            const lastDt = count > 0 ? p.wizardDts[count - 1] : null;
-            const avgDt = count > 0 ? p.wizardDts.reduce((a, b) => a + b, 0) / count : null;
-            const fmtDt = (v: number | null) =>
-              v === null ? '--' : `${v > 0 ? '+' : ''}${v.toFixed(1)}ms`;
-            const isOk = hasEnoughSamples && avgDt !== null && Math.abs(avgDt) < 16.67;
-            const adviceText =
-              !hasEnoughSamples || avgDt === null
-                ? t('settings.wizard.adviceIdle')
-                : isOk
-                  ? t('settings.wizard.adviceOk')
-                  : avgDt < 0
-                    ? t('settings.wizard.adviceEarly')
-                    : t('settings.wizard.adviceLate');
-            return (
-              <div className="rounded-xl border border-cyan-400/40 bg-cyan-500/10 p-3 space-y-2.5">
-                <div className="text-xs font-bold text-cyan-200">{t('settings.wizard.step2Title')}</div>
-                <p className="text-[11px] leading-relaxed text-white/75">{t('settings.wizard.step2Desc')}</p>
-
-                {/* 采样误差统计 + 建议（仅集齐 4 次有效判定后给出建议） */}
-                <div className="rounded-lg border border-white/10 bg-black/25 p-2.5 space-y-1.5">
-                  <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
-                    <div>
-                      <div className="text-white/50 text-[10px]">{t('settings.wizard.lastHit')}</div>
-                      <div className="text-white font-bold">{fmtDt(lastDt)}</div>
-                    </div>
-                    <div>
-                      <div className="text-white/50 text-[10px]">
-                        {t('settings.wizard.avg4').replace('{n}', String(Math.max(1, count)))}
-                      </div>
-                      <div
-                        className={`font-bold ${
-                          !hasEnoughSamples ? 'text-white/70' : isOk ? 'text-emerald-300' : 'text-amber-300'
-                        }`}
-                      >
-                        {fmtDt(avgDt)}
-                      </div>
-                    </div>
-                  </div>
-                  <div
-                    className={`text-[11px] leading-snug ${
-                      !hasEnoughSamples ? 'text-white/55' : isOk ? 'text-emerald-300' : 'text-amber-200'
-                    }`}
-                  >
-                    {adviceText}
-                  </div>
-                  {hasEnoughSamples && avgDt !== null && (
-                    <div className="grid grid-cols-2 gap-1.5 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => p.onWizardApplyAudio(avgDt)}
-                        className="py-1 px-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25 text-[10px] font-bold transition cursor-pointer"
-                      >
-                        {t('settings.wizard.applyAudio')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => p.onWizardApplyJudge(avgDt)}
-                        className="py-1 px-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25 text-[10px] font-bold transition cursor-pointer"
-                      >
-                        {t('settings.wizard.applyJudge')}
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {/* 实时调节项：音符速度 / 音频偏移 / 判定偏移 / 正解音 */}
-                <section className="space-y-1">
-                  <div className="flex justify-between">
-                    <label className="font-bold text-cyan-300">{t('settings.noteSpeed')}</label>
-                    <span className={valueClass}>{p.speedMultiplier.toFixed(1)}x</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.5"
-                    max="4"
-                    step="0.1"
-                    value={p.speedMultiplier}
-                    onChange={(e) => p.setSpeedMultiplier(Number(e.target.value))}
-                    className={sliderClass}
-                  />
-                </section>
-                <section className="space-y-1">
-                  <div className="flex justify-between">
-                    <label className="font-bold text-cyan-300">{t('settings.audioOffset')}</label>
-                    <span className={valueClass}>
-                      {p.audioOffsetMs > 0 ? '+' : ''}
-                      {p.audioOffsetMs}ms
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="-600"
-                    max="400"
-                    step="5"
-                    value={p.audioOffsetMs}
-                    onChange={(e) => p.setAudioOffsetMs(Number(e.target.value))}
-                    className={sliderClass}
-                  />
-                </section>
-
-                <section className="space-y-1">
-                  <div className="flex justify-between">
-                    <label className="font-bold text-cyan-300">{t('settings.judgeOffset')}</label>
-                    <span className={valueClass}>
-                      {judgeOffsetMs > 0 ? '+' : ''}
-                      {judgeOffsetMs}ms
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={MIN_JUDGE_OFFSET_MS}
-                    max={MAX_JUDGE_OFFSET_MS}
-                    step="5"
-                    value={judgeOffsetMs}
-                    onChange={(e) => setJudgeOffsetMs(Number(e.target.value))}
-                    className={sliderClass}
-                  />
-                </section>
-
-                <CompactToggle
-                  label={t('settings.answerSound')}
-                  checked={useAnswerSoundFlag}
-                  onChange={setAnswerSoundEnabled}
-                />
-                {Math.abs(p.audioOffsetMs) > 100 && (
-                  <p className="text-[10px] leading-snug text-amber-300/90">
-                    {t('settings.wizard.highLatencyHint')}
-                  </p>
-                )}
-
-                <div className="flex items-center gap-1.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={p.onWizardResetStep2}
-                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-white/15 bg-white/5 text-white/80 hover:text-white hover:bg-white/10 text-xs font-bold transition cursor-pointer"
-                  >
-                    <RotateCcw size={12} />
-                    <span>{t('settings.wizard.reset')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={p.onWizardCancel}
-                    className="px-2.5 py-1.5 rounded-lg border border-white/15 bg-white/5 text-white/70 hover:text-white hover:bg-white/10 text-xs font-bold transition cursor-pointer"
-                  >
-                    {t('settings.wizard.cancel')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={p.onWizardFinish}
-                    className="flex-1 flex items-center justify-center gap-1 py-1.5 px-2.5 rounded-lg border border-emerald-400/50 bg-emerald-500/25 text-emerald-100 hover:bg-emerald-500/35 text-xs font-bold transition cursor-pointer"
-                  >
-                    <Check size={13} />
-                    <span>{t('settings.wizard.finish')}</span>
-                  </button>
-                </div>
-              </div>
-            );
-          })()}
-
+          ) : (
+            <CalibrationFlow
+              step={p.wizardStep}
+              audioOffsetMs={p.audioOffsetMs}
+              judgeOffsetMs={judgeOffsetMs}
+              setAudioOffsetMs={p.setAudioOffsetMs}
+              speedMultiplier={p.speedMultiplier}
+              setSpeedMultiplier={p.setSpeedMultiplier}
+              hits={p.wizardDts}
+              onNext={p.onWizardNext}
+              onFinish={p.onWizardFinish}
+              onCancel={p.onWizardCancel}
+              onResetHits={p.onWizardResetStep2}
+              onClearSamples={p.onWizardClearDts}
+              onApplyAudio={p.onWizardApplyAudio}
+              onApplyJudge={p.onWizardApplyJudge}
+              variant="settings"
+            />
+          )}
           {/* 1. Game & Timing */}
           <div className={sectionClass}>
             <button type="button" onClick={() => toggleSection('game')} className={sectionHeaderClass}>
