@@ -20,7 +20,7 @@ export interface QualityState {
   qualityMode: QualityMode;
   customAntialias: boolean;
   customBloom: boolean;
-  customParticles: boolean;
+  customDynamicBackground: boolean;
   customDynamicLighting: boolean;
   customHitEffects: boolean;
   customRenderScale: number;
@@ -41,17 +41,17 @@ export interface QualityState {
 export type PresetCustom = {
   customAntialias: boolean;
   customBloom: boolean;
-  customParticles: boolean;
+  customDynamicBackground: boolean;
   customDynamicLighting: boolean;
   customHitEffects: boolean;
   customRenderScale: number;
 };
 export const PRESET_VALUES: Record<Exclude<QualityMode, 'custom'>, PresetCustom> = {
-  lite:     { customAntialias: false, customBloom: false, customParticles: false, customDynamicLighting: false, customHitEffects: false, customRenderScale: 1.0 },
-  low:      { customAntialias: false, customBloom: false, customParticles: false, customDynamicLighting: false, customHitEffects: false, customRenderScale: 0.75 },
-  standard: { customAntialias: false, customBloom: false, customParticles: true,  customDynamicLighting: false, customHitEffects: false, customRenderScale: 1.0 },
-  high:     { customAntialias: true,  customBloom: true,  customParticles: true,  customDynamicLighting: false, customHitEffects: false, customRenderScale: 1.0 },
-  ultra:    { customAntialias: true,  customBloom: true,  customParticles: true,  customDynamicLighting: true,  customHitEffects: true,  customRenderScale: 1.0 },
+  lite:     { customAntialias: false, customBloom: false, customDynamicBackground: false, customDynamicLighting: false, customHitEffects: false, customRenderScale: 1.0 },
+  low:      { customAntialias: false, customBloom: false, customDynamicBackground: false, customDynamicLighting: false, customHitEffects: false, customRenderScale: 0.75 },
+  standard: { customAntialias: false, customBloom: false, customDynamicBackground: true,  customDynamicLighting: false, customHitEffects: false, customRenderScale: 1.0 },
+  high:     { customAntialias: true,  customBloom: true,  customDynamicBackground: true,  customDynamicLighting: false, customHitEffects: false, customRenderScale: 1.0 },
+  ultra:    { customAntialias: true,  customBloom: true,  customDynamicBackground: true,  customDynamicLighting: true,  customHitEffects: true,  customRenderScale: 1.0 },
 };
 
 const DEFAULT_QUALITY: QualityState = {
@@ -60,7 +60,7 @@ const DEFAULT_QUALITY: QualityState = {
   qualityMode: 'standard',
   customAntialias: false,
   customBloom: false,
-  customParticles: true,
+  customDynamicBackground: true,
   customDynamicLighting: false,
   customHitEffects: false,
   customRenderScale: 1.0,
@@ -72,7 +72,7 @@ const QUALITY_KEYS: Array<keyof QualityState> = [
   'qualityMode',
   'customAntialias',
   'customBloom',
-  'customParticles',
+  'customDynamicBackground',
   'customDynamicLighting',
   'customHitEffects',
   'customRenderScale',
@@ -98,6 +98,14 @@ function readPersisted(): Partial<QualityState> {
       const v = src[k];
       if (typeof v === typeof DEFAULT_QUALITY[k]) (out as Record<string, unknown>)[k] = v;
     }
+    // Migrate the old persisted `customParticles` key once. New writes use
+    // `customDynamicBackground`; the old key is removed by writePersisted().
+    if (
+      out.customDynamicBackground === undefined &&
+      typeof src.customParticles === 'boolean'
+    ) {
+      out.customDynamicBackground = src.customParticles;
+    }
   } catch {
     /* JSON 损坏 / 隐私模式：整体走默认值 */
   }
@@ -119,6 +127,7 @@ function writePersisted(s: QualityState): void {
       if (parsed && typeof parsed === 'object') base = parsed as Record<string, unknown>;
     }
     for (const k of QUALITY_KEYS) base[k] = s[k];
+    delete base.customParticles;
     safeStorage.setItem(SETTINGS_KEY, JSON.stringify(base));
   } catch {
     /* 配额 / 隐私模式：忽略，设置仅在本次会话内生效 */
@@ -170,7 +179,7 @@ export const qualityStore = {
       if (p) {
         next.customAntialias = p.customAntialias;
         next.customBloom = p.customBloom;
-        next.customParticles = p.customParticles;
+        next.customDynamicBackground = p.customDynamicBackground;
         next.customDynamicLighting = p.customDynamicLighting;
         next.customHitEffects = p.customHitEffects;
         /* 渲染倍率对 Lite 的 2D canvas 同样有效：Lite 启动时保留持久化值，

@@ -44,7 +44,11 @@ function resolveScore(idOrTitle: string): ScoreFile | undefined {
     normalizeKey(item.id) === needle
     || normalizeKey(item.score.meta.title) === needle
     || normalizeKey(item.score.meta.theme) === needle);
-  return entry?.score;
+  if (entry) return entry.score;
+  if (needle === 'tutorialtrance' || needle === 'poluxistutorialtrance') {
+    return allScores['tutorial-trance'] as ScoreFile | undefined;
+  }
+  return undefined;
 }
 
 export function getScoreByIdOrTitle(idOrTitle: string): ScoreFile | undefined {

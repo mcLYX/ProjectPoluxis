@@ -141,7 +141,7 @@ export interface CreateRenderTickDeps {
   projectionLeadRef: React.MutableRefObject<number>;
   effectTogglesRef: React.MutableRefObject<{
     bloom: boolean;
-    particles: boolean;
+    dynamicBackground: boolean;
     projection: boolean;
     gridLines: boolean;
   }>;

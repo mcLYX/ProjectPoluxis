@@ -74,7 +74,7 @@ export interface SetupThreeSceneDeps {
   antialiasRef: React.MutableRefObject<boolean>;
   renderScaleRef: React.MutableRefObject<number>;
   allowBloomRef: React.MutableRefObject<boolean>;
-  allowParticlesRef: React.MutableRefObject<boolean>;
+  allowDynamicBackgroundRef: React.MutableRefObject<boolean>;
   allowDynamicLightingRef: React.MutableRefObject<boolean>;
   bgThemeRef: React.MutableRefObject<BgThemeId>;
   disableExtraContentRef: React.MutableRefObject<boolean>;
@@ -124,7 +124,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     antialiasRef,
     renderScaleRef,
     allowBloomRef,
-    allowParticlesRef,
+    allowDynamicBackgroundRef,
     allowDynamicLightingRef,
     bgThemeRef,
     disableExtraContentRef,
@@ -216,7 +216,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
 
   const toggles = chart.metadata.effectToggles || {
     bloom: true,
-    particles: true,
+    dynamicBackground: true,
     projection: true,
     gridLines: true,
   };
@@ -430,8 +430,8 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
   particleSpriteRef.current = spriteTex;
 
   const stageBgMode = resolveStageBgMode({
-    allowParticles: allowParticlesRef.current,
-    chartParticlesToggle: toggles.particles,
+    allowDynamicBackground: allowDynamicBackgroundRef.current,
+    chartDynamicBackgroundToggle: toggles.dynamicBackground,
     disableExtraContent: disableExtraContentRef.current,
     hasAuthoredBg,
     selectedTheme: bgThemeRef.current,

@@ -427,7 +427,7 @@ export function resolveStoryboardQuality(state: QualityState): StoryboardQuality
   const preset = mode === 'custom' ? undefined : PRESET_VALUES[mode];
   const antialias = preset ? preset.customAntialias : state.customAntialias;
   const bloom = preset ? preset.customBloom : state.customBloom;
-  const particles = preset ? preset.customParticles : state.customParticles;
+  const particles = preset ? preset.customDynamicBackground : state.customDynamicBackground;
   const lighting = preset ? preset.customDynamicLighting : state.customDynamicLighting;
   const hitEffects = preset ? preset.customHitEffects : state.customHitEffects;
   const renderScale = preset ? preset.customRenderScale : state.customRenderScale;

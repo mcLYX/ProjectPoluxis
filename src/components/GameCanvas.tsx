@@ -90,8 +90,8 @@ interface GameCanvasProps {
   antialias?: boolean;
   /** 是否允许 Bloom 辉光（仍会受谱面 effectToggles.bloom 进一步约束）。 */
   allowBloom?: boolean;
-  /** 是否允许背景粒子（仍会受谱面 effectToggles.particles 进一步约束）。 */
-  allowParticles?: boolean;
+  /** 是否允许动态背景（仍会受谱面 effectToggles.dynamicBackground 进一步约束）。 */
+  allowDynamicBackground?: boolean;
   /** 是否允许极高档的动态光照（音符点亮隧道墙体与光源池）。 */
   allowDynamicLighting?: boolean;
   /** 是否允许极高档的打击光粒碎裂特效。 */
@@ -190,7 +190,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   noteSizeScale = 1.0,
   antialias = true,
   allowBloom = false,
-  allowParticles = false,
+  allowDynamicBackground = false,
   allowDynamicLighting = false,
   allowHitEffects = false,
   renderScale = 1.0,
@@ -371,7 +371,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     overlayCam: THREE.OrthographicCamera;
     overlayMat: THREE.ShaderMaterial;
   } | null>(null);
-  /** Ambient particle field for allowParticles when chart.effectToggles.particles. */
+  /** Ambient particle field for allowDynamicBackground when chart.effectToggles.dynamicBackground. */
   const particleFieldRef = useRef<THREE.Points | null>(null);
   /** Particle velocity buffer (one vec3 per point) for the ambient field. */
   const particleVelRef = useRef<Float32Array | null>(null);
@@ -530,7 +530,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   const antialiasRef = useRef(antialias);
   const renderScaleRef = useRef(renderScale);
   const allowBloomRef = useRef(allowBloom);
-  const allowParticlesRef = useRef(allowParticles);
+  const allowDynamicBackgroundRef = useRef(allowDynamicBackground);
   const allowDynamicLightingRef = useRef(allowDynamicLighting);
   const allowHitEffectsRef = useRef(allowHitEffects);
   const bgThemeRef = useRef<BgThemeId>(bgTheme);
@@ -541,12 +541,12 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
    *  forcibly disabled regardless of `projectionLeadMs` / tunnel.visible.
    *  Default to all-true if the chart omits effectToggles (see chartParser). */
   const effectTogglesRef = useRef({
-    bloom: true, particles: true, projection: true, gridLines: true,
+    bloom: true, dynamicBackground: true, projection: true, gridLines: true,
     ...((chart.metadata.effectToggles || {}) as Partial<typeof chart.metadata.effectToggles>),
   });
   useEffect(() => {
     effectTogglesRef.current = {
-      bloom: true, particles: true, projection: true, gridLines: true,
+      bloom: true, dynamicBackground: true, projection: true, gridLines: true,
       ...((chart.metadata.effectToggles || {}) as Partial<typeof chart.metadata.effectToggles>),
     };
   }, [chart.metadata.effectToggles]);
@@ -567,7 +567,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   usePropRefs(
     {
       isPlaying, isPaused, gameTime, speedMultiplier, projectionLeadMs, noteRenderDistance, noteSizeScale,
-      antialias, renderScale, allowBloom, allowParticles,
+      antialias, renderScale, allowBloom, allowDynamicBackground,
       allowDynamicLighting, allowHitEffects, bgTheme, disableExtraContent, songId, autoPlay, isEditorMode, activeEditorTool, snapSubdivision,
       chart, speedPoints,
       onSelectEditorNote, onMoveEditorNote, onMoveEditorNotes, onPlaceEditorNote, onApplyQuickCreateDelta, onJudgement, onSongEnd,
@@ -577,7 +577,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       isPlaying: isPlayingRef, isPaused: isPausedRef, gameTime: gameTimeRef, speedMultiplier: speedRef,
       projectionLeadMs: projectionLeadRef, noteRenderDistance: renderDistRef, noteSizeScale: sizeScaleRef,
       antialias: antialiasRef, renderScale: renderScaleRef, allowBloom: allowBloomRef,
-      allowParticles: allowParticlesRef, allowDynamicLighting: allowDynamicLightingRef, allowHitEffects: allowHitEffectsRef,
+      allowDynamicBackground: allowDynamicBackgroundRef, allowDynamicLighting: allowDynamicLightingRef, allowHitEffects: allowHitEffectsRef,
       bgTheme: bgThemeRef, disableExtraContent: disableExtraContentRef, songId: songIdRef,
       autoPlay: autoPlayRef, isEditorMode: isEditorModeRef, activeEditorTool: activeToolRef, snapSubdivision: snapSubdivisionRef,
       chart: chartRef, speedPoints: speedPointsRef,
@@ -764,14 +764,14 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       particleFieldRef, particleVelRef, particleSpriteRef, stageBgControllerRef, ultraWallsRef, ultraLightPoolRef,
       shatterSystemsRef, selectionGizmoRef, beatPlaneFillRef, timePlaneEdgeRef, timePlaneFillRef,
       timePlaneCandidatesRef, multiGizmosRef, planeHintGizmosRef,
-      antialiasRef, renderScaleRef, allowBloomRef, allowParticlesRef, allowDynamicLightingRef,
+      antialiasRef, renderScaleRef, allowBloomRef, allowDynamicBackgroundRef, allowDynamicLightingRef,
       bgThemeRef, disableExtraContentRef, songIdRef,
       renderDistRef, containerRectRef, resizeRendererRef, viewportActiveRef, runningRef,
       animIdRef, lastTickPerfRef, startLoopRef, songEndTimerRef,
       tick, resetPlayState,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chart.metadata.bgScheme.accentColor, chart.metadata.bgScheme.gradientStart, chart.metadata.bgScheme.gradientEnd, chart.metadata.noteColor, chart.metadata.synthScoreId, chart.metadata.effectToggles?.bloom, chart.metadata.effectToggles?.particles, chart.metadata.effectToggles?.gridLines, chart.metadata.effectToggles?.projection, antialias, renderScale, allowBloom, allowParticles, allowDynamicLighting, allowHitEffects, bgTheme, disableExtraContent, hasAuthoredBg, songId, vpKey]);
+  }, [chart.metadata.bgScheme.accentColor, chart.metadata.bgScheme.gradientStart, chart.metadata.bgScheme.gradientEnd, chart.metadata.noteColor, chart.metadata.synthScoreId, chart.metadata.effectToggles?.bloom, chart.metadata.effectToggles?.dynamicBackground, chart.metadata.effectToggles?.gridLines, chart.metadata.effectToggles?.projection, antialias, renderScale, allowBloom, allowDynamicBackground, allowDynamicLighting, allowHitEffects, bgTheme, disableExtraContent, hasAuthoredBg, songId, vpKey]);
 
   // ====== Quick-Create time/beat helpers =========================================
   /** Chart-clock timestamp -> beat, via the shared inverse in beatTime.ts.

@@ -458,7 +458,7 @@ export const MetadataSectionBody: React.FC<{
       {/* 背景媒体（图片/视频）不再属于谱面：由歌曲目录约定文件
          （bg.jpg / bga.mp4）提供，随歌曲走，便于打包分享与离线游玩。 */}
       <div className="grid grid-cols-2 gap-2 pt-1 text-[11px] text-white/70">
-        {(['bloom', 'particles', 'projection', 'gridLines'] as const).map((k) => <label key={k} className="flex items-center gap-1.5"><input type="checkbox" checked={!!chart.metadata.effectToggles[k]} onChange={(e) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, effectToggles: { ...chart.metadata.effectToggles, [k]: e.target.checked } } })} className="accent-cyan-400" />{k}</label>)}
+        {(['bloom', 'dynamicBackground', 'projection', 'gridLines'] as const).map((k) => <label key={k} className="flex items-center gap-1.5"><input type="checkbox" checked={!!chart.metadata.effectToggles[k]} onChange={(e) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, effectToggles: { ...chart.metadata.effectToggles, [k]: e.target.checked } } })} className="accent-cyan-400" />{k === 'dynamicBackground' ? t('settings.custom.dynamicBackground') : k}</label>)}
       </div>
     </div>
   );

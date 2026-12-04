@@ -164,7 +164,7 @@ export const VisualSettingsSidebar: React.FC<VisualSettingsSidebarProps> = (p) =
       qualityMode: mode,
       customAntialias: preset.customAntialias,
       customBloom: preset.customBloom,
-      customParticles: preset.customParticles,
+      customDynamicBackground: preset.customDynamicBackground,
       customDynamicLighting: preset.customDynamicLighting,
       customHitEffects: preset.customHitEffects,
       customRenderScale: preset.customRenderScale,
@@ -814,10 +814,10 @@ export const VisualSettingsSidebar: React.FC<VisualSettingsSidebarProps> = (p) =
                   onChange={(v) => editCustom({ customBloom: v })}
                 />
                 <CompactToggle
-                  label={t('settings.custom.particles')}
-                  checked={quality.customParticles}
+                  label={t('settings.custom.dynamicBackground')}
+                  checked={quality.customDynamicBackground}
                   disabled={customOptDisabled}
-                  onChange={(v) => editCustom({ customParticles: v })}
+                  onChange={(v) => editCustom({ customDynamicBackground: v })}
                 />
                 <CompactToggle
                   label={t('settings.custom.dynamicLighting')}

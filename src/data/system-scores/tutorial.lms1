@@ -1,9 +1,9 @@
 #LMS1
-M|1.0|Poluxis Tutorial Trance|-|-|12000|4/4|-|16|tutorial-trance|tutorial-trance
-S|intro|-|-|1|4|-
-S|groove|-|-|5|8|-
-S|lift|-|-|9|12|-
-S|peak|-|-|13|16|-
+M|1.0|Poluxis Tutorial Trance|-|-|12000|4/4|-|32|tutorial-trance|tutorial-trance
+S|intro|-|-|1|8|-
+S|groove|-|-|9|16|-
+S|build|-|-|17|24|-
+S|peak|-|-|25|32|-
 P|kick|1|-
 n|0|KD|4n|100|0|-
 n|100|KD|4n|78|0|-
@@ -90,53 +90,92 @@ n|0|A3|400|62|0|-
 P|clang|1|-
 n|0|A3|4n|50|0|-
 T|tutorial-kick|Tutorial Kick|cyberKick|-
-A|1|kick|-|1600|-|-
+A|1|kick|-|3200|-|-
 T|tutorial-bass|Tutorial Bass|pulseBass|0
-A|1|bass|-|200|0|95
-A|3|bass|-|200|-400|95
-A|5|bass|-|200|300|95
-A|7|bass|-|200|-200|95
-A|9|bass|-|200|0|100
-A|11|bass|-|200|-400|100
-A|13|bass|-|200|300|100
-A|15|bass|-|200|-200|100
+A|1|bass|-|200|0|90
+A|3|bass|-|200|-400|90
+A|5|bass|-|200|300|92
+A|7|bass|-|200|-200|92
+A|9|bass|-|200|0|95
+A|11|bass|-|200|-400|95
+A|13|bass|-|200|300|95
+A|15|bass|-|200|-200|95
+A|17|bass|-|200|0|100
+A|19|bass|-|200|-400|100
+A|21|bass|-|200|300|100
+A|23|bass|-|200|-200|100
+A|25|bass|-|200|0|100
+A|27|bass|-|200|-400|100
+A|29|bass|-|200|300|100
+A|31|bass|-|200|-200|100
 T|tutorial-pad|Tutorial Pad|holoPad|-
-A|1|pad|-|100|0|90
-A|3|pad|-|100|-400|90
+A|1|pad|-|100|0|88
+A|3|pad|-|100|-400|88
 A|5|pad|-|100|300|90
 A|7|pad|-|100|-200|90
-A|9|pad|-|100|0|95
-A|11|pad|-|100|-400|95
-A|13|pad|-|100|300|95
-A|15|pad|-|100|-200|95
+A|9|pad|-|100|0|92
+A|11|pad|-|100|-400|92
+A|13|pad|-|100|300|92
+A|15|pad|-|100|-200|92
+A|17|pad|-|100|0|95
+A|19|pad|-|100|-400|95
+A|21|pad|-|100|300|95
+A|23|pad|-|100|-200|95
+A|25|pad|-|100|0|98
+A|27|pad|-|100|-400|98
+A|29|pad|-|100|300|98
+A|31|pad|-|100|-200|98
 T|tutorial-choir|Tutorial Choir|crystalChoir|18
-A|9|pad|-|100|0|68
-A|11|pad|-|100|-400|68
-A|13|pad|-|100|300|68
-A|15|pad|-|100|-200|68
+A|17|pad|-|100|0|68
+A|19|pad|-|100|-400|68
+A|21|pad|-|100|300|68
+A|23|pad|-|100|-200|68
+A|25|pad|-|100|0|72
+A|27|pad|-|100|-400|72
+A|29|pad|-|100|300|72
+A|31|pad|-|100|-200|72
 T|tutorial-arp|Tutorial Arp|cyberArp|-
-A|3|arp|-|200|-400|78
-A|5|arp|-|200|300|80
-A|7|arp|-|200|-200|82
-A|9|arp|-|200|0|100
-A|11|arp|-|200|-400|100
-A|13|arp|-|200|300|100
-A|15|arp|-|200|-200|100
+A|5|arp|-|200|-400|74
+A|7|arp|-|200|300|76
+A|9|arp|-|200|-200|80
+A|11|arp|-|200|0|84
+A|13|arp|-|200|-400|86
+A|15|arp|-|200|300|88
+A|17|arp|-|200|-200|94
+A|19|arp|-|200|0|98
+A|21|arp|-|200|-400|98
+A|23|arp|-|200|300|98
+A|25|arp|-|200|0|100
+A|27|arp|-|200|-400|100
+A|29|arp|-|200|300|100
+A|31|arp|-|200|-200|100
 T|tutorial-hats|Tutorial Hats|neonHat|-
-A|5|hats|-|400|-|82
-A|9|hats|-|800|-|100
+A|9|hats|-|800|-|82
+A|17|hats|-|800|-|94
+A|25|hats|-|800|-|100
 T|tutorial-clap|Tutorial Clap|gatedSnare|-
-A|5|clap|-|400|-|80
-A|13|clap|-|400|-|92
+A|9|clap|-|800|-|78
+A|17|clap|-|800|-|88
+A|25|clap|-|800|-|94
 T|tutorial-lead|Tutorial Lead|neonLead|10
-A|9|lead|-|-|-|-
+A|17|lead|-|-|-|-
+A|25|lead|-|-|-|-
 T|tutorial-bell|Tutorial Bell|glassBell|-
-A|9|bell|-|200|0|62
-A|11|bell|-|200|-400|62
-A|13|bell|-|200|300|62
-A|15|bell|-|200|-200|62
+A|13|bell|-|200|0|56
+A|15|bell|-|200|-200|58
+A|17|bell|-|200|0|62
+A|19|bell|-|200|-400|62
+A|21|bell|-|200|300|62
+A|23|bell|-|200|-200|62
+A|25|bell|-|200|0|68
+A|27|bell|-|200|-400|68
+A|29|bell|-|200|300|68
+A|31|bell|-|200|-200|68
 T|tutorial-riser|Tutorial Riser|cyberRiser|-
-A|15|riser|-|-|-|90
+A|15|riser|-|-|-|78
+A|23|riser|-|-|-|90
 T|tutorial-clang|Tutorial Clang|industrialClang|-
-A|1|clang|-|-|-|72
-A|9|clang|-|-|-|82
+A|1|clang|-|-|-|68
+A|9|clang|-|-|-|74
+A|17|clang|-|-|-|80
+A|25|clang|-|-|-|86

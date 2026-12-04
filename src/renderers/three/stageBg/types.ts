@@ -175,7 +175,7 @@ export function resolveBuiltinStoryTrackId(
 
 /**
  * Resolves which 3D background mode is active:
- * 1. Dynamic Background toggle off (or chart effectToggles.particles === false) -> 'none'
+ * 1. Dynamic Background toggle off (or chart effectToggles.dynamicBackground === false) -> 'none'
  * 2. Authored story / image / video exists -> 'none' (附加内容优先，3D 背景完全不创建)
  * 3. One of the 3 built-in tracks AND !disableExtraContent -> full Story BGA
  * 4. Otherwise -> user's selected theme ('particle-flow' or one of the 9 looping 3D themes)
@@ -184,8 +184,8 @@ export function resolveBuiltinStoryTrackId(
  * built-in story BGAs, and falls back to the selected looping theme.
  */
 export function resolveStageBgMode(opts: {
-  allowParticles: boolean;
-  chartParticlesToggle?: boolean;
+  allowDynamicBackground: boolean;
+  chartDynamicBackgroundToggle?: boolean;
   disableExtraContent: boolean;
   selectedTheme: BgThemeId;
   synthScoreId?: string;
@@ -193,7 +193,7 @@ export function resolveStageBgMode(opts: {
   /** 歌曲自带 story.js / bg.jpg / bga.mp4（禁用附加内容时不生效）。 */
   hasAuthoredBg?: boolean;
 }): StageBgMode {
-  if (!opts.allowParticles || opts.chartParticlesToggle === false) {
+  if (!opts.allowDynamicBackground || opts.chartDynamicBackgroundToggle === false) {
     return { kind: 'none' };
   }
   if (opts.hasAuthoredBg && !opts.disableExtraContent) {

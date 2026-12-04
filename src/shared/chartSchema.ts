@@ -221,13 +221,28 @@ export function parseAndValidateChart(input: unknown): {
       // 内置/导入的 NeonSynth score 绑定；LC1 导入必须保留，否则会退化成 fallback loop。
       synthScoreId:
         typeof meta.synthScoreId === 'string' && meta.synthScoreId ? meta.synthScoreId : undefined,
-      effectToggles: {
-        bloom: true,
-        particles: true,
-        projection: true,
-        gridLines: true,
-        ...(meta.effectToggles && typeof meta.effectToggles === 'object' ? meta.effectToggles : {}),
-      },
+      effectToggles: (() => {
+        var rawToggles =
+          meta.effectToggles && typeof meta.effectToggles === 'object' ? meta.effectToggles : {};
+        // Legacy charts serialize `particles`; new charts use `dynamicBackground`.
+        // Normalize to one boolean, then keep both keys for a compatibility window.
+        var legacyParticles =
+          typeof rawToggles.particles === 'boolean' ? rawToggles.particles : undefined;
+        var dynamicBackground =
+          typeof rawToggles.dynamicBackground === 'boolean'
+            ? rawToggles.dynamicBackground
+            : legacyParticles === undefined
+              ? true
+              : legacyParticles;
+        return {
+          bloom: true,
+          projection: true,
+          gridLines: true,
+          ...rawToggles,
+          dynamicBackground: dynamicBackground,
+          particles: dynamicBackground,
+        };
+      })(),
     },
     notes: notes,
   };

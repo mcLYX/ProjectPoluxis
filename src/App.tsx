@@ -15,6 +15,14 @@ import { dirOfUrl, isFetchableAssetBase, resolveAssetPath } from './utils/storyb
 import { SongSelect, SongSelectNavState, ResultInfo } from './components/SongSelect';
 import { OrientationHint } from './components/OrientationHint';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { OnboardingModal, TutorialCueBanner } from './components/OnboardingModal';
+import { createTutorialChart } from './utils/tutorialChart';
+import {
+  isOnboardingDone,
+  markOnboardingCompleted,
+  markOnboardingSkipped,
+  type OnboardingStep,
+} from './utils/onboarding';
 import type { TimingBarHandle, TimingMarker } from './components/TimingBar';
 import { DEMO_CHARTS } from './data/demoCharts';
 import { clearEditorDraft } from './data/editorDraft';
@@ -186,6 +194,12 @@ export function App() {
   const [wizardStep, setWizardStep] = useState<'idle' | 'step1' | 'step2'>('idle');
   const wizardStepRef = useRef<'idle' | 'step1' | 'step2'>('idle');
   wizardStepRef.current = wizardStep;
+  const [onboardingStep, setOnboardingStep] = useState<OnboardingStep>(() =>
+    isOnboardingDone() ? 'idle' : 'welcome'
+  );
+  const onboardingStepRef = useRef<OnboardingStep>(onboardingStep);
+  onboardingStepRef.current = onboardingStep;
+  const onboardingShouldEnterTutorialRef = useRef(false);
   const [wizardDts, setWizardDts] = useState<number[]>([]);
   const wizardSavedRef = useRef<{
     answerSound: boolean;
@@ -1112,7 +1126,13 @@ export function App() {
     setIsVisualSettingsMode(false);
     setVisualAutoDemo(false);
     setGameState('menu');
-    setShowSettings(true);
+    if (onboardingStepRef.current === 'calibrating') {
+      markOnboardingSkipped();
+      onboardingShouldEnterTutorialRef.current = false;
+      setOnboardingStep('idle');
+    } else {
+      setShowSettings(true);
+    }
   }, [clearPendingAudioStart, setEffectVolume]);
 
   const handleStartWizard = useCallback(() => {
@@ -1168,7 +1188,21 @@ export function App() {
     setVisualAutoDemo(false);
     setWizardStep('idle');
     setWizardDts([]);
-  }, [setEffectVolume, setCurrentChart]);
+    if (onboardingStepRef.current === 'calibrating') {
+      const goTutorial = onboardingShouldEnterTutorialRef.current;
+      onboardingShouldEnterTutorialRef.current = false;
+      globalAudio.stop();
+      setIsVisualSettingsMode(false);
+      if (goTutorial) {
+        setOnboardingStep('tutorial');
+        handleStartGame(createTutorialChart(), false);
+      } else {
+        setGameState('menu');
+        markOnboardingCompleted();
+        setOnboardingStep('idle');
+      }
+    }
+  }, [setEffectVolume, setCurrentChart, handleStartGame]);
 
   const handleWizardCancel = useCallback(() => {
     if (wizardSavedRef.current) {
@@ -1208,6 +1242,46 @@ export function App() {
     setWizardDts([]);
   }, []);
 
+  const handleOnboardingStartFullGuide = useCallback(() => {
+    onboardingShouldEnterTutorialRef.current = true;
+    setOnboardingStep('calibrating');
+    handleStartVisualSettings();
+    handleStartWizard();
+  }, [handleStartVisualSettings, handleStartWizard]);
+
+  const handleOnboardingStartCalibrationOnly = useCallback(() => {
+    onboardingShouldEnterTutorialRef.current = false;
+    setOnboardingStep('calibrating');
+    handleStartVisualSettings();
+    handleStartWizard();
+  }, [handleStartVisualSettings, handleStartWizard]);
+
+  const handleOnboardingSkip = useCallback(() => {
+    markOnboardingSkipped();
+    onboardingShouldEnterTutorialRef.current = false;
+    setOnboardingStep('idle');
+  }, []);
+
+  const handleOnboardingFinishToMenu = useCallback(() => {
+    markOnboardingCompleted();
+    onboardingShouldEnterTutorialRef.current = false;
+    setOnboardingStep('idle');
+    setGameState('menu');
+  }, []);
+
+  const handleOnboardingReplayTutorial = useCallback(() => {
+    onboardingShouldEnterTutorialRef.current = false;
+    setOnboardingStep('tutorial');
+    handleStartGame(createTutorialChart(), false);
+  }, [handleStartGame]);
+
+  useEffect(() => {
+    if (onboardingStep === 'tutorial' && gameState === 'menu' && resultInfo !== null) {
+      setResultInfo(null);
+      setOnboardingStep('completed');
+    }
+  }, [onboardingStep, gameState, resultInfo]);
+
   const handleReturnToMenu = useCallback(() => {
     // 离开编辑器时留一份内存快照：同来源再次进入可直接恢复旧行为。
     if (editorActiveRef.current && currentChartRef.current) {
@@ -1228,6 +1302,10 @@ export function App() {
       };
     }
     editorActiveRef.current = false;
+    if (onboardingStepRef.current === 'tutorial') {
+      markOnboardingSkipped();
+      setOnboardingStep('idle');
+    }
     if (transitionTimerRef.current) {
       window.clearTimeout(transitionTimerRef.current);
       transitionTimerRef.current = null;
@@ -1591,8 +1669,8 @@ export function App() {
 
         if (doHud) {
           const t = globalAudio.getCurrentTime();
-          if (inEditorPreview) {
-            // 编辑器预览：时间经 store 下发，只有订阅它的微型组件重渲染 ——
+          if (inEditorPreview || onboardingStepRef.current === 'tutorial') {
+            // 编辑器预览与新手教程：时间经 store 下发，只有订阅它的微型组件重渲染 ——
             // 不再 setGameTime，从而消除「整个 App 每 30fps 全树重渲染」。
             const md = currentChartRef.current.metadata;
             playheadStore.set({
@@ -1916,6 +1994,8 @@ export function App() {
         />
       )}
 
+      {onboardingStep === 'tutorial' && gameState === 'playing' && <TutorialCueBanner />}
+
       </div>{/* /UI 框 */}
 
       {/* Main Menu Screen — Vertical Card Carousel (封面背景全屏；卡片 UI 全屏铺满，靠 safe-area 避让刘海，无 2:1 限制) */}
@@ -1939,6 +2019,17 @@ export function App() {
       )}
 
       <Suspense fallback={null}>
+      {(onboardingStep === 'welcome' || onboardingStep === 'completed') && gameState === 'menu' && (
+        <OnboardingModal
+          step={onboardingStep}
+          onStartFullGuide={handleOnboardingStartFullGuide}
+          onStartCalibrationOnly={handleOnboardingStartCalibrationOnly}
+          onSkip={handleOnboardingSkip}
+          onReplayTutorial={handleOnboardingReplayTutorial}
+          onFinishToMenu={handleOnboardingFinishToMenu}
+        />
+      )}
+
       <SettingsModal
         isOpen={showSettings}
         onClose={() => setShowSettings(false)}

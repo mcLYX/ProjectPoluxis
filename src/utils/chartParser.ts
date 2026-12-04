@@ -34,15 +34,37 @@ export function parseAndValidateChart(input: string | unknown): ValidationResult
 
 export function exportChartJson(chart: ChartData): string {
   let out: any = chart;
-  // 「单根图层的导出与旧格式逐字兼容」的另一半保证：
-  //  - 没有显式图层 → 一个字段都不加（连 schemaVersion 也不写），保证旧谱导出逐字一致；
+  // 「单根图层的导出与旧格式兼容」的另一半保证：
+  //  - 没有显式图层 → 不加 layers / schemaVersion；
   //  - 有显式图层 → 标记为 v2；
   //  - layers 是空数组 → 直接剥掉，不留无意义的键。
+  // effectToggles 是唯一例外：过渡期同时写 dynamicBackground 与旧 particles。
   if (Array.isArray(chart.layers) && chart.layers.length > 0) {
     out = { ...chart, metadata: { ...chart.metadata, schemaVersion: 'v2' } };
   } else if (Array.isArray(chart.layers)) {
     out = { ...chart };
     delete out.layers;
   }
+
+  // Keep the legacy `particles` key in sync while old readers still depend on it.
+  const toggles = out.metadata?.effectToggles;
+  if (toggles) {
+    const dynamicBackground =
+      typeof toggles.dynamicBackground === 'boolean'
+        ? toggles.dynamicBackground
+        : toggles.particles !== false;
+    out = {
+      ...out,
+      metadata: {
+        ...out.metadata,
+        effectToggles: {
+          ...toggles,
+          dynamicBackground,
+          particles: dynamicBackground,
+        },
+      },
+    };
+  }
+
   return JSON.stringify(out, null, 2);
 }

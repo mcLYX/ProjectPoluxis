@@ -426,44 +426,6 @@ interface CinderSceneCache {
 
 // ==================== 场景 1：Neon Cyberspace（无尽青色霓虹赛博城市缓慢穿梭） ====================
 
-/** Static lower half of Neon Cyberspace: road gradient + two mist bands.
- *  Baked once per accent so the animated scene pays one blit instead of
- *  three full-width gradient fills every frame. */
-function drawNeonLowerLayers(
-  ctx: CanvasRenderingContext2D,
-  accent: Rgb,
-  vpX: number,
-  vpY: number,
-) {
-  const cyanMain = accent;
-  const cyanIce = lerpRgb(accent, WHITE, 0.55);
-  const fogColor: Rgb = lerpRgb({ r: 6, g: 24, b: 44 }, accent, 0.24);
-
-  const roadBg = ctx.createLinearGradient(0, vpY - 4, 0, ART_H);
-  roadBg.addColorStop(0, rgbaStr(lerpRgb({ r: 7, g: 30, b: 54 }, cyanMain, 0.2), 0));
-  roadBg.addColorStop(0.07, '#07223d');
-  roadBg.addColorStop(0.30, '#051428');
-  roadBg.addColorStop(1, '#020712');
-  ctx.fillStyle = roadBg;
-  ctx.fillRect(0, vpY - 4, ART_W, ART_H - (vpY - 4));
-
-  const mistBand = ctx.createLinearGradient(0, vpY - 96, 0, vpY + 54);
-  mistBand.addColorStop(0, rgbaStr(fogColor, 0));
-  mistBand.addColorStop(0.42, rgbaStr(fogColor, 0.34));
-  mistBand.addColorStop(0.64, rgbaStr(lerpRgb(fogColor, cyanMain, 0.24), 0.72));
-  mistBand.addColorStop(0.76, rgbaStr(lerpRgb(fogColor, cyanIce, 0.18), 0.48));
-  mistBand.addColorStop(1, rgbaStr(fogColor, 0));
-  ctx.fillStyle = mistBand;
-  ctx.fillRect(0, vpY - 96, ART_W, 150);
-
-  const vanishMist = ctx.createRadialGradient(vpX, vpY - 4, 6, vpX, vpY - 2, 138);
-  vanishMist.addColorStop(0, rgbaStr(lerpRgb(fogColor, cyanIce, 0.48), 0.52));
-  vanishMist.addColorStop(0.45, rgbaStr(lerpRgb(fogColor, cyanMain, 0.28), 0.28));
-  vanishMist.addColorStop(1, rgbaStr(fogColor, 0));
-  ctx.fillStyle = vanishMist;
-  ctx.fillRect(0, vpY - 140, ART_W, 240);
-}
-
 function buildNeonSceneCache(
   accent: Rgb,
   dpr: number,
@@ -1359,8 +1321,6 @@ function renderNebulaDriftScene(
 
   const skyAccent = accent; // #38bdf8
   const iceStar = lerpRgb(accent, WHITE, 0.52);
-  const nebulaViolet: Rgb = { r: 139, g: 92, b: 246 };
-  const hydrogenRose: Rgb = { r: 232, g: 121, b: 249 };
   const warmGold: Rgb = { r: 251, g: 191, b: 36 };
 
   // 极轻微的零重力漂移视角（静止时归零居中）

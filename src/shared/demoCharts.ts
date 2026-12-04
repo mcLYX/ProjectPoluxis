@@ -24,7 +24,7 @@ export var DEMO_CHARTS = {
         accentColor: '#00f0ff',
       },
       noteColor: '#00f0ff',
-      effectToggles: { bloom: true, particles: true, projection: true, gridLines: true },
+      effectToggles: { bloom: true, dynamicBackground: true, particles: true, projection: true, gridLines: true },
     },
     events: [
       { id: 'evt-1', type: 'event', eventType: 'text_display', beat: 1, text: '欢迎来到 Event Showcase!', textDuration: 3, fontSize: 42, color: '#00f0ff', y: -0.5 },

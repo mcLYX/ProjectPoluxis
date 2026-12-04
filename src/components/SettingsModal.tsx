@@ -202,7 +202,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       qualityMode: mode,
       customAntialias: p.customAntialias,
       customBloom: p.customBloom,
-      customParticles: p.customParticles,
+      customDynamicBackground: p.customDynamicBackground,
       customDynamicLighting: p.customDynamicLighting,
       customHitEffects: p.customHitEffects,
       customRenderScale: p.customRenderScale,
@@ -303,10 +303,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         onChange={(v) => editCustom({ customBloom: v })}
       />
       <QualityToggle
-        label={t('settings.custom.particles')}
-        checked={quality.customParticles}
+        label={t('settings.custom.dynamicBackground')}
+        checked={quality.customDynamicBackground}
         disabled={customOptDisabled}
-        onChange={(v) => editCustom({ customParticles: v })}
+        onChange={(v) => editCustom({ customDynamicBackground: v })}
       />
       <QualityToggle
         label={t('settings.custom.dynamicLighting')}
@@ -480,7 +480,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="flex items-center gap-2 text-sm font-bold text-cyan-300">
           <Sparkles size={16} /> {t('settings.theme.title')}
         </div>
-        {!quality.customParticles && (
+        {!quality.customDynamicBackground && (
           <div className="flex items-start gap-2 rounded-lg border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-[11px] leading-relaxed text-amber-200">
             <AlertTriangle size={14} className="mt-px shrink-0" />
             <span>{t('settings.theme.dynamicBackgroundOffWarning')}</span>
