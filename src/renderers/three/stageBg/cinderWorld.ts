@@ -8,7 +8,7 @@ import {
   createTetrahedronFlat,
   createUnitBoxFlat,
   seededRand,
-} from './geo';
+} from './geoLegacy';
 import { createAccentMatteMaterial, createObsidianMaterial } from './materials';
 import {
   applyAtmosphereStops,

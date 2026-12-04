@@ -9,7 +9,7 @@ export type BgThemeId =
   | 'particle-flow'
   | 'neon-avenue'
   | 'cyber-mainframe'
-  | 'holo-rain'
+  | 'overdrive-horizon'
   | 'nebula-canyon'
   | 'solar-sail'
   | 'zero-g-void'
@@ -56,11 +56,11 @@ export const BG_THEMES: readonly BgThemeMeta[] = [
     swatch: ['#38bdf8', '#e879f9'],
   },
   {
-    id: 'holo-rain',
+    id: 'overdrive-horizon',
     group: 'neon-cyberspace',
-    nameKey: 'settings.theme.holoRain',
-    descKey: 'settings.theme.holoRainDesc',
-    swatch: ['#67e8f9', '#1e3a8a'],
+    nameKey: 'settings.theme.overdriveHorizon',
+    descKey: 'settings.theme.overdriveHorizonDesc',
+    swatch: ['#472145', '#c45b3d'],
   },
   // ── Nebula Drift ──
   {
@@ -112,10 +112,18 @@ export const DEFAULT_BG_THEME: BgThemeId = 'particle-flow';
 
 const STORAGE_KEY = 'poluxis_bg_theme';
 const VALID_THEME_IDS = new Set<string>(BG_THEMES.map((t) => t.id));
+const LEGACY_THEME_IDS: Record<string, BgThemeId> = {
+  'holo-rain': 'overdrive-horizon',
+};
 
 function readPersistedTheme(): BgThemeId {
   const raw = safeStorage.getItem(STORAGE_KEY);
   if (raw && VALID_THEME_IDS.has(raw)) return raw as BgThemeId;
+  const migrated = raw ? LEGACY_THEME_IDS[raw] : undefined;
+  if (migrated) {
+    safeStorage.setItem(STORAGE_KEY, migrated);
+    return migrated;
+  }
   return DEFAULT_BG_THEME;
 }
 

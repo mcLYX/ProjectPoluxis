@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 // 卡片专属样式（收起态 hover 光晕 + 结算入场动画的 keyframes）。
 // ⚠️ 历史上这个文件没有被任何模块 import，里面两条规则一直是死代码；组件必须显式引入。
 import './SongCard.css';
-import { cssVars } from '../utils/style';
+import { cssVars, hudAccentVars } from '../utils/style';
 import { BeatmapItem, SongItem, AlbumItem, DifficultyEntry } from '../types/beatmap';
 
 // 编辑态输入框：压暗背景并模糊底层专辑图，提升在彩色封面上的可读性。
@@ -39,7 +39,7 @@ interface SongCardProps {
   /** 覆盖加载中的文案（阶段 + 百分比，如「音频 42%」）；缺省为 t('songcard.loading')。 */
   loadingLabel?: string | null;
   currentDifficultyIdx?: number;
-  onExpand: () => void;
+  onExpand: (id: string) => void;
   onCollapse: () => void;
   onEnterAlbum?: (album: AlbumItem) => void;
   onStartGame?: (song: SongItem, diffIdx: number) => void;
@@ -212,7 +212,7 @@ function JudgeStat({
   );
 }
 
-export const SongCard: React.FC<SongCardProps> = ({
+export const SongCard = React.memo(function SongCard({
   item,
   isExpanded,
   isLoading = false,
@@ -236,7 +236,7 @@ export const SongCard: React.FC<SongCardProps> = ({
   onEditToggleMakeChart,
   onDeleteDifficulty,
   onSave,
-  }) => {
+}: SongCardProps) {
   const { t } = useI18n();
   const [coverError, setCoverError] = useState(false);
   const [showDiffMenu, setShowDiffMenu] = useState(false);
@@ -327,7 +327,7 @@ export const SongCard: React.FC<SongCardProps> = ({
     if (isExpanded) {
       onCollapse();
     } else {
-      onExpand();
+      onExpand(item.id);
     }
   };
 
@@ -360,7 +360,7 @@ export const SongCard: React.FC<SongCardProps> = ({
       className={`
         relative rounded-2xl ${inResult ? 'cursor-default' : 'cursor-pointer'} overflow-hidden
         ${className}
-        transition-all duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)]
+        transition-[width,height,max-width,max-height,transform,box-shadow] duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)]
         ${isExpanded
           ? inResult
             ? 'w-[94vw] max-w-[600px] h-[86vh] max-h-[720px] scale-100 z-30 song-card__expanded-result'
@@ -368,9 +368,10 @@ export const SongCard: React.FC<SongCardProps> = ({
           : 'w-[28vw] max-w-[120px] h-[60vh] max-h-[360px] hover:scale-[1.04] z-10 song-card__collapsed'
         }
         flex-shrink-0
-        border backdrop-blur-md
+        border
       `}
       style={cssVars({
+        contain: 'layout paint style',
         background: showCover
           ? undefined
           : `linear-gradient(160deg, ${rgba(accent, 0.16)} 0%, rgba(10, 13, 18, 0.86) 100%)`,
@@ -497,7 +498,11 @@ export const SongCard: React.FC<SongCardProps> = ({
                 if (bpmDraft && Number.isFinite(n) && n > 0) onEditFieldChange?.('bpm', n);
                 setBpmDraft(null);
               }}
-              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+                  e.currentTarget.blur();
+                }
+              }}
               placeholder="BPM"
               className="glass-input rounded-lg px-2 py-1 text-xs font-mono text-white/70 outline-none w-24"
               style={EDIT_INPUT_STYLE}
@@ -684,10 +689,15 @@ export const SongCard: React.FC<SongCardProps> = ({
         </div>
       )}
 
-      {/* Source badge (top-right, expanded only) */}
-      {isExpanded && item.source && item.source !== 'builtin' && (
+      {/* Source badge (top-right, expanded only). Keep it mounted so it fades
+          with the card instead of popping in before the size transition starts. */}
+      {item.source && item.source !== 'builtin' && (
         <div
-          className="absolute top-5 right-5 z-10 px-2.5 py-1 rounded-full text-[10px] font-bold font-orbitron tracking-wider border backdrop-blur-sm"
+          className={`
+            absolute top-5 right-5 z-10 px-2.5 py-1 rounded-full text-[10px] font-bold font-orbitron tracking-wider border backdrop-blur-sm
+            transition-[opacity,transform] duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)]
+            ${isExpanded ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-3 pointer-events-none'}
+          `}
           style={{
             color: item.source === 'online' ? '#22d3ee' : '#fbbf24',
             borderColor: item.source === 'online' ? 'rgba(34,211,238,0.5)' : 'rgba(251,191,36,0.5)',
@@ -990,7 +1000,7 @@ export const SongCard: React.FC<SongCardProps> = ({
                 onSave?.();
               }}
               className="px-5 py-2.5 rounded-xl glass-btn-primary font-bold text-sm hover:scale-105 active:scale-95 transition flex items-center gap-1.5"
-              style={cssVars({ '--hud-accent': '#22d3ee' })}
+              style={cssVars(hudAccentVars('#22d3ee'))}
             >
               <Save size={14} />
               {t('fab.save')}
@@ -1001,7 +1011,7 @@ export const SongCard: React.FC<SongCardProps> = ({
             data-action="enter"
             onClick={handleEnterAlbum}
             className="px-5 py-2.5 rounded-xl glass-btn-primary font-bold text-sm hover:scale-105 active:scale-95 transition flex items-center gap-1.5"
-            style={cssVars({ '--hud-accent': '#10b981' })}
+            style={cssVars(hudAccentVars('#10b981'))}
           >
             {t('songcard.enter')}
             <ChevronRight size={16} />
@@ -1159,12 +1169,13 @@ export const SongCard: React.FC<SongCardProps> = ({
         </div>
       )}
 
-      {/* Album song count (expanded, bottom-left area) */}
-      {item.type === 'album' && isExpanded && (
+      {/* Album song count (expanded, bottom-left area). Mounted while collapsed
+          so its opacity/transform transition actually runs with the card. */}
+      {item.type === 'album' && (
         <div
           className={`
             absolute bottom-5 left-5
-            transition-all duration-400
+            transition-[opacity,transform] duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)]
             ${isExpanded ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4 pointer-events-none'}
           `}
         >
@@ -1175,4 +1186,4 @@ export const SongCard: React.FC<SongCardProps> = ({
       )}
     </div>
   );
-};
+});

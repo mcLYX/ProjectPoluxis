@@ -200,6 +200,10 @@ export function createStageFogUniforms(): StageFogUniforms {
     uEdgeRim: { value: DEFAULT_STAGE_BG_DEBUG.edgeRim },
     uRimPower: { value: DEFAULT_STAGE_BG_DEBUG.rimPower },
     uAccentOpacityMul: { value: DEFAULT_STAGE_BG_DEBUG.accentOpacity },
+    uStageFogColor: { value: new THREE.Color('#290d0a') },
+    uStageFogNear: { value: 42 },
+    uStageFogFar: { value: 166 },
+    uStageFogStrength: { value: 0.82 },
   };
 }
 
@@ -212,5 +216,76 @@ export function createStageLightUniforms(): StageLightUniforms {
     uHemiSky: { value: new THREE.Color('#1c4257') },
     uHemiGround: { value: new THREE.Color('#03070d') },
     uRimStrength: { value: 0.45 },
+    uNoteLightPos: {
+      value: Array.from({ length: 8 }, () => new THREE.Vector4(0, 0, 0, 0)),
+    },
+    uNoteLightCol: {
+      value: Array.from({ length: 8 }, () => new THREE.Vector4(0, 0, 0, 0)),
+    },
+    uNoteLightShape: {
+      value: Array.from({ length: 8 }, () => new THREE.Vector4(3.84, 1, 0, -1)),
+    },
   };
+}
+
+/**
+ * Blend authored theme accents into the adaptive palette without replacing its
+ * background-derived luminance. Used by Cinder presets to tint rims/edges while
+ * keeping the chart's own atmospheric field.
+ */
+export function blendThemeAccents(
+  palette: StagePalette,
+  primaryHex: string,
+  secondaryHex: string,
+  amount: number,
+): void {
+  const k = Math.max(0, Math.min(1, amount));
+  const primary = new THREE.Color(primaryHex);
+  const secondary = new THREE.Color(secondaryHex);
+
+  palette.primary.lerp(primary, k);
+  palette.secondary.lerp(secondary, k);
+  palette.highlight.lerp(primary, k * 0.55).lerp(secondary, k * 0.2);
+  palette.fog.lerp(primary, k * 0.12);
+}
+
+/**
+ * Apply the shared exponential depth fog to a standard Three material by
+ * patching its compiled shader. `fadeWithFog` is used by additive spark
+ * materials, where mixing to black is the correct fade-out.
+ */
+export function applyStageFog<T extends THREE.Material>(
+  material: T,
+  fog: StageFogUniforms,
+  fadeWithFog = false,
+): T {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uFogDensity = fog.uFogDensity;
+    shader.uniforms.uFogFade = { value: fadeWithFog ? 1 : 0 };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying float vStageFogDepth;',
+      )
+      .replace(
+        '#include <project_vertex>',
+        '#include <project_vertex>\nvStageFogDepth = -mvPosition.z;',
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nuniform float uFogDensity;\nuniform float uFogFade;\nvarying float vStageFogDepth;',
+      )
+      .replace(
+        '#include <dithering_fragment>',
+        `#include <dithering_fragment>
+        float stageFog = clamp(1.0 - exp(-pow(max(vStageFogDepth, 0.0) * uFogDensity, 2.0)), 0.0, 1.0);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.0), stageFog * uFogFade);`,
+      );
+  };
+  material.customProgramCacheKey = () => `stage-fog-${fadeWithFog ? 1 : 0}`;
+  material.needsUpdate = true;
+  return material;
 }

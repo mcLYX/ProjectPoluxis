@@ -54,6 +54,11 @@ import { ArrowLeft, Home, ClipboardPaste, Loader2, X } from 'lucide-react';
 /** Default accent color used when a beatmap item defines none. */
 const DEFAULT_ACCENT = '#0ea5e9';
 
+/** Visible fade delay for the full-screen backdrop. The new image commit is
+ *  deferred by the same amount so background decode/blur stays off the click's
+ *  first-frame path. */
+const BG_FADE_DELAY_MS = 500;
+
 /** Dimmed accent-color gradient used as the backdrop when a card has no cover. */
 function dimAccentGradient(hex: string): string {
   const clean = hex.replace('#', '');
@@ -342,7 +347,10 @@ export const SongSelect: React.FC<SongSelectProps> = ({
   }, [viewDepth, currentAlbumId, albumStack, expandedId, selectedDifficulties, onStateChange]);
 
   useEffect(() => {
-    notifyStateChange();
+    // Defer the App state sync to a later task so the expanded card gets its
+    // first painted frame before another full App/SongSelect render cycle.
+    const timer = window.setTimeout(notifyStateChange, 0);
+    return () => window.clearTimeout(timer);
   }, [notifyStateChange]);
 
   // Load manifest on mount — two phases, never blocking game entry:
@@ -521,13 +529,27 @@ export const SongSelect: React.FC<SongSelectProps> = ({
     // 会因 songId 不符被 reportPhase 丢弃）。
     loadStateRef.current = { songId: song.id, audio: idleStage(), chart: idleStage() };
 
+    // Resume inside the click's user-gesture turn, but defer awaiting it and all
+    // heavy decode work until after the browser has painted the first card frame.
+    const resumePromise = audioInitializedRef.current
+      ? Promise.resolve()
+      : globalAudio.resume()
+          .then(() => { audioInitializedRef.current = true; })
+          .catch(() => {});
+    const afterPaint = () => new Promise<void>((resolve) => {
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => window.setTimeout(resolve, 0));
+      } else {
+        window.setTimeout(resolve, 0);
+      }
+    });
+
     const loadPromise = (async () => {
       try {
-        // Initialize audio context on first interaction (browsers require user gesture)
-        if (!audioInitializedRef.current) {
-          await globalAudio.resume();
-          audioInitializedRef.current = true;
-        }
+        await afterPaint();
+        if (cancelled || abort.signal.aborted) return;
+        await resumePromise;
+        if (cancelled || abort.signal.aborted) return;
 
         // Load audio (only once per song — same audio across all difficulties)
         if (song.audio) {
@@ -554,6 +576,22 @@ export const SongSelect: React.FC<SongSelectProps> = ({
           globalAudio.setSynthesizedTrack(song.bpm || 140, embeddedId ?? song.title);
           if (!cancelled) reportPhase(song.id, 'audio', 'ready');
         }
+
+        // Audio decode already waits for the first painted frame above; give
+        // chart parsing a little more room so it does not overlap the transition.
+        await new Promise<void>((resolve) => {
+          if (cancelled || abort.signal.aborted) return resolve();
+          const timer = window.setTimeout(() => {
+            abort.signal.removeEventListener('abort', onAbort);
+            resolve();
+          }, 200);
+          const onAbort = () => {
+            window.clearTimeout(timer);
+            resolve();
+          };
+          abort.signal.addEventListener('abort', onAbort, { once: true });
+        });
+        if (cancelled || abort.signal.aborted) return;
 
         // Preload chart for current difficulty。同曲同难度已预载过（反复切卡回来）
         // 则直接复用，不重复下载。
@@ -632,10 +670,15 @@ export const SongSelect: React.FC<SongSelectProps> = ({
 
   useEffect(() => {
     if (!targetBg) return; // collapsed: keep last layer so it can fade out
-    const next: 'a' | 'b' = activeBgLayerRef.current === 'a' ? 'b' : 'a';
-    setBgLayers((prev) => ({ ...prev, [next]: targetBg }));
-    activeBgLayerRef.current = next;
-    setActiveBgLayer(next);
+    // Commit the new background exactly when the wrapper starts fading in, so
+    // decode + 48px blur do not touch the card's click-to-first-frame path.
+    const timer = window.setTimeout(() => {
+      const next: 'a' | 'b' = activeBgLayerRef.current === 'a' ? 'b' : 'a';
+      setBgLayers((prev) => ({ ...prev, [next]: targetBg }));
+      activeBgLayerRef.current = next;
+      setActiveBgLayer(next);
+    }, BG_FADE_DELAY_MS);
+    return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetBg]);
 
@@ -1240,25 +1283,21 @@ export const SongSelect: React.FC<SongSelectProps> = ({
           采不到容器之外的页面背景，表现就是"模糊没渲染出来、几乎透明"（安卓
           WebView 上尤其明显）。改为兄弟层之后，面板的 backdrop 才是真正的页面
           背景，磨砂玻璃才成立。 */}
-      <div
-        aria-hidden
-        className="absolute inset-0 z-0 bg-black/45 backdrop-blur-md pointer-events-none"
-      />
-      {/* Dim + blurred cover background — fades in when a card is expanded, and
-          cross-dissolves when switching cards. All transitions delayed 0.5s. */}
+      {/* A/B: game backdrop dim (no blur), then unblurred cover layers, then a
+          single constant 48px backdrop blur over both. */}
+      <div aria-hidden className="absolute inset-0 z-0 bg-black/45 pointer-events-none" />
       <div
         aria-hidden
         className="absolute inset-0 z-0 overflow-hidden pointer-events-none"
-        style={{ opacity: activeBgCoverItemId ? 1 : 0, transition: 'opacity 600ms ease 0.5s' }}
+        style={{ opacity: activeBgCoverItemId ? 1 : 0, transition: `opacity 600ms ease ${BG_FADE_DELAY_MS}ms` }}
       >
         <div
           className="absolute inset-0 bg-cover bg-center"
           style={{
             backgroundImage: bgLayers.a,
             opacity: activeBgLayer === 'a' ? 1 : 0,
-            filter: 'blur(48px)',
             transform: 'scale(1.25)',
-            transition: 'opacity 600ms ease 0.5s',
+            transition: 'opacity 600ms ease',
           }}
         />
         <div
@@ -1266,13 +1305,13 @@ export const SongSelect: React.FC<SongSelectProps> = ({
           style={{
             backgroundImage: bgLayers.b,
             opacity: activeBgLayer === 'b' ? 1 : 0,
-            filter: 'blur(48px)',
             transform: 'scale(1.25)',
-            transition: 'opacity 600ms ease 0.5s',
+            transition: 'opacity 600ms ease',
           }}
         />
         <div className="absolute inset-0 bg-black/70" />
       </div>
+      <div aria-hidden className="absolute inset-0 z-0 backdrop-blur-[48px] pointer-events-none" />
 
       {/* 全屏层：卡片轮播横向铺满整屏（滚动连续），上下栏另行固定在 2:1 安全区 */}
       <div className="absolute inset-0 flex flex-col">
@@ -1444,7 +1483,8 @@ export const SongSelect: React.FC<SongSelectProps> = ({
             // an extra translateY+scale cardFadeIn on top would duplicate the
             // easing curve and cause the old iPhone-SE "overshoot out of
             // viewport" bug.
-            const shouldCenterOnExpanded = (justExitedResult || editId === item.id) && isExpanded;
+            const isEditing = editId === item.id;
+            const shouldCenterOnExpanded = (justExitedResult || isEditing) && isExpanded;
 
             const isDimmedSibling = !!editId && editId !== item.id;
             const cardClass = [
@@ -1460,7 +1500,7 @@ export const SongSelect: React.FC<SongSelectProps> = ({
                 isLoading={isLoading}
                 loadingLabel={isLoading ? startPhase : null}
                 currentDifficultyIdx={diffIdx}
-                onExpand={() => handleExpand(item.id)}
+                onExpand={handleExpand}
                 onCollapse={handleCollapse}
                 onEnterAlbum={item.type === 'album' ? handleEnterAlbum : undefined}
                 onStartGame={item.type === 'song' && isCustomResultCard ? () => onRetryCustom?.() : (item.type === 'song' ? handleStartGame : undefined)}
@@ -1470,14 +1510,14 @@ export const SongSelect: React.FC<SongSelectProps> = ({
                 onExitResult={hasResultPayload ? exitResultMode : undefined}
                 className={cardClass}
                 centerWhenExpanded={shouldCenterOnExpanded}
-                editMode={editId === item.id}
-                editValues={editId === item.id && editDraft ? editDraft : undefined}
-                onEditFieldChange={handleEditFieldChange}
-                onEditPickAudio={handleEditPickAudio}
-                onEditPickCover={handleEditPickCover}
-                onEditToggleMakeChart={handleEditToggleMakeChart}
-                onDeleteDifficulty={handleDeleteDifficulty}
-                onSave={handleSave}
+                editMode={isEditing}
+                editValues={isEditing && editDraft ? editDraft : undefined}
+                onEditFieldChange={isEditing ? handleEditFieldChange : undefined}
+                onEditPickAudio={isEditing ? handleEditPickAudio : undefined}
+                onEditPickCover={isEditing ? handleEditPickCover : undefined}
+                onEditToggleMakeChart={isEditing ? handleEditToggleMakeChart : undefined}
+                onDeleteDifficulty={isEditing ? handleDeleteDifficulty : undefined}
+                onSave={isEditing ? handleSave : undefined}
               />
             );
             if (showDivider) {

@@ -49,7 +49,7 @@ export type PresetCustom = {
 export const PRESET_VALUES: Record<Exclude<QualityMode, 'custom'>, PresetCustom> = {
   lite:     { customAntialias: false, customBloom: false, customParticles: false, customDynamicLighting: false, customHitEffects: false, customRenderScale: 1.0 },
   low:      { customAntialias: false, customBloom: false, customParticles: false, customDynamicLighting: false, customHitEffects: false, customRenderScale: 0.75 },
-  standard: { customAntialias: true,  customBloom: false, customParticles: true,  customDynamicLighting: false, customHitEffects: false, customRenderScale: 1.0 },
+  standard: { customAntialias: false, customBloom: false, customParticles: true,  customDynamicLighting: false, customHitEffects: false, customRenderScale: 1.0 },
   high:     { customAntialias: true,  customBloom: true,  customParticles: true,  customDynamicLighting: false, customHitEffects: false, customRenderScale: 1.0 },
   ultra:    { customAntialias: true,  customBloom: true,  customParticles: true,  customDynamicLighting: true,  customHitEffects: true,  customRenderScale: 1.0 },
 };
@@ -58,7 +58,7 @@ const DEFAULT_QUALITY: QualityState = {
   // 占位初值；init() 会按 qualityMode 从 PRESET_VALUES 回填 custom*，故此处与
   // 'standard' 预设保持一致即可（不依赖这些值生效）。
   qualityMode: 'standard',
-  customAntialias: true,
+  customAntialias: false,
   customBloom: false,
   customParticles: true,
   customDynamicLighting: false,

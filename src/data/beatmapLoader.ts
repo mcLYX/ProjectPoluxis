@@ -29,7 +29,7 @@ function getFallbackChartData(): ChartData {
   /* 深拷贝：正常加载路径（下方 `loadChartForDifficulty`）返回的就是深拷贝，回落路径
    * 若交出**共享引用**，游玩运行时 / 编辑器对谱面的就地修改会污染之后每一次回落
    * （审查文档第二节 #21 的相邻缺陷）。DEMO_CHARTS 是字面量常量表，必有元素。 */
-  return JSON.parse(JSON.stringify(Object.values(DEMO_CHARTS)[0]));
+  return structuredClone(Object.values(DEMO_CHARTS)[0]);
 }
 
 const BASE_URL = import.meta.env.BASE_URL;
@@ -74,12 +74,12 @@ export async function loadChartForDifficulty(
   if (raw.startsWith('embedded://')) {
     const id = raw.slice('embedded://'.length);
     const chart = DEMO_CHARTS[id];
-    if (chart) return JSON.parse(JSON.stringify(chart));
+    if (chart) return structuredClone(chart);
     if (isFallbackSong(item.id)) return getFallbackChart();
     throw new Error(`内置谱面不存在：${id}`);
   }
   const cachedChart = chartJsonCache.get(raw);
-  if (cachedChart) return JSON.parse(JSON.stringify(cachedChart));
+  if (cachedChart) return structuredClone(cachedChart);
   try {
     const url = raw.startsWith('idb://') ? await resolveIdbUrl(raw) : resolveBeatmapUrl(raw);
     const res = await fetch(url, { signal });
@@ -101,7 +101,7 @@ export async function loadChartForDifficulty(
       chartJsonCache.delete(oldest);
     }
     // 返回副本，缓存原件保持不被调用方修改
-    return JSON.parse(JSON.stringify(result.chart));
+    return structuredClone(result.chart);
   } catch (e) {
     // 调用方主动中止（如玩家切走卡片）：向上抛出，不回落 fallback、不报错误日志。
     if (signal?.aborted) throw e;

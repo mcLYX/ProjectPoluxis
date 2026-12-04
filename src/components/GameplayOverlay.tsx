@@ -4,6 +4,7 @@ import { useI18n } from '../i18n';
 import { useMods, getEffectiveMods } from '../modsStore';
 import type { ChartData } from '../types/game';
 import { adjustBrightness, FALLBACK_BG, withAlpha } from '../utils/appHelpers';
+import { hudAccentVars } from '../utils/style';
 import { TimingBar, type TimingBarHandle } from './TimingBar';
 
 type HudCssVars = React.CSSProperties & { [k: `--${string}`]: string };
@@ -14,7 +15,7 @@ export function buildHudPalette(rawBgScheme: ChartData['metadata']['bgScheme'] |
     : FALLBACK_BG;
   const accent = bgScheme.accentColor;
   const hudCssVars: HudCssVars = {
-    '--hud-accent': accent,
+    ...hudAccentVars(accent),
     '--hud-accent-20': withAlpha(accent, 0.2),
     '--hud-accent-30': withAlpha(accent, 0.3),
     '--hud-accent-40': withAlpha(accent, 0.4),

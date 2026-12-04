@@ -71,6 +71,12 @@ interface BuiltinDynamicCoverProps {
 
 const ART_W = 420;
 const ART_H = 560;
+/** Upper DPR bound for the cover backing store. The art is only ever displayed
+ *  at ~420–600 CSS px; 1.35 keeps it crisp while cutting fill-rate substantially
+ *  on high-DPR phones. Low-DPR devices use 1.0 instead of the old 1.4 floor. */
+const COVER_DPR_MAX = 1.35;
+const COVER_FPS = 30;
+const COVER_FRAME_MS = 1000 / COVER_FPS;
 const TAU = Math.PI * 2;
 const WHITE: Rgb = { r: 255, g: 255, b: 255 };
 
@@ -350,13 +356,292 @@ const CINDER_STREAM: FlyingCinderSpec[] = Array.from({ length: 24 }, (_, i) => {
   };
 });
 
+// ==================== 共享离屏 Sprite / 静态层缓存工具 ====================
+
+function makeOffscreenCanvas(w: number, h: number, alpha = true): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  if (!alpha) {
+    // 提示浏览器创建不透明 backing store
+    c.getContext('2d', { alpha: false });
+  }
+  return c;
+}
+
+/** 预烘焙 64x64 径向辉光贴图，用于替代每帧循环内的 createRadialGradient。 */
+function createRadialGlowSprite(
+  innerCol: Rgb,
+  innerAlpha: number,
+  midCol: Rgb | null,
+  midAlpha: number,
+  size = 64,
+): HTMLCanvasElement {
+  const c = makeOffscreenCanvas(size, size, true);
+  const gCtx = c.getContext('2d');
+  if (!gCtx) return c;
+  const r = size * 0.5;
+  const grad = gCtx.createRadialGradient(r, r, 0.5, r, r, r);
+  grad.addColorStop(0, rgbaStr(innerCol, innerAlpha));
+  if (midCol) {
+    grad.addColorStop(0.42, rgbaStr(midCol, midAlpha));
+  }
+  grad.addColorStop(1, rgbaStr(midCol ?? innerCol, 0));
+  gCtx.fillStyle = grad;
+  gCtx.fillRect(0, 0, size, size);
+  return c;
+}
+
+interface NeonSceneCache {
+  key: string;
+  backdrop: HTMLCanvasElement; // skyGrad + horizonGlow + roadBg (不透明底层)
+  lowerMist: HTMLCanvasElement; // mistBand + vanishMist (覆盖在远景天际线之上的地平线雾带，局部高度)
+  farSkyBack: HTMLCanvasElement; // 19 栋远层巨塔群 (宽 ART_W + 24)
+  farSkyMid: HTMLCanvasElement; // backVeil + 14 栋中远层建筑群 (宽 ART_W + 24)
+  haloSprites: HTMLCanvasElement[]; // tonePalette 7 色路面倒影贴图
+  roadLineGrads: CanvasGradient[]; // 6 条固定道路导光线渐变
+}
+
+interface NebulaSceneCache {
+  key: string;
+  bg: HTMLCanvasElement; // 深空底色
+  stars: HTMLCanvasElement; // 42 颗背景星群
+  planet: HTMLCanvasElement; // 行星本体 + 背光晕 + 前后光环
+  coreGlow: HTMLCanvasElement; // coreGlow + hAlphaGlow 局部贴图
+  cloudLeft: HTMLCanvasElement; // 左侧星云柱
+  cloudRight: HTMLCanvasElement; // 右侧星云柱
+  flareSprite: HTMLCanvasElement; // 中心十字星芒晕
+  thrSprite: HTMLCanvasElement; // 探测器尾焰晕
+}
+
+interface CinderSceneCache {
+  key: string;
+  backdrop: HTMLCanvasElement; // skyGrad + forgeHaze + 三层火山岩脊与熔岩脉
+  farAura: HTMLCanvasElement; // 远方钻石星辉晕 (390x390)
+  emberHaloSprite: HTMLCanvasElement; // 焦炭热晕贴图
+  sparkleIceSprite: HTMLCanvasElement; // 钻石星芒晕 (冰蓝)
+  sparkleVioletSprite: HTMLCanvasElement; // 钻石星芒晕 (棱镜紫)
+  sparkleWhiteSprite: HTMLCanvasElement; // 钻石星芒晕 (纯白)
+}
+
 // ==================== 场景 1：Neon Cyberspace（无尽青色霓虹赛博城市缓慢穿梭） ====================
+
+/** Static lower half of Neon Cyberspace: road gradient + two mist bands.
+ *  Baked once per accent so the animated scene pays one blit instead of
+ *  three full-width gradient fills every frame. */
+function drawNeonLowerLayers(
+  ctx: CanvasRenderingContext2D,
+  accent: Rgb,
+  vpX: number,
+  vpY: number,
+) {
+  const cyanMain = accent;
+  const cyanIce = lerpRgb(accent, WHITE, 0.55);
+  const fogColor: Rgb = lerpRgb({ r: 6, g: 24, b: 44 }, accent, 0.24);
+
+  const roadBg = ctx.createLinearGradient(0, vpY - 4, 0, ART_H);
+  roadBg.addColorStop(0, rgbaStr(lerpRgb({ r: 7, g: 30, b: 54 }, cyanMain, 0.2), 0));
+  roadBg.addColorStop(0.07, '#07223d');
+  roadBg.addColorStop(0.30, '#051428');
+  roadBg.addColorStop(1, '#020712');
+  ctx.fillStyle = roadBg;
+  ctx.fillRect(0, vpY - 4, ART_W, ART_H - (vpY - 4));
+
+  const mistBand = ctx.createLinearGradient(0, vpY - 96, 0, vpY + 54);
+  mistBand.addColorStop(0, rgbaStr(fogColor, 0));
+  mistBand.addColorStop(0.42, rgbaStr(fogColor, 0.34));
+  mistBand.addColorStop(0.64, rgbaStr(lerpRgb(fogColor, cyanMain, 0.24), 0.72));
+  mistBand.addColorStop(0.76, rgbaStr(lerpRgb(fogColor, cyanIce, 0.18), 0.48));
+  mistBand.addColorStop(1, rgbaStr(fogColor, 0));
+  ctx.fillStyle = mistBand;
+  ctx.fillRect(0, vpY - 96, ART_W, 150);
+
+  const vanishMist = ctx.createRadialGradient(vpX, vpY - 4, 6, vpX, vpY - 2, 138);
+  vanishMist.addColorStop(0, rgbaStr(lerpRgb(fogColor, cyanIce, 0.48), 0.52));
+  vanishMist.addColorStop(0.45, rgbaStr(lerpRgb(fogColor, cyanMain, 0.28), 0.28));
+  vanishMist.addColorStop(1, rgbaStr(fogColor, 0));
+  ctx.fillStyle = vanishMist;
+  ctx.fillRect(0, vpY - 140, ART_W, 240);
+}
+
+function buildNeonSceneCache(
+  accent: Rgb,
+  dpr: number,
+  mainCtx: CanvasRenderingContext2D,
+): NeonSceneCache {
+  const key = `${accent.r},${accent.g},${accent.b}:${dpr}`;
+  const vpX = ART_W * 0.5;
+  const vpY = 296;
+  const cyanMain = accent;
+  const cyanIce = lerpRgb(accent, WHITE, 0.55);
+  const cyanDeep: Rgb = { r: 14, g: 165, b: 233 };
+  const cyanMint: Rgb = { r: 45, g: 212, b: 191 };
+  const neonViolet: Rgb = { r: 168, g: 85, b: 247 };
+  const neonMagenta: Rgb = { r: 244, g: 63, b: 142 };
+  const neonAmber: Rgb = { r: 251, g: 146, b: 60 };
+  const fogColor: Rgb = lerpRgb({ r: 6, g: 24, b: 44 }, accent, 0.24);
+  const tonePalette: Rgb[] = [
+    cyanMain,
+    cyanIce,
+    cyanDeep,
+    cyanMint,
+    neonViolet,
+    neonMagenta,
+    neonAmber,
+  ];
+
+  // 1. 完整不透明静态底层：夜空 + 地平线大气辉光 + 下半高架路面底色
+  const backdrop = makeOffscreenCanvas(Math.round(ART_W * dpr), Math.round(ART_H * dpr), false);
+  const bCtx = backdrop.getContext('2d', { alpha: false });
+  if (bCtx) {
+    bCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const skyGrad = bCtx.createLinearGradient(0, 0, 0, vpY + 24);
+    skyGrad.addColorStop(0, '#020713');
+    skyGrad.addColorStop(0.45, '#041226');
+    skyGrad.addColorStop(0.82, '#07223d');
+    skyGrad.addColorStop(1, rgbaStr(lerpRgb({ r: 8, g: 38, b: 64 }, cyanMain, 0.28), 1));
+    bCtx.fillStyle = skyGrad;
+    bCtx.fillRect(0, 0, ART_W, vpY + 24);
+
+    const horizonGlow = bCtx.createRadialGradient(vpX, vpY - 8, 12, vpX, vpY - 4, 245);
+    horizonGlow.addColorStop(0, rgbaStr(cyanIce, 0.34));
+    horizonGlow.addColorStop(0.32, rgbaStr(cyanMain, 0.24));
+    horizonGlow.addColorStop(0.7, rgbaStr(cyanDeep, 0.1));
+    horizonGlow.addColorStop(1, 'rgba(2,7,19,0)');
+    bCtx.fillStyle = horizonGlow;
+    bCtx.fillRect(0, 0, ART_W, ART_H);
+
+    const roadBg = bCtx.createLinearGradient(0, vpY - 4, 0, ART_H);
+    roadBg.addColorStop(0, rgbaStr(lerpRgb({ r: 7, g: 30, b: 54 }, cyanMain, 0.2), 0));
+    roadBg.addColorStop(0.07, '#07223d');
+    roadBg.addColorStop(0.30, '#051428');
+    roadBg.addColorStop(1, '#020712');
+    bCtx.fillStyle = roadBg;
+    bCtx.fillRect(0, vpY - 4, ART_W, ART_H - (vpY - 4));
+  }
+
+  // 1b. 地平线雾带层（mistBand + vanishMist，必须叠加在 farSkyBack / farSkyMid 之上）
+  const MIST_TOP = vpY - 140;
+  const MIST_H = 240;
+  const lowerMist = makeOffscreenCanvas(Math.round(ART_W * dpr), Math.round(MIST_H * dpr), true);
+  const mCtx = lowerMist.getContext('2d');
+  if (mCtx) {
+    mCtx.setTransform(dpr, 0, 0, dpr, 0, -MIST_TOP * dpr);
+    const mistBand = mCtx.createLinearGradient(0, vpY - 96, 0, vpY + 54);
+    mistBand.addColorStop(0, rgbaStr(fogColor, 0));
+    mistBand.addColorStop(0.42, rgbaStr(fogColor, 0.34));
+    mistBand.addColorStop(0.64, rgbaStr(lerpRgb(fogColor, cyanMain, 0.24), 0.72));
+    mistBand.addColorStop(0.76, rgbaStr(lerpRgb(fogColor, cyanIce, 0.18), 0.48));
+    mistBand.addColorStop(1, rgbaStr(fogColor, 0));
+    mCtx.fillStyle = mistBand;
+    mCtx.fillRect(0, vpY - 96, ART_W, 150);
+
+    const vanishMist = mCtx.createRadialGradient(vpX, vpY - 4, 6, vpX, vpY - 2, 138);
+    vanishMist.addColorStop(0, rgbaStr(lerpRgb(fogColor, cyanIce, 0.48), 0.52));
+    vanishMist.addColorStop(0.45, rgbaStr(lerpRgb(fogColor, cyanMain, 0.28), 0.28));
+    vanishMist.addColorStop(1, rgbaStr(fogColor, 0));
+    mCtx.fillStyle = vanishMist;
+    mCtx.fillRect(0, vpY - 140, ART_W, 240);
+  }
+
+  // 2. 远景巨塔群离屏层 (外扩 12px 以支持视差平移)
+  const SKY_PAD = 12;
+  const SKY_W = ART_W + SKY_PAD * 2;
+  const skylineBaseY = vpY + 46;
+  const farSkyBack = makeOffscreenCanvas(Math.round(SKY_W * dpr), Math.round(skylineBaseY * dpr), true);
+  const sbCtx = farSkyBack.getContext('2d');
+  if (sbCtx) {
+    sbCtx.setTransform(dpr, 0, 0, dpr, SKY_PAD * dpr, 0);
+    const farTowerBase: Rgb = { r: 7, g: 24, b: 46 };
+    for (const b of FAR_SKYLINE_BACK) {
+      const bx = b.x;
+      const by = vpY - b.h;
+      const bTone = tonePalette[b.accentTone];
+      const centerProximity = clamp01(1 - Math.abs(bx + b.w * 0.5 - vpX) / 145);
+      const towerCol = lerpRgb(farTowerBase, fogColor, 0.34 + centerProximity * 0.42);
+      const detailFade = 1 - centerProximity * 0.48;
+
+      sbCtx.fillStyle = rgbaStr(towerCol, 0.92);
+      sbCtx.fillRect(bx, by, b.w, skylineBaseY - by);
+
+      sbCtx.fillStyle = rgbaStr(bTone, 0.26 * detailFade);
+      sbCtx.fillRect(bx, by, b.w, 1.2);
+      if (b.spire > 0) {
+        const sx = bx + b.w * 0.5;
+        sbCtx.strokeStyle = rgbaStr(cyanMain, 0.24 * detailFade);
+        sbCtx.lineWidth = 1;
+        sbCtx.beginPath();
+        sbCtx.moveTo(sx, by);
+        sbCtx.lineTo(sx, by - b.spire);
+        sbCtx.stroke();
+      }
+      sbCtx.fillStyle = rgbaStr(bTone, 0.18 * detailFade);
+      for (let r = 0; r < b.litRows; r++) {
+        const ry = by + 9 + r * (b.h / (b.litRows + 1.2));
+        sbCtx.fillRect(bx + 3, ry, Math.max(4, b.w - 6), 1.3);
+      }
+    }
+  }
+
+  // 3. 大气雾纱 + 中远层建筑群离屏层
+  const farSkyMid = makeOffscreenCanvas(Math.round(SKY_W * dpr), Math.round(skylineBaseY * dpr), true);
+  const smCtx = farSkyMid.getContext('2d');
+  if (smCtx) {
+    smCtx.setTransform(dpr, 0, 0, dpr, SKY_PAD * dpr, 0);
+    const backVeil = smCtx.createLinearGradient(0, vpY - 120, 0, vpY + 20);
+    backVeil.addColorStop(0, rgbaStr(fogColor, 0));
+    backVeil.addColorStop(0.55, rgbaStr(fogColor, 0.36));
+    backVeil.addColorStop(1, rgbaStr(lerpRgb(fogColor, cyanMain, 0.18), 0.58));
+    smCtx.fillStyle = backVeil;
+    smCtx.fillRect(-SKY_PAD, vpY - 120, SKY_W, 140);
+
+    const midTowerBase: Rgb = { r: 7, g: 26, b: 50 };
+    for (const b of FAR_SKYLINE_MID) {
+      const bx = b.x;
+      const by = vpY - b.h + 10;
+      const bTone = tonePalette[b.accentTone];
+      const centerProximity = clamp01(1 - Math.abs(bx + b.w * 0.5 - vpX) / 140);
+      const midCol = lerpRgb(midTowerBase, fogColor, 0.22 + centerProximity * 0.44);
+      const detailFade = 1 - centerProximity * 0.42;
+
+      smCtx.fillStyle = rgbaStr(midCol, 0.94);
+      smCtx.fillRect(bx, by, b.w, skylineBaseY - by);
+      if (b.crown) {
+        smCtx.fillStyle = rgbaStr(bTone, 0.32 * detailFade);
+        smCtx.fillRect(bx + 2, by + 2, b.w - 4, 1.6);
+      }
+      smCtx.fillStyle = rgbaStr(cyanDeep, 0.20 * detailFade);
+      smCtx.fillRect(bx + 1, by, 1.2, skylineBaseY - by);
+    }
+  }
+
+  // 4. 7 色路面倒影径向辉光 Sprite
+  const haloSprites = tonePalette.map((c) => createRadialGlowSprite(c, 0.28, c, 0.08, 64));
+
+  // 5. 6 条固定道路导光线渐变缓存
+  const roadY = 2.4;
+  const fov = 262;
+  const roadLineGrads = [-2.35, -1.45, -0.52, 0.52, 1.45, 2.35].map((lx) => {
+    const a = projectPoint({ x: lx, y: roadY, z: 120 }, vpX, vpY, fov, 0, 0, -1.62);
+    const b = projectPoint({ x: lx, y: roadY, z: 0.9 }, vpX, vpY, fov, 0, 0, -1.62);
+    const isCenter = Math.abs(lx) < 0.7;
+    const lg = mainCtx.createLinearGradient(a.x, a.y, b.x, b.y);
+    lg.addColorStop(0, rgbaStr(cyanMain, 0));
+    lg.addColorStop(0.18, rgbaStr(cyanMain, isCenter ? 0.34 : 0.18));
+    lg.addColorStop(0.6, rgbaStr(cyanMain, isCenter ? 0.45 : 0.24));
+    lg.addColorStop(1, rgbaStr(cyanIce, isCenter ? 0.28 : 0.12));
+    return lg;
+  });
+
+  return { key, backdrop, lowerMist, farSkyBack, farSkyMid, haloSprites, roadLineGrads };
+}
 
 function renderNeonCyberspaceScene(
   ctx: CanvasRenderingContext2D,
   accent: Rgb,
   tLoop: number,
   speed: number,
+  cache: NeonSceneCache,
 ) {
   const theta = tLoop * TAU;
 
@@ -397,17 +682,10 @@ function renderNeonCyberspaceScene(
   const camY = -1.62 + Math.cos(theta * 2) * 0.09;
   const p3 = (v: Vec3) => projectPoint(v, vpX, vpY, fov, 0, camX, camY);
 
-  // 1. 深邃青蓝赛博夜空与地平线霓虹雾气
-  const skyGrad = ctx.createLinearGradient(0, 0, 0, vpY + 24);
-  skyGrad.addColorStop(0, '#020713');
-  skyGrad.addColorStop(0.45, '#041226');
-  skyGrad.addColorStop(0.82, '#07223d');
-  skyGrad.addColorStop(1, rgbaStr(lerpRgb({ r: 8, g: 38, b: 64 }, cyanMain, 0.28), 1));
-  ctx.fillStyle = skyGrad;
-  ctx.fillRect(0, 0, ART_W, ART_H);
+  // 1. 静态底层（夜空 + 地平线辉光 + 高架路面 + 雾带），一次 blit
+  ctx.drawImage(cache.backdrop, 0, 0, ART_W, ART_H);
 
   // 远方城市穹顶青色探照光束（打破夜空留白，营造巨型都市感）
-  ctx.save();
   for (let i = 0; i < 4; i++) {
     const baseX = 68 + i * 95;
     const sway = Math.sin(theta + i * 1.65) * 30;
@@ -424,129 +702,44 @@ function renderNeonCyberspaceScene(
     ctx.closePath();
     ctx.fill();
   }
-  ctx.restore();
 
-  // 地平线青色都市大气辉光
-  const horizonGlow = ctx.createRadialGradient(vpX, vpY - 8, 12, vpX, vpY - 4, 245);
-  horizonGlow.addColorStop(0, rgbaStr(cyanIce, 0.34));
-  horizonGlow.addColorStop(0.32, rgbaStr(cyanMain, 0.24));
-  horizonGlow.addColorStop(0.7, rgbaStr(cyanDeep, 0.1));
-  horizonGlow.addColorStop(1, 'rgba(2,7,19,0)');
-  ctx.fillStyle = horizonGlow;
-  ctx.fillRect(0, 0, ART_W, ART_H);
-
-  // 2. 远景连绵摩天大楼天际线（左右均衡且向中央渐矮、逐层雾化，营造无尽都市地平线）
+  // 2. 远景连绵摩天大楼天际线（离屏烘焙图层 + 轻量视差平移）
   const parX = -camX * 12;
   const skylineBaseY = vpY + 46;
-  const farTowerBase: Rgb = { r: 7, g: 24, b: 46 };
-  const midTowerBase: Rgb = { r: 7, g: 26, b: 50 };
+  const SKY_PAD = 12;
+  ctx.drawImage(cache.farSkyBack, -SKY_PAD + parX * 0.42, 0, ART_W + SKY_PAD * 2, skylineBaseY);
 
-  // 远层巨塔群（越靠近中央地平线越柔和雾化）
+  // 远景塔顶闪烁航空信标（按色系轻量化批绘）
+  const parBackX = parX * 0.42;
   for (const b of FAR_SKYLINE_BACK) {
-    const bx = b.x + parX * 0.42;
+    if (b.spire <= 0) continue;
+    const bx = b.x + parBackX;
     const by = vpY - b.h;
-    const bTone = tonePalette[b.accentTone];
-    const bPulse = 0.82 + 0.18 * Math.sin(theta * 3 + b.phase) * speed;
     const centerProximity = clamp01(1 - Math.abs(bx + b.w * 0.5 - vpX) / 145);
-    const towerCol = lerpRgb(farTowerBase, fogColor, 0.34 + centerProximity * 0.42);
     const detailFade = 1 - centerProximity * 0.48;
-
-    ctx.fillStyle = rgbaStr(towerCol, 0.92);
-    ctx.fillRect(bx, by, b.w, skylineBaseY - by);
-
-    // 塔顶微亮天际轮廓与闪烁航空信标
-    ctx.fillStyle = rgbaStr(bTone, 0.26 * bPulse * detailFade);
-    ctx.fillRect(bx, by, b.w, 1.2);
-    if (b.spire > 0) {
-      const sx = bx + b.w * 0.5;
-      ctx.strokeStyle = rgbaStr(cyanMain, 0.24 * detailFade);
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(sx, by);
-      ctx.lineTo(sx, by - b.spire);
-      ctx.stroke();
-      const beaconAlpha = (0.48 + 0.42 * (0.5 + 0.5 * Math.sin(theta * 4 + b.phase))) * (0.65 + 0.35 * detailFade);
-      ctx.fillStyle = rgbaStr(b.accentTone >= 4 ? bTone : cyanIce, beaconAlpha);
-      ctx.beginPath();
-      ctx.arc(sx, by - b.spire, 1.3, 0, TAU);
-      ctx.fill();
-    }
-
-    // 稀疏霓虹楼层光带
-    ctx.fillStyle = rgbaStr(bTone, 0.18 * bPulse * detailFade);
-    for (let r = 0; r < b.litRows; r++) {
-      const ry = by + 9 + r * (b.h / (b.litRows + 1.2));
-      ctx.fillRect(bx + 3, ry, Math.max(4, b.w - 6), 1.3);
-    }
+    const sx = bx + b.w * 0.5;
+    const beaconAlpha = (0.48 + 0.42 * (0.5 + 0.5 * Math.sin(theta * 4 + b.phase))) * (0.65 + 0.35 * detailFade);
+    ctx.fillStyle = rgbaStr(b.accentTone >= 4 ? tonePalette[b.accentTone] : cyanIce, beaconAlpha);
+    ctx.beginPath();
+    ctx.arc(sx, by - b.spire, 1.3, 0, TAU);
+    ctx.fill();
   }
 
-  // 远层与中远层之间的青色大气雾纱（拉开极远天际线与中景楼群的空气透视距离）
-  const backVeil = ctx.createLinearGradient(0, vpY - 120, 0, vpY + 20);
-  backVeil.addColorStop(0, rgbaStr(fogColor, 0));
-  backVeil.addColorStop(0.55, rgbaStr(fogColor, 0.36));
-  backVeil.addColorStop(1, rgbaStr(lerpRgb(fogColor, cyanMain, 0.18), 0.58));
-  ctx.fillStyle = backVeil;
-  ctx.fillRect(0, vpY - 120, ART_W, 140);
+  // 远层与中远层之间的青色大气雾纱 + 中远层建筑群（整层视差 blit）
+  ctx.drawImage(cache.farSkyMid, -SKY_PAD + parX * 0.78, 0, ART_W + SKY_PAD * 2, skylineBaseY);
 
-  // 中远层建筑群（中央同步压低并柔和融入雾色）
-  for (const b of FAR_SKYLINE_MID) {
-    const bx = b.x + parX * 0.78;
-    const by = vpY - b.h + 10;
-    const bTone = tonePalette[b.accentTone];
-    const centerProximity = clamp01(1 - Math.abs(bx + b.w * 0.5 - vpX) / 140);
-    const midCol = lerpRgb(midTowerBase, fogColor, 0.22 + centerProximity * 0.44);
-    const detailFade = 1 - centerProximity * 0.42;
+  // 地平线雾带与消逝点柔光（叠加在远景天际线之上，还原远处雾效）
+  ctx.drawImage(cache.lowerMist, 0, vpY - 140, ART_W, 240);
 
-    ctx.fillStyle = rgbaStr(midCol, 0.94);
-    ctx.fillRect(bx, by, b.w, skylineBaseY - by);
-    if (b.crown) {
-      ctx.fillStyle = rgbaStr(bTone, 0.32 * detailFade);
-      ctx.fillRect(bx + 2, by + 2, b.w - 4, 1.6);
-    }
-    ctx.fillStyle = rgbaStr(cyanDeep, 0.20 * detailFade);
-    ctx.fillRect(bx + 1, by, 1.2, skylineBaseY - by);
-  }
-
-  // 3. 下方无尽赛博高架大道（从数学地平线 vpY 直接起笔并柔和融入远楼底雾，彻底消除断层空隙！）
+  // 3. 高速公路透视青色导光线（使用缓存渐变）
   const roadY = 2.4;
-  const roadBg = ctx.createLinearGradient(0, vpY - 4, 0, ART_H);
-  roadBg.addColorStop(0, rgbaStr(lerpRgb({ r: 7, g: 30, b: 54 }, cyanMain, 0.2), 0));
-  roadBg.addColorStop(0.07, '#07223d');
-  roadBg.addColorStop(0.30, '#051428');
-  roadBg.addColorStop(1, '#020712');
-  ctx.fillStyle = roadBg;
-  ctx.fillRect(0, vpY - 4, ART_W, ART_H - (vpY - 4));
-
-  // 地平线多层浓郁青色深雾 + 消逝点柔和雾晕（让大道与远楼自然隐没进无尽远方）
-  const mistBand = ctx.createLinearGradient(0, vpY - 96, 0, vpY + 54);
-  mistBand.addColorStop(0, rgbaStr(fogColor, 0));
-  mistBand.addColorStop(0.42, rgbaStr(fogColor, 0.34));
-  mistBand.addColorStop(0.64, rgbaStr(lerpRgb(fogColor, cyanMain, 0.24), 0.72));
-  mistBand.addColorStop(0.76, rgbaStr(lerpRgb(fogColor, cyanIce, 0.18), 0.48));
-  mistBand.addColorStop(1, rgbaStr(fogColor, 0));
-  ctx.fillStyle = mistBand;
-  ctx.fillRect(0, vpY - 96, ART_W, 150);
-
-  const vanishMist = ctx.createRadialGradient(vpX, vpY - 4, 6, vpX, vpY - 2, 138);
-  vanishMist.addColorStop(0, rgbaStr(lerpRgb(fogColor, cyanIce, 0.48), 0.52));
-  vanishMist.addColorStop(0.45, rgbaStr(lerpRgb(fogColor, cyanMain, 0.28), 0.28));
-  vanishMist.addColorStop(1, rgbaStr(fogColor, 0));
-  ctx.fillStyle = vanishMist;
-  ctx.fillRect(0, vpY - 140, ART_W, 240);
-
-  // 高速公路透视青色导光线（一直延伸至 z=120 逼近地平线 vpY，与远景城市严丝合缝）
-  ctx.save();
-  for (const lx of [-2.35, -1.45, -0.52, 0.52, 1.45, 2.35]) {
+  const roadLineXs = [-2.35, -1.45, -0.52, 0.52, 1.45, 2.35];
+  for (let i = 0; i < roadLineXs.length; i++) {
+    const lx = roadLineXs[i];
     const a = p3({ x: lx, y: roadY, z: 120 });
     const b = p3({ x: lx, y: roadY, z: 0.9 });
-    const isCenter = Math.abs(lx) < 0.7;
-    const lg = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
-    lg.addColorStop(0, rgbaStr(cyanMain, 0));
-    lg.addColorStop(0.18, rgbaStr(cyanMain, isCenter ? 0.34 : 0.18));
-    lg.addColorStop(0.6, rgbaStr(cyanMain, isCenter ? 0.45 : 0.24));
-    lg.addColorStop(1, rgbaStr(cyanIce, isCenter ? 0.28 : 0.12));
-    ctx.strokeStyle = lg;
-    ctx.lineWidth = isCenter ? 1.5 : 1.0;
+    ctx.strokeStyle = cache.roadLineGrads[i];
+    ctx.lineWidth = Math.abs(lx) < 0.7 ? 1.5 : 1.0;
     ctx.beginPath();
     ctx.moveTo(a.x, a.y);
     ctx.lineTo(b.x, b.y);
@@ -585,20 +778,26 @@ function renderNeonCyberspaceScene(
     const pH = p3({ x: lx, y: roadY - 0.04, z: zHead });
     const pT = p3({ x: lx, y: roadY - 0.04, z: zTail });
     const fade = smoothstep(45, 14, zHead) * smoothstep(1.0, 2.6, zHead);
+    if (fade <= 0.02) continue;
     const col =
       k === 2 ? neonMagenta : k === 9 ? neonAmber : goingAway ? cyanIce : cyanMain;
-    const tg = ctx.createLinearGradient(pT.x, pT.y, pH.x, pH.y);
-    tg.addColorStop(0, rgbaStr(col, 0));
-    tg.addColorStop(1, rgbaStr(lerpRgb(col, WHITE, 0.45), 0.85 * fade));
-    ctx.strokeStyle = tg;
+    const headCol = lerpRgb(col, WHITE, 0.45);
+    const midX = (pT.x + pH.x) * 0.5;
+    const midY = (pT.y + pH.y) * 0.5;
     ctx.lineWidth = Math.max(1.0, Math.min(2.8, pH.scale * 0.042));
     ctx.lineCap = 'round';
+    ctx.strokeStyle = rgbaStr(col, 0.32 * fade);
     ctx.beginPath();
     ctx.moveTo(pT.x, pT.y);
+    ctx.lineTo(midX, midY);
+    ctx.stroke();
+    ctx.strokeStyle = rgbaStr(headCol, 0.85 * fade);
+    ctx.beginPath();
+    ctx.moveTo(midX, midY);
     ctx.lineTo(pH.x, pH.y);
     ctx.stroke();
   }
-  ctx.restore();
+  ctx.lineCap = 'butt';
 
   // 4. 无尽 3D 霓虹摩天大楼峡谷（按深度从远到近绘制；所有楼宇/灯牌/空中连廊均自然移出屏幕边缘才回收！）
   const activeBlocks = CYBER_CITY_BLOCKS.map((spec) => {
@@ -647,28 +846,47 @@ function renderNeonCyberspaceScene(
       ctx.fill();
     }
 
-    // 内侧立面发光窗格带（随距离柔和衰减，并带极微弱霓虹明暗呼吸）
+    // 内侧立面发光窗格带（按亮/暗两档合批为至多 2 次 stroke，消除逐行 draw call 与 save/restore）
     const visAlpha = 1 - fogMix * 0.78;
     if (visAlpha > 0.12 && zFar - zn > 0.20) {
       const innerXFace = side < 0 ? xMax : xMin;
       const wzNear = zn + 0.08;
       const wzFar = zFar - 0.08;
-      ctx.save();
       ctx.lineWidth = Math.max(0.75, Math.min(2.0, v4.scale * 0.032));
+
+      let hasDim = false;
+      ctx.beginPath();
       for (let r = 0; r < windowRows; r++) {
         if (hash01(blockSeed * 17 + r * 7) < 0.24) continue;
+        if (hash01(blockSeed * 23 + r * 11) > 0.65) continue;
         const wy = yTop + 0.42 + (r / windowRows) * (yBot - yTop - 0.95);
         const wA = p3({ x: innerXFace, y: wy, z: wzNear });
         const wB = p3({ x: innerXFace, y: wy, z: wzFar });
-        const bright = hash01(blockSeed * 23 + r * 11) > 0.65;
-        const winCol = bright ? cyanIce : lerpRgb(cyanMain, rimCol, 0.35);
-        ctx.strokeStyle = rgbaStr(winCol, (bright ? 0.56 : 0.30) * visAlpha);
-        ctx.beginPath();
         ctx.moveTo(wA.x, wA.y);
         ctx.lineTo(wB.x, wB.y);
+        hasDim = true;
+      }
+      if (hasDim) {
+        ctx.strokeStyle = rgbaStr(lerpRgb(cyanMain, rimCol, 0.35), 0.30 * visAlpha);
         ctx.stroke();
       }
-      ctx.restore();
+
+      let hasBright = false;
+      ctx.beginPath();
+      for (let r = 0; r < windowRows; r++) {
+        if (hash01(blockSeed * 17 + r * 7) < 0.24) continue;
+        if (hash01(blockSeed * 23 + r * 11) <= 0.65) continue;
+        const wy = yTop + 0.42 + (r / windowRows) * (yBot - yTop - 0.95);
+        const wA = p3({ x: innerXFace, y: wy, z: wzNear });
+        const wB = p3({ x: innerXFace, y: wy, z: wzFar });
+        ctx.moveTo(wA.x, wA.y);
+        ctx.lineTo(wB.x, wB.y);
+        hasBright = true;
+      }
+      if (hasBright) {
+        ctx.strokeStyle = rgbaStr(cyanIce, 0.56 * visAlpha);
+        ctx.stroke();
+      }
     }
 
     // 朝向镜头的正面墙体（仅在未越过镜头平面时绘制）
@@ -679,7 +897,6 @@ function renderNeonCyberspaceScene(
     }
 
     // 建筑面向街道的锐利青色主棱边（冷色调稳住整栋楼的建筑基调）
-    ctx.save();
     const edgeA = side < 0 ? v1 : v0;
     const edgeB = side < 0 ? v2 : v3;
     const edgeFarTop = side < 0 ? v5 : v4;
@@ -704,7 +921,6 @@ function renderNeonCyberspaceScene(
       ctx.lineTo(v1.x, v1.y);
       ctx.stroke();
     }
-    ctx.restore();
   };
 
   for (const { spec, zNear } of activeBlocks) {
@@ -854,43 +1070,40 @@ function renderNeonCyberspaceScene(
           );
         }
 
-        // 招牌下方湿路面对应的霓虹柔光倒影
+        // 招牌下方湿路面对应的霓虹柔光倒影（使用预烘焙 Sprite Stamp 替代每帧 createRadialGradient）
         if (sz > 0.85) {
           const refP = p3({ x: (xA + xB) * 0.5, y: roadY, z: sz });
           const refR = Math.max(8, Math.min(46, refP.scale * 0.45));
-          const rg = ctx.createRadialGradient(refP.x, refP.y + refR * 0.35, 1, refP.x, refP.y + refR * 0.35, refR);
-          rg.addColorStop(0, rgbaStr(signCol, 0.24 * signIntensity));
-          rg.addColorStop(1, rgbaStr(signCol, 0));
-          ctx.fillStyle = rg;
-          ctx.beginPath();
-          ctx.arc(refP.x, refP.y + refR * 0.35, refR, 0, TAU);
-          ctx.fill();
+          const sprite = cache.haloSprites[spec.signTone];
+          if (sprite) {
+            const prevAlpha = ctx.globalAlpha;
+            ctx.globalAlpha = Math.min(1, 0.85 * signIntensity);
+            ctx.drawImage(sprite, refP.x - refR, refP.y + refR * 0.35 - refR, refR * 2, refR * 2);
+            ctx.globalAlpha = prevAlpha;
+          }
         }
       }
     }
-
-    // Intentionally no cross-street skybridge: it flattens the skyline and
-    // competes with the neon tower silhouettes.
   }
 
-  // 5. 迎面飘过的微细青色赛博空气光尘（与前进穿梭同向流逝，强化穿梭空间感）
-  ctx.save();
-  for (let i = 0; i < 24; i++) {
-    const u = (hash01(i * 17 + 1) + tLoop * 3) % 1;
-    const z = 24 - u * 21.5;
-    const px = (hash01(i * 17 + 2) - 0.5) * 7.2;
-    const py = -3.8 + hash01(i * 17 + 3) * 5.6;
-    const pHead = p3({ x: px, y: py, z });
-    const pTail = p3({ x: px, y: py, z: z + 0.35 + speed * 1.1 });
-    const fade = Math.sin(u * Math.PI) * 0.55;
-    ctx.strokeStyle = rgbaStr(i % 3 === 0 ? cyanIce : cyanMain, fade);
-    ctx.lineWidth = Math.max(0.7, Math.min(1.6, pHead.scale * 0.018));
+  // 5. 迎面飘过的微细青色赛博空气光尘（按 2 种颜色合批为 2 次 stroke）
+  ctx.lineWidth = 1.1;
+  for (let pass = 0; pass < 2; pass++) {
+    ctx.strokeStyle = rgbaStr(pass === 0 ? cyanIce : cyanMain, 0.38);
     ctx.beginPath();
-    ctx.moveTo(pTail.x, pTail.y);
-    ctx.lineTo(pHead.x, pHead.y);
+    for (let i = 0; i < 24; i++) {
+      if ((i % 3 === 0 ? 0 : 1) !== pass) continue;
+      const u = (hash01(i * 17 + 1) + tLoop * 3) % 1;
+      const z = 24 - u * 21.5;
+      const px = (hash01(i * 17 + 2) - 0.5) * 7.2;
+      const py = -3.8 + hash01(i * 17 + 3) * 5.6;
+      const pHead = p3({ x: px, y: py, z });
+      const pTail = p3({ x: px, y: py, z: z + 0.35 + speed * 1.1 });
+      ctx.moveTo(pTail.x, pTail.y);
+      ctx.lineTo(pHead.x, pHead.y);
+    }
     ctx.stroke();
   }
-  ctx.restore();
 }
 
 // ==================== 场景 2：Nebula Drift（氢 · 深空氢星云与零重力漂流） ====================
@@ -949,11 +1162,197 @@ function drawNebulaCloudBank(
   ctx.restore();
 }
 
+function buildNebulaSceneCache(accent: Rgb, dpr: number): NebulaSceneCache {
+  const key = `${accent.r},${accent.g},${accent.b}:${dpr}`;
+  const skyAccent = accent;
+  const iceStar = lerpRgb(accent, WHITE, 0.52);
+  const nebulaViolet: Rgb = { r: 139, g: 92, b: 246 };
+  const hydrogenRose: Rgb = { r: 232, g: 121, b: 249 };
+  const warmGold: Rgb = { r: 251, g: 191, b: 36 };
+
+  // 1. 深空底色
+  const bg = makeOffscreenCanvas(Math.round(ART_W * dpr), Math.round(ART_H * dpr), false);
+  const bgCtx = bg.getContext('2d', { alpha: false });
+  if (bgCtx) {
+    bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const g = bgCtx.createLinearGradient(0, 0, ART_W * 0.35, ART_H);
+    g.addColorStop(0, '#040818');
+    g.addColorStop(0.52, '#0a0f2c');
+    g.addColorStop(1, '#120a2e');
+    bgCtx.fillStyle = g;
+    bgCtx.fillRect(0, 0, ART_W, ART_H);
+  }
+
+  // 2. 42 颗深空星群（含外扩 12px 视差边距）
+  const STAR_PAD = 12;
+  const stars = makeOffscreenCanvas(
+    Math.round((ART_W + STAR_PAD * 2) * dpr),
+    Math.round((ART_H + STAR_PAD * 2) * dpr),
+    true,
+  );
+  const stCtx = stars.getContext('2d');
+  if (stCtx) {
+    stCtx.setTransform(dpr, 0, 0, dpr, STAR_PAD * dpr, STAR_PAD * dpr);
+    for (let i = 0; i < 42; i++) {
+      const sx = hash01(i * 11 + 1) * ART_W;
+      const sy = hash01(i * 11 + 2) * ART_H * 0.88;
+      const size = 0.65 + hash01(i * 11 + 3) * 1.4;
+      const col = i % 9 === 0 ? warmGold : i % 3 === 0 ? iceStar : WHITE;
+      stCtx.fillStyle = rgbaStr(col, 0.28 + hash01(i * 11 + 4) * 0.55);
+      stCtx.beginPath();
+      stCtx.arc(sx, sy, size, 0, TAU);
+      stCtx.fill();
+    }
+  }
+
+  // 3. 行星（背光大气晕 + 后半光环 + 暗面球体 + 前半光环）局部 240x240 Sprite
+  const PLANET_BOX = 240;
+  const planetR = 54;
+  const planet = makeOffscreenCanvas(Math.round(PLANET_BOX * dpr), Math.round(PLANET_BOX * dpr), true);
+  const pCtx = planet.getContext('2d');
+  if (pCtx) {
+    pCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const cx = PLANET_BOX * 0.5;
+    const cy = PLANET_BOX * 0.5;
+    const pHalo = pCtx.createRadialGradient(cx - 10, cy + 12, planetR * 0.5, cx, cy, planetR * 2.2);
+    pHalo.addColorStop(0, rgbaStr(skyAccent, 0.26));
+    pHalo.addColorStop(0.5, rgbaStr(nebulaViolet, 0.12));
+    pHalo.addColorStop(1, 'rgba(4,8,24,0)');
+    pCtx.fillStyle = pHalo;
+    pCtx.fillRect(0, 0, PLANET_BOX, PLANET_BOX);
+
+    pCtx.save();
+    pCtx.translate(cx, cy);
+    pCtx.rotate(-0.34);
+    pCtx.strokeStyle = rgbaStr(iceStar, 0.28);
+    pCtx.lineWidth = 1.6;
+    pCtx.beginPath();
+    pCtx.ellipse(0, 0, planetR * 1.85, planetR * 0.34, 0, Math.PI, TAU);
+    pCtx.stroke();
+    pCtx.restore();
+
+    const sphereGrad = pCtx.createRadialGradient(
+      cx - planetR * 0.55,
+      cy + planetR * 0.48,
+      4,
+      cx,
+      cy,
+      planetR,
+    );
+    sphereGrad.addColorStop(0, rgbaStr(lerpRgb(skyAccent, { r: 22, g: 38, b: 78 }, 0.65), 0.96));
+    sphereGrad.addColorStop(0.45, '#091027');
+    sphereGrad.addColorStop(1, '#040714');
+    pCtx.fillStyle = sphereGrad;
+    pCtx.beginPath();
+    pCtx.arc(cx, cy, planetR, 0, TAU);
+    pCtx.fill();
+
+    pCtx.save();
+    pCtx.translate(cx, cy);
+    pCtx.rotate(-0.34);
+    pCtx.strokeStyle = rgbaStr(iceStar, 0.45);
+    pCtx.lineWidth = 1.8;
+    pCtx.beginPath();
+    pCtx.ellipse(0, 0, planetR * 1.85, planetR * 0.34, 0, 0, Math.PI);
+    pCtx.stroke();
+    pCtx.restore();
+  }
+
+  // 4. 核心星云辉光 (coreGlow + hAlphaGlow) 420x420 局部贴图
+  const CORE_BOX = 420;
+  const coreGlow = makeOffscreenCanvas(Math.round(CORE_BOX * dpr), Math.round(CORE_BOX * dpr), true);
+  const cCtx = coreGlow.getContext('2d');
+  if (cCtx) {
+    cCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const cx = CORE_BOX * 0.5;
+    const cy = CORE_BOX * 0.5;
+    const cg = cCtx.createRadialGradient(cx, cy, 8, cx, cy, 210);
+    cg.addColorStop(0, rgbaStr(iceStar, 0.42));
+    cg.addColorStop(0.32, rgbaStr(skyAccent, 0.28));
+    cg.addColorStop(0.68, rgbaStr(nebulaViolet, 0.16));
+    cg.addColorStop(1, 'rgba(4,8,24,0)');
+    cCtx.fillStyle = cg;
+    cCtx.fillRect(0, 0, CORE_BOX, CORE_BOX);
+
+    const hg = cCtx.createRadialGradient(cx - 65, cy - 40, 6, cx - 60, cy - 35, 130);
+    hg.addColorStop(0, rgbaStr(hydrogenRose, 0.16));
+    hg.addColorStop(1, 'rgba(18,10,46,0)');
+    cCtx.fillStyle = hg;
+    cCtx.fillRect(0, 0, CORE_BOX, CORE_BOX);
+  }
+
+  // 5. 左右星云云柱离屏烘焙
+  const CLOUD_PAD = 16;
+  const cloudLeft = makeOffscreenCanvas(
+    Math.round((ART_W + CLOUD_PAD * 2) * dpr),
+    Math.round(ART_H * dpr),
+    true,
+  );
+  const clCtx = cloudLeft.getContext('2d');
+  if (clCtx) {
+    clCtx.setTransform(dpr, 0, 0, dpr, CLOUD_PAD * dpr, 0);
+    drawNebulaCloudBank(
+      clCtx,
+      [
+        { x: -24, y: 215 },
+        { x: 64, y: 228 },
+        { x: 132, y: 266 },
+        { x: 162, y: 318 },
+        { x: 118, y: 390 },
+        { x: -24, y: 420 },
+      ],
+      rgbaStr(lerpRgb(nebulaViolet, { r: 10, g: 14, b: 36 }, 0.65), 0.76),
+      rgbaStr({ r: 6, g: 10, b: 28 }, 0.88),
+      skyAccent,
+      0.72,
+      140,
+      240,
+      20,
+      380,
+    );
+  }
+
+  const cloudRight = makeOffscreenCanvas(
+    Math.round((ART_W + CLOUD_PAD * 2) * dpr),
+    Math.round(ART_H * dpr),
+    true,
+  );
+  const crCtx = cloudRight.getContext('2d');
+  if (crCtx) {
+    crCtx.setTransform(dpr, 0, 0, dpr, CLOUD_PAD * dpr, 0);
+    drawNebulaCloudBank(
+      crCtx,
+      [
+        { x: 444, y: 230 },
+        { x: 342, y: 256 },
+        { x: 274, y: 312 },
+        { x: 262, y: 374 },
+        { x: 325, y: 448 },
+        { x: 444, y: 460 },
+      ],
+      rgbaStr(lerpRgb(skyAccent, { r: 14, g: 18, b: 48 }, 0.72), 0.72),
+      rgbaStr({ r: 8, g: 9, b: 28 }, 0.92),
+      iceStar,
+      0.66,
+      265,
+      305,
+      410,
+      440,
+    );
+  }
+
+  const flareSprite = createRadialGlowSprite(WHITE, 0.92, skyAccent, 0.55, 68);
+  const thrSprite = createRadialGlowSprite(WHITE, 0.95, skyAccent, 0.5, 32);
+
+  return { key, bg, stars, planet, coreGlow, cloudLeft, cloudRight, flareSprite, thrSprite };
+}
+
 function renderNebulaDriftScene(
   ctx: CanvasRenderingContext2D,
   accent: Rgb,
   tLoop: number,
   awake: number,
+  cache: NebulaSceneCache,
 ) {
   const theta = tLoop * TAU;
   const eAwake = smoothstep(0, 1, awake);
@@ -969,164 +1368,62 @@ function renderNebulaDriftScene(
   const driftY = Math.cos(theta) * 5 * eAwake;
   const breath = 1 + 0.14 * Math.sin(theta * 2) * eAwake;
 
-  // 1. 深空底色
-  const bg = ctx.createLinearGradient(0, 0, ART_W * 0.35, ART_H);
-  bg.addColorStop(0, '#040818');
-  bg.addColorStop(0.52, '#0a0f2c');
-  bg.addColorStop(1, '#120a2e');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, ART_W, ART_H);
+  // 1. 深空底色（不透明静态层，一次 blit）
+  ctx.drawImage(cache.bg, 0, 0, ART_W, ART_H);
 
-  // 2. 远景深空星群（星际地平线）
-  for (let i = 0; i < 42; i++) {
-    const sx = hash01(i * 11 + 1) * ART_W;
-    const sy = hash01(i * 11 + 2) * ART_H * 0.88;
-    const size = 0.65 + hash01(i * 11 + 3) * 1.4;
-    const twinkle = 1 - 0.45 * eAwake * (0.5 + 0.5 * Math.sin(theta * 2 + i * 2.1));
-    const col = i % 9 === 0 ? warmGold : i % 3 === 0 ? iceStar : WHITE;
-    ctx.fillStyle = rgbaStr(col, (0.28 + hash01(i * 11 + 4) * 0.55) * twinkle);
-    ctx.beginPath();
-    ctx.arc(sx + driftX * 0.12, sy + driftY * 0.12, size, 0, TAU);
-    ctx.fill();
-  }
+  // 2. 远景深空星群（离屏层视差平移）
+  const STAR_PAD = 12;
+  ctx.drawImage(
+    cache.stars,
+    -STAR_PAD + driftX * 0.12,
+    -STAR_PAD + driftY * 0.12,
+    ART_W + STAR_PAD * 2,
+    ART_H + STAR_PAD * 2,
+  );
 
-  // 3. 远方行星月牙与光环（Event Horizon 视界余晖）
+  // 3. 远方行星月牙与光环（离屏 Sprite + 动态亮月牙弧）
   const planetX = 248 + driftX * 0.25;
   const planetY = 178 + driftY * 0.25;
   const planetR = 54;
-
-  // 行星背光大气晕
-  const pHalo = ctx.createRadialGradient(planetX - 10, planetY + 12, planetR * 0.5, planetX, planetY, planetR * 2.2);
-  pHalo.addColorStop(0, rgbaStr(skyAccent, 0.26 * breath));
-  pHalo.addColorStop(0.5, rgbaStr(nebulaViolet, 0.12));
-  pHalo.addColorStop(1, 'rgba(4,8,24,0)');
-  ctx.fillStyle = pHalo;
-  ctx.fillRect(0, 0, ART_W, ART_H);
-
-  // 倾斜行星光环（后半）
-  ctx.save();
-  ctx.translate(planetX, planetY);
-  ctx.rotate(-0.34);
-  ctx.strokeStyle = rgbaStr(iceStar, 0.28);
-  ctx.lineWidth = 1.6;
-  ctx.beginPath();
-  ctx.ellipse(0, 0, planetR * 1.85, planetR * 0.34, 0, Math.PI, TAU);
-  ctx.stroke();
-  ctx.restore();
-
-  // 行星暗面球体
-  ctx.save();
-  const sphereGrad = ctx.createRadialGradient(
-    planetX - planetR * 0.55,
-    planetY + planetR * 0.48,
-    4,
-    planetX,
-    planetY,
-    planetR,
+  const PLANET_BOX = 240;
+  ctx.drawImage(
+    cache.planet,
+    planetX - PLANET_BOX * 0.5,
+    planetY - PLANET_BOX * 0.5,
+    PLANET_BOX,
+    PLANET_BOX,
   );
-  sphereGrad.addColorStop(0, rgbaStr(lerpRgb(skyAccent, { r: 22, g: 38, b: 78 }, 0.65), 0.96));
-  sphereGrad.addColorStop(0.45, '#091027');
-  sphereGrad.addColorStop(1, '#040714');
-  ctx.fillStyle = sphereGrad;
-  ctx.beginPath();
-  ctx.arc(planetX, planetY, planetR, 0, TAU);
-  ctx.fill();
-
-  // 面向星云核心的极细亮月牙边缘
   ctx.strokeStyle = rgbaStr(iceStar, 0.72 * breath);
   ctx.lineWidth = 2.0;
   ctx.beginPath();
   ctx.arc(planetX, planetY, planetR - 0.6, Math.PI * 0.58, Math.PI * 1.18);
   ctx.stroke();
-  ctx.restore();
 
-  // 倾斜行星光环（前半）
-  ctx.save();
-  ctx.translate(planetX, planetY);
-  ctx.rotate(-0.34);
-  ctx.strokeStyle = rgbaStr(iceStar, 0.45);
-  ctx.lineWidth = 1.8;
-  ctx.beginPath();
-  ctx.ellipse(0, 0, planetR * 1.85, planetR * 0.34, 0, 0, Math.PI);
-  ctx.stroke();
-  ctx.restore();
-
-  // 4. 宏观核心主体：氢星云体积光团与云柱走廊（Nebula Core）
+  // 4. 宏观核心主体：氢星云体积光团与云柱走廊（离屏 Sprite + 呼吸透明度）
   const nebX = 204 + driftX * 0.45;
   const nebY = 278 + driftY * 0.45;
+  const CORE_BOX = 420;
+  const prevAlpha = ctx.globalAlpha;
+  ctx.globalAlpha = Math.min(1, breath);
+  ctx.drawImage(
+    cache.coreGlow,
+    nebX - CORE_BOX * 0.5,
+    nebY - CORE_BOX * 0.5,
+    CORE_BOX,
+    CORE_BOX,
+  );
+  ctx.globalAlpha = prevAlpha;
 
-  // 大范围电离氢星云辉光
-  const coreGlow = ctx.createRadialGradient(nebX, nebY, 8, nebX, nebY, 210);
-  coreGlow.addColorStop(0, rgbaStr(iceStar, 0.42 * breath));
-  coreGlow.addColorStop(0.32, rgbaStr(skyAccent, 0.28 * breath));
-  coreGlow.addColorStop(0.68, rgbaStr(nebulaViolet, 0.16));
-  coreGlow.addColorStop(1, 'rgba(4,8,24,0)');
-  ctx.fillStyle = coreGlow;
-  ctx.fillRect(0, 0, ART_W, ART_H);
-
-  // 一抹克制的氢-α 柔粉紫云雾
-  const hAlphaGlow = ctx.createRadialGradient(nebX - 65, nebY - 40, 6, nebX - 60, nebY - 35, 130);
-  hAlphaGlow.addColorStop(0, rgbaStr(hydrogenRose, 0.16 * breath));
-  hAlphaGlow.addColorStop(1, 'rgba(18,10,46,0)');
-  ctx.fillStyle = hAlphaGlow;
-  ctx.fillRect(0, 0, ART_W, ART_H);
-
-  // 左下至中上的雕塑感暗云柱 + 电离亮脊
+  const CLOUD_PAD = 16;
   const shiftCloud1 = Math.sin(theta) * 7 * eAwake;
-  drawNebulaCloudBank(
-    ctx,
-    [
-      { x: -24, y: 215 + shiftCloud1 * 0.5 },
-      { x: 64 + shiftCloud1, y: 228 },
-      { x: 132 + shiftCloud1, y: 266 },
-      { x: 162 + shiftCloud1 * 0.7, y: 318 },
-      { x: 118, y: 390 },
-      { x: -24, y: 420 },
-    ],
-    rgbaStr(lerpRgb(nebulaViolet, { r: 10, g: 14, b: 36 }, 0.65), 0.76),
-    rgbaStr({ r: 6, g: 10, b: 28 }, 0.88),
-    skyAccent,
-    0.72 * breath,
-    140,
-    240,
-    20,
-    380,
-  );
-
-  // 右侧呼应星云柱
   const shiftCloud2 = -Math.sin(theta) * 8 * eAwake;
-  drawNebulaCloudBank(
-    ctx,
-    [
-      { x: 444, y: 230 },
-      { x: 342 + shiftCloud2, y: 256 },
-      { x: 274 + shiftCloud2, y: 312 },
-      { x: 262 + shiftCloud2 * 0.7, y: 374 },
-      { x: 325, y: 448 },
-      { x: 444, y: 460 },
-    ],
-    rgbaStr(lerpRgb(skyAccent, { r: 14, g: 18, b: 48 }, 0.72), 0.72),
-    rgbaStr({ r: 8, g: 9, b: 28 }, 0.92),
-    iceStar,
-    0.66 * breath,
-    265,
-    305,
-    410,
-    440,
-  );
+  ctx.drawImage(cache.cloudLeft, -CLOUD_PAD + shiftCloud1, 0, ART_W + CLOUD_PAD * 2, ART_H);
+  ctx.drawImage(cache.cloudRight, -CLOUD_PAD + shiftCloud2, 0, ART_W + CLOUD_PAD * 2, ART_H);
 
-  // 星云核心最明亮的新生星光十字芒
+  // 星云核心最明亮的新生星光十字芒（预烘焙辉光贴图 + 十字线）
   const starCx = nebX + 6;
   const starCy = nebY - 12;
-  ctx.save();
-  const sFlare = ctx.createRadialGradient(starCx, starCy, 0, starCx, starCy, 34);
-  sFlare.addColorStop(0, rgbaStr(WHITE, 0.92 * breath));
-  sFlare.addColorStop(0.28, rgbaStr(skyAccent, 0.55 * breath));
-  sFlare.addColorStop(1, rgbaStr(skyAccent, 0));
-  ctx.fillStyle = sFlare;
-  ctx.beginPath();
-  ctx.arc(starCx, starCy, 34, 0, TAU);
-  ctx.fill();
+  ctx.drawImage(cache.flareSprite, starCx - 34, starCy - 34, 68, 68);
 
   ctx.strokeStyle = rgbaStr(WHITE, 0.72 * breath);
   ctx.lineWidth = 1.2;
@@ -1137,7 +1434,6 @@ function renderNebulaDriftScene(
   ctx.moveTo(starCx, starCy - arm * 0.85);
   ctx.lineTo(starCx, starCy + arm * 0.85);
   ctx.stroke();
-  ctx.restore();
 
   // 5. 太阳风曲线流光与孤独的极简 3D 星帆探测器
   const vpX = ART_W * 0.5;
@@ -1188,14 +1484,7 @@ function renderNebulaDriftScene(
   ]);
   ctx.fillStyle = rgbaStr(skyAccent, 0.85);
   ctx.fill();
-  const thr = ctx.createRadialGradient(-6, 0, 0, -6, 0, 11);
-  thr.addColorStop(0, rgbaStr(WHITE, 0.95));
-  thr.addColorStop(0.5, rgbaStr(skyAccent, 0.5));
-  thr.addColorStop(1, rgbaStr(skyAccent, 0));
-  ctx.fillStyle = thr;
-  ctx.beginPath();
-  ctx.arc(-6, 0, 11, 0, TAU);
-  ctx.fill();
+  ctx.drawImage(cache.thrSprite, -17, -11, 22, 22);
   ctx.restore();
 
   // 6. 零重力悬浮 3D 低模岩石
@@ -1301,11 +1590,181 @@ function drawCragRidge(
   ctx.restore();
 }
 
+/** Static mid-ground of Cinder to Crystal: three overlapping crag ridges plus
+ *  the lava veins. Baked once per accent; the three near-full-height opaque
+ *  ridge fills are otherwise repeated every frame. */
+function drawCinderLowerLayers(
+  ctx: CanvasRenderingContext2D,
+  accent: Rgb,
+  p3Tilt: (v: Vec3) => { x: number; y: number; z: number; scale: number },
+) {
+  const emberAccent = accent;
+  const moltenOrange: Rgb = { r: 255, g: 122, b: 42 };
+  const diamondIce: Rgb = { r: 186, g: 230, b: 253 };
+
+  drawCragRidge(
+    ctx,
+    [
+      { x: -12, y: 278 },
+      { x: 48, y: 256 },
+      { x: 105, y: 264 },
+      { x: 164, y: 238 },
+      { x: 214, y: 242 },
+      { x: 246, y: 216 },
+      { x: 282, y: 234 },
+      { x: 342, y: 205 },
+      { x: 432, y: 224 },
+    ],
+    '#1b0c12',
+    '#0d0507',
+    lerpRgb(diamondIce, emberAccent, 0.35),
+    0.26,
+    205,
+    360,
+  );
+
+  drawCragRidge(
+    ctx,
+    [
+      { x: -14, y: 318 },
+      { x: 52, y: 302 },
+      { x: 118, y: 326 },
+      { x: 174, y: 306 },
+      { x: 222, y: 288 },
+      { x: 268, y: 272 },
+      { x: 328, y: 254 },
+      { x: 382, y: 242 },
+      { x: 434, y: 258 },
+    ],
+    '#220a09',
+    '#100405',
+    emberAccent,
+    0.34,
+    242,
+    430,
+  );
+
+  ctx.save();
+  for (let i = 0; i < 6; i++) {
+    const baseX = -3.4 + i * 1.45;
+    const pFar = p3Tilt({ x: baseX * 0.22, y: 2.35, z: 22 });
+    const pNear = p3Tilt({ x: baseX * 1.4, y: 3.15, z: 3.4 });
+    const lg = ctx.createLinearGradient(pFar.x, pFar.y, pNear.x, pNear.y);
+    lg.addColorStop(0, rgbaStr(emberAccent, 0.04));
+    lg.addColorStop(0.55, rgbaStr(emberAccent, 0.30));
+    lg.addColorStop(1, rgbaStr(moltenOrange, 0.44));
+    ctx.strokeStyle = lg;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(pFar.x, pFar.y);
+    ctx.lineTo(pNear.x, pNear.y);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  drawCragRidge(
+    ctx,
+    [
+      { x: -16, y: 392 },
+      { x: 66, y: 418 },
+      { x: 144, y: 404 },
+      { x: 215, y: 434 },
+      { x: 298, y: 384 },
+      { x: 368, y: 348 },
+      { x: 434, y: 332 },
+    ],
+    '#140606',
+    '#080304',
+    moltenOrange,
+    0.28,
+    332,
+    560,
+  );
+}
+
+function buildCinderSceneCache(accent: Rgb, dpr: number): CinderSceneCache {
+  const key = `${accent.r},${accent.g},${accent.b}:${dpr}`;
+  const emberAccent = accent;
+  const moltenOrange: Rgb = { r: 255, g: 122, b: 42 };
+  const diamondIce: Rgb = { r: 186, g: 230, b: 253 };
+  const diamondCyan: Rgb = { r: 56, g: 189, b: 248 };
+  const prismViolet: Rgb = { r: 216, g: 180, b: 254 };
+
+  const vpX = 244;
+  const vpY = 186;
+  const fov = 285;
+  const tiltRoll = -0.15;
+  const cosRoll = Math.cos(tiltRoll);
+  const sinRoll = Math.sin(tiltRoll);
+  const cacheP3Tilt = (v: Vec3) => {
+    const rx = v.x * cosRoll - v.y * sinRoll;
+    const ry = v.x * sinRoll + v.y * cosRoll;
+    return projectPoint({ x: rx, y: ry, z: v.z }, vpX, vpY, fov, 0, 0, 0);
+  };
+
+  // 1. 合并完整不透明静态层：暮空 + 熔炉热浪霞光 + 三层火山岩脊与熔岩脉
+  const backdrop = makeOffscreenCanvas(Math.round(ART_W * dpr), Math.round(ART_H * dpr), false);
+  const bCtx = backdrop.getContext('2d', { alpha: false });
+  if (bCtx) {
+    bCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const skyGrad = bCtx.createLinearGradient(40, 0, ART_W - 20, ART_H);
+    skyGrad.addColorStop(0, '#090406');
+    skyGrad.addColorStop(0.34, '#18070a');
+    skyGrad.addColorStop(0.68, '#300b07');
+    skyGrad.addColorStop(1, '#1a0605');
+    bCtx.fillStyle = skyGrad;
+    bCtx.fillRect(0, 0, ART_W, ART_H);
+
+    const forgeHaze = bCtx.createRadialGradient(84, 470, 18, 120, 445, 290);
+    forgeHaze.addColorStop(0, rgbaStr(moltenOrange, 0.36));
+    forgeHaze.addColorStop(0.35, rgbaStr(emberAccent, 0.28));
+    forgeHaze.addColorStop(0.72, rgbaStr(emberAccent, 0.08));
+    forgeHaze.addColorStop(1, 'rgba(18,5,4,0)');
+    bCtx.fillStyle = forgeHaze;
+    bCtx.fillRect(0, 0, ART_W, ART_H);
+
+    drawCinderLowerLayers(bCtx, accent, cacheP3Tilt);
+  }
+
+  // 2. 远方钻石星辉晕 (390x390)
+  const AURA_BOX = 390;
+  const farAura = makeOffscreenCanvas(Math.round(AURA_BOX * dpr), Math.round(AURA_BOX * dpr), true);
+  const aCtx = farAura.getContext('2d');
+  if (aCtx) {
+    aCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const r = AURA_BOX * 0.5;
+    const g = aCtx.createRadialGradient(r, r, 6, r, r, r);
+    g.addColorStop(0, rgbaStr(WHITE, 0.44));
+    g.addColorStop(0.22, rgbaStr(diamondIce, 0.28));
+    g.addColorStop(0.52, rgbaStr(diamondCyan, 0.11));
+    g.addColorStop(1, 'rgba(9,4,6,0)');
+    aCtx.fillStyle = g;
+    aCtx.fillRect(0, 0, AURA_BOX, AURA_BOX);
+  }
+
+  // 3. 焦炭热晕 & 星芒辉光贴图
+  const emberHaloSprite = createRadialGlowSprite(moltenOrange, 0.46, emberAccent, 0.22, 64);
+  const sparkleIceSprite = createRadialGlowSprite(WHITE, 1, diamondIce, 0.55, 64);
+  const sparkleVioletSprite = createRadialGlowSprite(WHITE, 1, prismViolet, 0.55, 64);
+  const sparkleWhiteSprite = createRadialGlowSprite(WHITE, 1, WHITE, 0.55, 64);
+
+  return {
+    key,
+    backdrop,
+    farAura,
+    emberHaloSprite,
+    sparkleIceSprite,
+    sparkleVioletSprite,
+    sparkleWhiteSprite,
+  };
+}
+
 function renderCinderToCrystalScene(
   ctx: CanvasRenderingContext2D,
   accent: Rgb,
   tLoop: number,
   speed: number,
+  cache: CinderSceneCache,
 ) {
   const theta = tLoop * TAU;
 
@@ -1334,33 +1793,16 @@ function renderCinderToCrystalScene(
     return projectPoint({ x: rx, y: ry, z: v.z }, vpX, vpY, fov, 0, 0, 0);
   };
 
-  // 1. 炽暗火山暮空与冷暖大气分层
-  const skyGrad = ctx.createLinearGradient(40, 0, ART_W - 20, ART_H);
-  skyGrad.addColorStop(0, '#090406');
-  skyGrad.addColorStop(0.34, '#18070a');
-  skyGrad.addColorStop(0.68, '#300b07');
-  skyGrad.addColorStop(1, '#1a0605');
-  ctx.fillStyle = skyGrad;
-  ctx.fillRect(0, 0, ART_W, ART_H);
+  // 1. 完整静态底层（暮空 + 熔炉霞光 + 三层火山岩脊与熔岩脉），一次 blit
+  ctx.drawImage(cache.backdrop, 0, 0, ART_W, ART_H);
 
-  // 左下熔炉深谷热浪霞光（与强调色 #ff4d2d 共振）
-  const forgeHaze = ctx.createRadialGradient(84, 470, 18, 120, 445, 290);
-  forgeHaze.addColorStop(0, rgbaStr(moltenOrange, 0.36));
-  forgeHaze.addColorStop(0.35, rgbaStr(emberAccent, 0.28));
-  forgeHaze.addColorStop(0.72, rgbaStr(emberAccent, 0.08));
-  forgeHaze.addColorStop(1, 'rgba(18,5,4,0)');
-  ctx.fillStyle = forgeHaze;
-  ctx.fillRect(0, 0, ART_W, ART_H);
-
-  // 远方钻石所在高空的冷冽圣洁星辉晕（与左下焦炭热浪遥相对望）
+  // 远方钻石所在高空的冷冽圣洁星辉晕（局部 390x390 贴图 + 呼吸透明度）
   const diamondPulse = 0.88 + 0.16 * Math.sin(theta * 3);
-  const farAura = ctx.createRadialGradient(vpX, vpY, 6, vpX, vpY, 195);
-  farAura.addColorStop(0, rgbaStr(WHITE, 0.44 * diamondPulse));
-  farAura.addColorStop(0.22, rgbaStr(diamondIce, 0.28 * diamondPulse));
-  farAura.addColorStop(0.52, rgbaStr(diamondCyan, 0.11));
-  farAura.addColorStop(1, 'rgba(9,4,6,0)');
-  ctx.fillStyle = farAura;
-  ctx.fillRect(0, 0, ART_W, ART_H);
+  const AURA_BOX = 390;
+  const prevAuraAlpha = ctx.globalAlpha;
+  ctx.globalAlpha = Math.min(1, diamondPulse);
+  ctx.drawImage(cache.farAura, vpX - AURA_BOX * 0.5, vpY - AURA_BOX * 0.5, AURA_BOX, AURA_BOX);
+  ctx.globalAlpha = prevAuraAlpha;
 
   // 远空零星微尘星光与高空烟岚
   for (let i = 0; i < 26; i++) {
@@ -1372,90 +1814,6 @@ function renderCinderToCrystalScene(
     ctx.arc(sx, sy, 0.6 + hash01(i * 19 + 4) * 1.0, 0, TAU);
     ctx.fill();
   }
-
-  // 2. 多重远景火山玄武岩山脊与峡谷地貌（斜向地平线，丰富景深背景）
-  // 远层群峰（承接远方钻石背光）
-  drawCragRidge(
-    ctx,
-    [
-      { x: -12, y: 278 },
-      { x: 48, y: 256 },
-      { x: 105, y: 264 },
-      { x: 164, y: 238 },
-      { x: 214, y: 242 },
-      { x: 246, y: 216 }, // 远方钻石下方主峰尖
-      { x: 282, y: 234 },
-      { x: 342, y: 205 },
-      { x: 432, y: 224 },
-    ],
-    '#1b0c12',
-    '#0d0507',
-    lerpRgb(diamondIce, emberAccent, 0.35),
-    0.26,
-    205,
-    360,
-  );
-
-  // 中层焦灼峡谷绝壁（从左下向上斜切出一条通往远方钻石的灼热通道）
-  drawCragRidge(
-    ctx,
-    [
-      { x: -14, y: 318 },
-      { x: 52, y: 302 },
-      { x: 118, y: 326 },
-      { x: 174, y: 306 },
-      { x: 222, y: 288 },
-      { x: 268, y: 272 },
-      { x: 328, y: 254 },
-      { x: 382, y: 242 },
-      { x: 434, y: 258 },
-    ],
-    '#220a09',
-    '#100405',
-    emberAccent,
-    0.34,
-    242,
-    430,
-  );
-
-  // 远方峡谷深处灼热熔岩脉络（沿斜向透视收敛向远方）
-  ctx.save();
-  for (let i = 0; i < 6; i++) {
-    const baseX = -3.4 + i * 1.45;
-    const pFar = p3Tilt({ x: baseX * 0.22, y: 2.35, z: 22 });
-    const pNear = p3Tilt({ x: baseX * 1.4, y: 3.15, z: 3.4 });
-    const lg = ctx.createLinearGradient(pFar.x, pFar.y, pNear.x, pNear.y);
-    lg.addColorStop(0, rgbaStr(emberAccent, 0.04));
-    lg.addColorStop(0.55, rgbaStr(emberAccent, 0.30));
-    lg.addColorStop(1, rgbaStr(moltenOrange, 0.44));
-    ctx.strokeStyle = lg;
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(pFar.x, pFar.y);
-    ctx.lineTo(pNear.x, pNear.y);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // 前中景深色火山裂谷侧翼（烘托焦炭与火星洪流的强烈前景对比）
-  drawCragRidge(
-    ctx,
-    [
-      { x: -16, y: 392 },
-      { x: 66, y: 418 },
-      { x: 144, y: 404 },
-      { x: 215, y: 434 },
-      { x: 298, y: 384 },
-      { x: 368, y: 348 },
-      { x: 434, y: 332 },
-    ],
-    '#140606',
-    '#080304',
-    moltenOrange,
-    0.28,
-    332,
-    560,
-  );
 
   // 3. 远方闪耀的 3D 钻石晶体（清晰远景地标，切面流转、星芒璀璨！）
   const dScale = 23.5; // 精致远景比例：显眼而不近大，真正有“远处闪耀钻石”的空间感
@@ -1545,18 +1903,20 @@ function renderCinderToCrystalScene(
     }
   }
 
-  // 远方钻石的璀璨十字星芒（主尖顶 + 最亮切面轮流闪烁）
+  // 远方钻石的璀璨十字星芒（使用预烘焙星芒贴图替代每帧 9 次 createRadialGradient）
   const drawStarSparkle = (sx: number, sy: number, size: number, alpha: number, tint: Rgb) => {
     if (alpha <= 0.02) return;
-    ctx.save();
-    const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, size * 0.9);
-    g.addColorStop(0, rgbaStr(WHITE, alpha));
-    g.addColorStop(0.35, rgbaStr(tint, alpha * 0.55));
-    g.addColorStop(1, rgbaStr(tint, 0));
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(sx, sy, size * 0.9, 0, TAU);
-    ctx.fill();
+    const sprite =
+      tint === diamondIce
+        ? cache.sparkleIceSprite
+        : tint === prismViolet
+          ? cache.sparkleVioletSprite
+          : cache.sparkleWhiteSprite;
+    const r = size * 0.9;
+    const prevA = ctx.globalAlpha;
+    ctx.globalAlpha = Math.min(1, alpha);
+    ctx.drawImage(sprite, sx - r, sy - r, r * 2, r * 2);
+    ctx.globalAlpha = prevA;
 
     ctx.strokeStyle = rgbaStr(WHITE, alpha * 0.92);
     ctx.lineWidth = 1.25;
@@ -1576,7 +1936,6 @@ function renderCinderToCrystalScene(
     ctx.moveTo(sx + diag, sy - diag);
     ctx.lineTo(sx - diag, sy + diag);
     ctx.stroke();
-    ctx.restore();
   };
 
   drawStarSparkle(dProjVerts[0].x, dProjVerts[0].y + 3, 24 * diamondPulse, 0.95, diamondIce);
@@ -1621,10 +1980,10 @@ function renderCinderToCrystalScene(
   const cinderLightEmber = normalize3({ x: -0.4, y: 0.72, z: -0.56 });
   const cinderLightCrystal = normalize3({ x: 0.35, y: -0.55, z: 0.75 });
 
-  // 4a. 远中景高密火星流（与焦炭同步沿斜向透视飞向远方，速度越快火星拉丝越长）
+  // 4a. 远中景高密火星流（两段式描边去 LinearGradient 化 + 头部白点单路径合批）
   const sparkStretch = 0.014 + speed * 0.036;
-  ctx.save();
   ctx.lineCap = 'round';
+  const sparkHeadPts: number[] = [];
   for (let i = 0; i < 52; i++) {
     const spSeed = hash01(i * 23 + 5);
     const spMult = 2 + (i % 3); // 火星比大炭块飞得更迅疾
@@ -1649,28 +2008,42 @@ function renderCinderToCrystalScene(
     const pHead = p3Tilt(sampleSpark(u));
     const pTail = p3Tilt(sampleSpark(uPrev));
     const fade = smoothstep(0.0, 0.08, u) * smoothstep(1.0, 0.84, u);
-    // 越靠近远方钻石，炽红火星逐渐熔白蜕变为晶光微尘
+    if (fade <= 0.02) continue;
     const crystalShift = smoothstep(0.62, 0.96, u);
     const baseCol = i % 3 === 0 ? sparkGold : i % 2 === 0 ? moltenOrange : emberAccent;
     const col = lerpRgb(baseCol, diamondIce, crystalShift * 0.85);
 
-    const sg = ctx.createLinearGradient(pTail.x, pTail.y, pHead.x, pHead.y);
-    sg.addColorStop(0, rgbaStr(col, 0));
-    sg.addColorStop(1, rgbaStr(lerpRgb(col, WHITE, 0.42), 0.92 * fade));
-    ctx.strokeStyle = sg;
+    const midX = (pTail.x + pHead.x) * 0.5;
+    const midY = (pTail.y + pHead.y) * 0.5;
     ctx.lineWidth = Math.max(0.9, Math.min(2.6, pHead.scale * 0.022));
+    ctx.strokeStyle = rgbaStr(col, 0.36 * fade);
     ctx.beginPath();
     ctx.moveTo(pTail.x, pTail.y);
+    ctx.lineTo(midX, midY);
+    ctx.stroke();
+
+    ctx.strokeStyle = rgbaStr(lerpRgb(col, WHITE, 0.42), 0.92 * fade);
+    ctx.beginPath();
+    ctx.moveTo(midX, midY);
     ctx.lineTo(pHead.x, pHead.y);
     ctx.stroke();
 
-    // 火星炽热前端亮点
-    ctx.fillStyle = rgbaStr(WHITE, 0.8 * fade);
+    const hr = Math.max(0.75, Math.min(2.0, pHead.scale * 0.015));
+    sparkHeadPts.push(pHead.x, pHead.y, hr);
+  }
+  if (sparkHeadPts.length > 0) {
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
     ctx.beginPath();
-    ctx.arc(pHead.x, pHead.y, Math.max(0.75, Math.min(2.0, pHead.scale * 0.015)), 0, TAU);
+    for (let i = 0; i < sparkHeadPts.length; i += 3) {
+      const hx = sparkHeadPts[i];
+      const hy = sparkHeadPts[i + 1];
+      const hr = sparkHeadPts[i + 2];
+      ctx.moveTo(hx + hr, hy);
+      ctx.arc(hx, hy, hr, 0, TAU);
+    }
     ctx.fill();
   }
-  ctx.restore();
+  ctx.lineCap = 'butt';
 
   // 4b. 3D 翻滚飞行的焦红炭块 + 每块炭边迸发的灼热火星
   for (const { spec, u, pos } of liveCinders) {
@@ -1687,15 +2060,15 @@ function renderCinderToCrystalScene(
 
     // 焦炭背后的火红热晕 + 尾流烟火光
     const pCenter = p3Tilt(pos);
+    if (
+      pCenter.x < -48 || pCenter.x > ART_W + 48 ||
+      pCenter.y < -48 || pCenter.y > ART_H + 48
+    ) continue;
     const glowR = Math.max(4, Math.min(34, pCenter.scale * spec.scale * 0.55));
-    const emberHalo = ctx.createRadialGradient(pCenter.x, pCenter.y, 0.5, pCenter.x, pCenter.y, glowR);
-    emberHalo.addColorStop(0, rgbaStr(lerpRgb(moltenOrange, sparkGold, distCrystalMix), 0.46 * alpha));
-    emberHalo.addColorStop(0.45, rgbaStr(emberAccent, 0.22 * alpha));
-    emberHalo.addColorStop(1, rgbaStr(emberAccent, 0));
-    ctx.fillStyle = emberHalo;
-    ctx.beginPath();
-    ctx.arc(pCenter.x, pCenter.y, glowR, 0, TAU);
-    ctx.fill();
+    const prevHaloA = ctx.globalAlpha;
+    ctx.globalAlpha = Math.min(1, alpha);
+    ctx.drawImage(cache.emberHaloSprite, pCenter.x - glowR, pCenter.y - glowR, glowR * 2, glowR * 2);
+    ctx.globalAlpha = prevHaloA;
 
     // 炭块自身向四周迸发的短促火星颗粒（前景/中景尤其鲜明）
     if (spec.hasSparks && u < 0.72) {
@@ -1746,15 +2119,17 @@ function renderCinderToCrystalScene(
       ctx.fillStyle = rgbaStr(col, 0.96 * alpha);
       ctx.fill();
 
-      // 焦炭块裂隙发红炽热棱线（最具“焦红炭”质感的关键细节）
-      const edgeCol = lerpRgb(
-        lerpRgb(emberAccent, sparkGold, emberLit * 0.75),
-        WHITE,
-        distCrystalMix * 0.7,
-      );
-      ctx.strokeStyle = rgbaStr(edgeCol, (0.42 + emberLit * 0.55) * alpha);
-      ctx.lineWidth = Math.max(0.7, Math.min(1.45, pCenter.scale * 0.016));
-      ctx.stroke();
+      // 焦炭块裂隙发红炽热棱线（远景极小碎块跳过描边以降低光栅开销）
+      if (u <= 0.72 && pCenter.scale >= 24) {
+        const edgeCol = lerpRgb(
+          lerpRgb(emberAccent, sparkGold, emberLit * 0.75),
+          WHITE,
+          distCrystalMix * 0.7,
+        );
+        ctx.strokeStyle = rgbaStr(edgeCol, (0.42 + emberLit * 0.55) * alpha);
+        ctx.lineWidth = Math.max(0.7, Math.min(1.45, pCenter.scale * 0.016));
+        ctx.stroke();
+      }
     }
   }
 }
@@ -1766,6 +2141,11 @@ const LOOP_SECONDS: Record<BuiltinDynamicCoverId, number> = {
   'nebula-drift': 12,
   'cinder-to-crystal': 12,
 };
+
+// 模块级场景离屏缓存（按 trackId + accent + dpr 复用，避免页面切换/重挂载时重复烘焙）
+let sharedNeonCache: NeonSceneCache | null = null;
+let sharedNebulaCache: NebulaSceneCache | null = null;
+let sharedCinderCache: CinderSceneCache | null = null;
 
 export const BuiltinDynamicCover: React.FC<BuiltinDynamicCoverProps> = ({
   trackId,
@@ -1794,7 +2174,7 @@ export const BuiltinDynamicCover: React.FC<BuiltinDynamicCoverProps> = ({
     if (!ctx) return;
 
     // 固定内部分辨率（覆盖展开态 420×560 与结算态 600×720），配合 CSS object-cover 无损裁切
-    const dpr = Math.max(1.4, Math.min(window.devicePixelRatio || 1, 1.75));
+    const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, COVER_DPR_MAX));
     canvas.width = Math.round(ART_W * dpr);
     canvas.height = Math.round(ART_H * dpr);
 
@@ -1802,6 +2182,7 @@ export const BuiltinDynamicCover: React.FC<BuiltinDynamicCoverProps> = ({
     let rafId = 0;
     let running = false;
     let lastTs = 0;
+    let lastDrawTs = 0;
     let isVisible = true;
     let reducedMotion =
       typeof window !== 'undefined' &&
@@ -1814,19 +2195,29 @@ export const BuiltinDynamicCover: React.FC<BuiltinDynamicCoverProps> = ({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const col = accentRgbRef.current;
       const speed = computeSpeed(awake);
+      const cacheKey = `${col.r},${col.g},${col.b}:${dpr}`;
       if (trackId === 'neon-cyberspace') {
-        renderNeonCyberspaceScene(ctx, col, tLoop, speed);
+        if (!sharedNeonCache || sharedNeonCache.key !== cacheKey) {
+          sharedNeonCache = buildNeonSceneCache(col, dpr, ctx);
+        }
+        renderNeonCyberspaceScene(ctx, col, tLoop, speed, sharedNeonCache);
       } else if (trackId === 'nebula-drift') {
-        renderNebulaDriftScene(ctx, col, tLoop, awake);
+        if (!sharedNebulaCache || sharedNebulaCache.key !== cacheKey) {
+          sharedNebulaCache = buildNebulaSceneCache(col, dpr);
+        }
+        renderNebulaDriftScene(ctx, col, tLoop, awake, sharedNebulaCache);
       } else {
-        renderCinderToCrystalScene(ctx, col, tLoop, speed);
+        if (!sharedCinderCache || sharedCinderCache.key !== cacheKey) {
+          sharedCinderCache = buildCinderSceneCache(col, dpr);
+        }
+        renderCinderToCrystalScene(ctx, col, tLoop, speed, sharedCinderCache);
       }
     };
 
-    // 首帧立即绘制（结算直入时为动态首帧，收起态为静态定格帧）
+    // 首帧只初始化 awake；真正的首绘交给 ensureRunning()，避免收起态每个
+    // 实例连续做两次完整场景渲染（进专辑时 3 张卡叠加会明显卡顿）。
     const initialAwake = reducedMotion ? 0 : (wantActiveRef.current ? awakeRef.current : 0);
     awakeRef.current = initialAwake;
-    drawFrame((animTimeRef.current % loopSec) / loopSec, initialAwake);
 
     const stopLoop = () => {
       if (rafId) {
@@ -1842,6 +2233,21 @@ export const BuiltinDynamicCover: React.FC<BuiltinDynamicCoverProps> = ({
       if (document.hidden || !isVisible) {
         running = false;
         return;
+      }
+
+      // Atmospheric loop: 30fps is visually indistinguishable here and halves
+      // per-frame CPU on weak devices. Keep the rAF chain alive for timing.
+      if (lastDrawTs > 0) {
+        const elapsed = now - lastDrawTs;
+        // 留出 1.5ms vsync 抖动容差，避免 60Hz 屏下因 33.2ms < 33.33ms 掉到 20fps
+        if (elapsed < COVER_FRAME_MS - 1.5) {
+          rafId = requestAnimationFrame(tick);
+          return;
+        }
+        // 累加固定步长维持平均 30fps；若间隔超过 2 帧（如切后台恢复）则直接对齐 now
+        lastDrawTs = elapsed > COVER_FRAME_MS * 2 ? now : lastDrawTs + COVER_FRAME_MS;
+      } else {
+        lastDrawTs = now;
       }
 
       const dt = lastTs > 0 ? Math.min(0.05, Math.max(0, (now - lastTs) / 1000)) : 0.016;
@@ -1896,6 +2302,7 @@ export const BuiltinDynamicCover: React.FC<BuiltinDynamicCoverProps> = ({
       if (!running) {
         running = true;
         lastTs = 0;
+        lastDrawTs = 0;
         rafId = requestAnimationFrame(tick);
       }
     };
@@ -1956,6 +2363,7 @@ export const BuiltinDynamicCover: React.FC<BuiltinDynamicCoverProps> = ({
     <canvas
       ref={canvasRef}
       className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none select-none"
+      style={{ transform: 'translateZ(0)' }}
       aria-hidden="true"
     />
   );

@@ -80,7 +80,9 @@ export function NumField({
         }, 0);
       }}
       onKeyDown={(e) => {
-        if (e.key === 'Enter') e.currentTarget.blur();
+        if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+          e.currentTarget.blur();
+        }
       }}
       className={className}
     />

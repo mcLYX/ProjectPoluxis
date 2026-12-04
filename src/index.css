@@ -132,6 +132,11 @@ html, body {
   --glass-fill: rgba(13, 17, 24, 0.45);
   --glass-fill-strong: rgba(14, 18, 26, 0.58);
 
+  /* Accent RGB components for alpha tints. Inline hudAccentVars() overrides this
+     per chart/button; rgba(var(...), alpha) works down to iOS 15.4 without
+     relying on Safari 16.2+ color-mix(). */
+  --hud-accent-rgb: 34, 211, 238;
+
   /* Text hierarchy (white at decreasing alpha) */
   --text-1: rgba(255, 255, 255, 0.92);
   --text-2: rgba(255, 255, 255, 0.70);
@@ -232,19 +237,19 @@ html, body {
 .glass-accent {
   background-color: var(--glass-fill);
   background-image: linear-gradient(
-    color-mix(in srgb, var(--hud-accent, #22d3ee) 14%, transparent),
-    color-mix(in srgb, var(--hud-accent, #22d3ee) 14%, transparent));
-  border: 1px solid color-mix(in srgb, var(--hud-accent, #22d3ee) 45%, transparent);
+    rgba(var(--hud-accent-rgb, 34, 211, 238), 0.14),
+    rgba(var(--hud-accent-rgb, 34, 211, 238), 0.14));
+  border: 1px solid rgba(var(--hud-accent-rgb, 34, 211, 238), 0.45);
   color: var(--text-1);
-  box-shadow: 0 0 18px color-mix(in srgb, var(--hud-accent, #22d3ee) 22%, transparent),
+  box-shadow: 0 0 18px rgba(var(--hud-accent-rgb, 34, 211, 238), 0.22),
               var(--glass-rim-soft);
   transition: background-image 160ms ease, box-shadow 160ms ease, transform 120ms ease;
 }
 .glass-accent:hover {
   background-image: linear-gradient(
-    color-mix(in srgb, var(--hud-accent, #22d3ee) 24%, transparent),
-    color-mix(in srgb, var(--hud-accent, #22d3ee) 24%, transparent));
-  box-shadow: 0 0 26px color-mix(in srgb, var(--hud-accent, #22d3ee) 38%, transparent),
+    rgba(var(--hud-accent-rgb, 34, 211, 238), 0.24),
+    rgba(var(--hud-accent-rgb, 34, 211, 238), 0.24));
+  box-shadow: 0 0 26px rgba(var(--hud-accent-rgb, 34, 211, 238), 0.38),
               var(--glass-rim);
 }
 .glass-accent:active {
@@ -295,20 +300,20 @@ html, body {
 .glass-btn-primary {
   background-color: var(--glass-fill);
   background-image: linear-gradient(
-    color-mix(in srgb, var(--hud-accent, #22d3ee) 18%, transparent),
-    color-mix(in srgb, var(--hud-accent, #22d3ee) 18%, transparent));
+    rgba(var(--hud-accent-rgb, 34, 211, 238), 0.18),
+    rgba(var(--hud-accent-rgb, 34, 211, 238), 0.18));
   -webkit-backdrop-filter: blur(10px) saturate(140%);
   backdrop-filter: blur(10px) saturate(140%);
-  border: 1px solid color-mix(in srgb, var(--hud-accent, #22d3ee) 50%, transparent);
+  border: 1px solid rgba(var(--hud-accent-rgb, 34, 211, 238), 0.5);
   color: var(--text-1);
-  box-shadow: 0 0 24px color-mix(in srgb, var(--hud-accent, #22d3ee) 30%, transparent),
+  box-shadow: 0 0 24px rgba(var(--hud-accent-rgb, 34, 211, 238), 0.3),
               inset 0 1px 0 rgba(255, 255, 255, 0.20);
 }
 .glass-btn-primary:hover {
   background-image: linear-gradient(
-    color-mix(in srgb, var(--hud-accent, #22d3ee) 28%, transparent),
-    color-mix(in srgb, var(--hud-accent, #22d3ee) 28%, transparent));
-  box-shadow: 0 0 34px color-mix(in srgb, var(--hud-accent, #22d3ee) 45%, transparent),
+    rgba(var(--hud-accent-rgb, 34, 211, 238), 0.28),
+    rgba(var(--hud-accent-rgb, 34, 211, 238), 0.28));
+  box-shadow: 0 0 34px rgba(var(--hud-accent-rgb, 34, 211, 238), 0.45),
               inset 0 1px 0 rgba(255, 255, 255, 0.26);
 }
 
@@ -316,11 +321,11 @@ html, body {
  * 侧栏里同时出现两团强光会盖过周围控件。放在 .glass-btn-primary:hover 之后，
  * 同特异性下后者胜出；配色仍跟随 --hud-accent。 */
 .glass-btn-primary-soft {
-  box-shadow: 0 0 10px color-mix(in srgb, var(--hud-accent, #22d3ee) 16%, transparent),
+  box-shadow: 0 0 10px rgba(var(--hud-accent-rgb, 34, 211, 238), 0.16),
               inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 .glass-btn-primary-soft:hover {
-  box-shadow: 0 0 14px color-mix(in srgb, var(--hud-accent, #22d3ee) 24%, transparent),
+  box-shadow: 0 0 14px rgba(var(--hud-accent-rgb, 34, 211, 238), 0.24),
               inset 0 1px 0 rgba(255, 255, 255, 0.20);
 }
 

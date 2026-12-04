@@ -8,7 +8,7 @@ import {
   createSolarSailWingGeo,
   createThinDiamondGeo,
   seededRand,
-} from './geo';
+} from './geoLegacy';
 import { createAccentMatteMaterial, createObsidianMaterial } from './materials';
 import {
   applyAtmosphereStops,
@@ -37,6 +37,10 @@ function smoothstep(e0: number, e1: number, x: number): number {
 
 function posMod(v: number, m: number): number {
   return ((v % m) + m) % m;
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
 }
 
 // Obsidian cosmic silhouettes + atmospheric deep-space nebula mist (tight dual rim on edges only)
@@ -96,6 +100,9 @@ interface AsteroidSlot {
   idxInVariant: number;
   angle: number;
   radius: number;
+  canyonX: number;
+  canyonY: number;
+  canyonStretchY: number;
   zBase: number;
   scale: number;
   rotSpeedX: number;
@@ -119,9 +126,21 @@ const NEAR_Z = 10;
 const ASTEROIDS_PER_VARIANT = 18; // 54 asteroids — crisp silhouette ring, low GPU cost
 const TOTAL_ASTEROIDS = ASTEROIDS_PER_VARIANT * 3;
 const GRAIN_COUNT = 72;
+const HORIZON_RING_COUNT = 3;
 const HORIZON_SEGS = 18;
+const HORIZON_CORRIDOR_LEN = 210;
 
 const _dummy = new THREE.Object3D();
+const _ringMat4 = new THREE.Matrix4();
+const _segMat4 = new THREE.Matrix4();
+const _segPos = new THREE.Vector3();
+const _segEuler = new THREE.Euler();
+const _segQuat = new THREE.Quaternion();
+const _segScale = new THREE.Vector3();
+const _ringEuler = new THREE.Euler();
+const _ringQuat = new THREE.Quaternion();
+const _ringPos = new THREE.Vector3();
+const _ringScale = new THREE.Vector3(1, 1, 1);
 const _pal = createPalette();
 const _fogTop = new THREE.Color();
 const _tmpColor = new THREE.Color();
@@ -257,6 +276,10 @@ export function createNebulaWorld(
     const angle = (i / TOTAL_ASTEROIDS) * Math.PI * 2 + (rand() - 0.5) * 0.32;
     // Wide outer cylinder so asteroids never cross the center reading zone
     const radius = 23.0 + rand() * 24.0;
+    const wallSide = i % 2 === 0 ? -1 : 1;
+    const canyonX = wallSide * (17.8 + rand() * 10.5);
+    const canyonY = (rand() * 2 - 1) * 16.5;
+    const canyonStretchY = i % 4 === 0 ? 1.55 + rand() * 0.75 : 1.05 + rand() * 0.35;
     const shade = 0.82 + rand() * 0.34;
     asteroidInsts[vIdx].setColorAt(idxInVariant, _tmpColor.setRGB(shade, shade * 1.02, shade * 1.08));
 
@@ -265,6 +288,9 @@ export function createNebulaWorld(
       idxInVariant,
       angle,
       radius,
+      canyonX,
+      canyonY,
+      canyonStretchY,
       zBase: (i / TOTAL_ASTEROIDS) * CORRIDOR_LEN + rand() * 3.0,
       scale: 0.95 + rand() * 2.45,
       rotSpeedX: (rand() - 0.5) * 0.22,
@@ -350,28 +376,40 @@ export function createNebulaWorld(
     echoMeshes.push(m);
   }
 
-  // ---- 7. Colossal Outer Event Horizon Ring ----
+  // ---- 7. Flowing Outer Event Horizon Arch Rings (Instanced for low-end GPU) ----
   const horizonGroup = new THREE.Group();
-  horizonGroup.position.set(0, 0, -40);
-  horizonGroup.rotation.set(0.16, -0.1, 0);
   root.add(horizonGroup);
 
-  const horizonSpinner = new THREE.Group();
-  horizonGroup.add(horizonSpinner);
+  const horizonArcInst = new THREE.InstancedMesh(
+    arcBlockGeo,
+    horizonRingMat,
+    HORIZON_RING_COUNT * HORIZON_SEGS,
+  );
+  horizonArcInst.frustumCulled = false;
+  horizonGroup.add(horizonArcInst);
 
-  const HORIZON_RADIUS = 25.5;
-  for (let i = 0; i < HORIZON_SEGS; i++) {
-    const a = (i / HORIZON_SEGS) * Math.PI * 2;
-    const seg = new THREE.Mesh(arcBlockGeo, horizonRingMat);
-    seg.position.set(Math.cos(a) * HORIZON_RADIUS, Math.sin(a) * HORIZON_RADIUS, 0);
-    seg.rotation.z = a + Math.PI * 0.5;
-    const s = 0.92 + (i % 3) * 0.08;
-    seg.scale.set(1.0, s, s);
-    horizonSpinner.add(seg);
+  const horizonEdgeHalos: THREE.Mesh[] = [];
+  for (let r = 0; r < HORIZON_RING_COUNT; r++) {
+    const halo = new THREE.Mesh(outerThinRingGeo, horizonEdgeMat);
+    horizonGroup.add(halo);
+    horizonEdgeHalos.push(halo);
   }
 
-  const horizonEdgeHalo = new THREE.Mesh(outerThinRingGeo, horizonEdgeMat);
-  horizonSpinner.add(horizonEdgeHalo);
+  interface HorizonRingSpec {
+    zBase: number;
+    tiltX: number;
+    tiltY: number;
+    spinSpeed: number;
+    phase: number;
+    radiusScale: number;
+  }
+
+  const horizonSpecs: HorizonRingSpec[] = [
+    { zBase: 40, tiltX: 0.16, tiltY: -0.1, spinSpeed: 0.048, phase: 0.0, radiusScale: 1.0 },
+    { zBase: 110, tiltX: -0.14, tiltY: 0.12, spinSpeed: -0.036, phase: 1.15, radiusScale: 1.06 },
+    { zBase: 180, tiltX: 0.11, tiltY: 0.08, spinSpeed: 0.055, phase: 2.35, radiusScale: 0.96 },
+  ];
+  const HORIZON_RADIUS = 25.5;
 
   function update(ctx: StageFrameContext): void {
     const m = ctx.measure;
@@ -379,19 +417,29 @@ export function createNebulaWorld(
     const beatPulse = Math.exp(-ctx.beatPhase * 4.5);
 
     let sailVis = 0;
+    let sailAnimIntensity = 1.0;
     let asteroidVis = 0;
+    let asteroidCanyonBlend = 0;
     let asteroidRadiusMul = 1.0;
+    let asteroidScaleMul = 1.0;
+    let asteroidSpinMul = 1.0;
     let planetVis = 0;
     let grainVis = 0;
+    let grainStreamBlend = 0;
+    let grainSpeedMul = 1.15;
     let dualRimBoost = 0.5;
     let sparkVis = 0;
     let echoVis = 0;
     let horizonVis = 0;
-    let horizonZ = -40;
+    let horizonFlowZ = 0;
+    let horizonActiveCount = HORIZON_RING_COUNT;
+    let horizonRecedeZ = 0;
     let travelScale = 0.56;
     let baseFogDensity = 0.0118;
 
     if (variant === 'story') {
+      // Faithful 5-act journey matching the composer's "孤舟穿星云" narrative
+      // while always keeping forward Z-motion aligned with approaching notes.
       if (m < 9) {
         const k = smoothstep(6.5, 9.2, m);
         lerpPalette(PAL_HORIZON, PAL_SOLAR_WIND, k, _pal);
@@ -426,67 +474,116 @@ export function createNebulaWorld(
         }
       }
 
+      const solarAct = smoothstep(8.5, 11.0, m) * (1 - smoothstep(20.5, 23.0, m));
+      const coreAct = smoothstep(19.5, 22.5, m) * (1 - smoothstep(36.0, 37.6, m));
       const voidFactor = smoothstep(36.4, 37.8, m) * (1 - smoothstep(44.2, 45.6, m));
-      baseFogDensity = 0.0118 + voidFactor * 0.0085;
+      const eventAct = smoothstep(44.6, 46.2, m) * (1 - smoothstep(52.8, 56.0, m));
+      const outroFade = 1 - smoothstep(52.8, 56.0, m);
 
-      sailVis = (1 - voidFactor * 0.72) * (1 - smoothstep(53.0, 56.0, m));
+      baseFogDensity = 0.0114 + voidFactor * 0.0072 - eventAct * 0.0008;
 
-      const astEnter = smoothstep(4.8, 9.0, m);
-      const astExit = 1 - smoothstep(36.0, 38.0, m);
-      asteroidVis = astEnter * astExit;
-      const e6Lift = smoothstep(28.5, 31.0, m) * 0.16;
-      const zeroGScatter = smoothstep(35.8, 38.2, m) * 1.25;
-      asteroidRadiusMul = 1.0 + e6Lift + zeroGScatter;
+      // Solar sails open smoothly at horizon, ride the solar wind, quiet in void, settle in Em9 outro
+      sailVis = smoothstep(0.6, 3.2, m) * (1 - voidFactor * 0.65) * (1 - smoothstep(53.2, 56.0, m) * 0.72);
+      sailAnimIntensity = 0.8 + solarAct * 0.65 + eventAct * 0.35 - voidFactor * 0.4;
 
-      planetVis = smoothstep(18.8, 22.0, m) * (1 - smoothstep(35.8, 37.8, m));
+      // Asteroids: clean vista in Deep Space Horizon -> sparse outer meteoroids in Solar Wind ->
+      // gather into dual Nebula Canyon walls in Nebula Core -> scatter far outward in Zero-G Void ->
+      // subtle outer silhouettes in Event Horizon before fading into deep space.
+      const astEnter = smoothstep(7.8, 11.2, m);
+      asteroidVis = lerp(astEnter, 0.32, voidFactor) * (1 - smoothstep(52.5, 56.0, m));
+      asteroidCanyonBlend = coreAct;
+      const e6Lift = smoothstep(28.5, 31.5, m) * 0.14;
+      asteroidRadiusMul = lerp(1.24, 1.0, coreAct) + e6Lift + voidFactor * 0.42;
+      asteroidScaleMul = lerp(0.52, 1.08, coreAct) * (1 - voidFactor * 0.35);
+      asteroidSpinMul = lerp(1.35, 0.78, coreAct) * (1 - voidFactor * 0.65);
 
-      const windA = smoothstep(8.8, 11.0, m) * (1 - smoothstep(36.2, 37.6, m));
-      const windB = smoothstep(44.8, 46.5, m) * (1 - smoothstep(52.8, 55.5, m)) * 0.72;
-      grainVis = Math.max(windA, windB);
+      planetVis = smoothstep(19.2, 22.4, m) * (1 - smoothstep(36.2, 38.0, m));
 
-      const nebulaCorePeak = smoothstep(19.0, 22.0, m) * (1 - smoothstep(36.0, 37.6, m));
-      const eventPeak = smoothstep(44.6, 46.0, m) * (1 - smoothstep(52.5, 55.8, m));
-      dualRimBoost = 0.36 + nebulaCorePeak * 0.65 + eventPeak * 0.48 - voidFactor * 0.25;
+      // Streamlined solar wind during m9-20 & m45-52; gentle distant dust in m1-8 & void
+      grainVis = Math.max(
+        smoothstep(1.0, 4.0, m) * 0.25,
+        smoothstep(8.6, 11.0, m) * (1 - smoothstep(36.2, 37.6, m)),
+        smoothstep(44.6, 46.2, m) * outroFade * 0.85,
+      );
+      grainStreamBlend = clamp01(solarAct + eventAct * 0.72);
+      grainSpeedMul = 1.05 + solarAct * 0.6 + eventAct * 0.35 - voidFactor * 0.25;
 
-      sparkVis = (1 - smoothstep(15.5, 19.0, m)) * smoothstep(0.8, 2.0, m);
-      echoVis = smoothstep(37.2, 38.4, m) * (1 - smoothstep(43.6, 44.8, m));
+      // Glass Bell sparks shine clearest in Deep Space Horizon (m1-8) and return softly in Event Horizon finale
+      sparkVis = Math.max(
+        (1 - smoothstep(10.0, 14.5, m)) * smoothstep(0.5, 2.0, m),
+        eventAct * 0.65,
+      );
 
-      const preReveal = smoothstep(42.8, 44.6, m) * 0.24;
-      const fullReveal = smoothstep(44.85, 45.4, m);
-      const finaleRecede = 1 - smoothstep(52.8, 56.0, m);
-      horizonVis = Math.max(preReveal, fullReveal) * finaleRecede;
-      horizonZ = -40 - smoothstep(52.5, 56.5, m) * 58;
+      // G6 harmonic echoes bloom in Zero-G Void vacuum (m37-44)
+      echoVis = smoothstep(37.0, 38.2, m) * (1 - smoothstep(43.8, 45.0, m));
 
-      travelScale = (0.55 - voidFactor * 0.4) * (1 - smoothstep(53.0, 56.2, m) * 0.75);
+      // Dual rim peaks as Neon Lead climbs B4 -> E6 (m29-36) and at Event Horizon E6 convergence
+      const e6Climax = smoothstep(28.5, 34.5, m) * (1 - smoothstep(36.0, 37.5, m));
+      dualRimBoost = 0.34 + coreAct * 0.55 + e6Climax * 0.28 + eventAct * 0.6 - voidFactor * 0.22;
+
+      // Event Horizon arch rings emerge gently at m43, glide past in m45-52, recede cleanly in m53-56
+      const preReveal = smoothstep(42.6, 44.6, m) * 0.26;
+      const fullReveal = smoothstep(44.8, 45.5, m);
+      horizonVis = Math.max(preReveal, fullReveal) * outroFade;
+      horizonActiveCount = 2;
+      horizonRecedeZ = -smoothstep(52.5, 56.2, m) * 65;
+
+      // Always strictly positive forward motion so notes never clash with a frozen stage
+      travelScale =
+        (0.38 + solarAct * 0.18 + coreAct * 0.22 + eventAct * 0.16 - voidFactor * 0.16) *
+        (1 - smoothstep(53.0, 56.2, m) * 0.45);
     } else if (variant === 'nebula-canyon') {
+      // 1. Nebula Canyon: twin towering obsidian rock walls + distant ringed planet + glowing mist canyon
       copyPalette(ctx.adaptivePalette, _pal);
       _fogTop.copy(_pal.fog).lerp(_pal.primary, 0.24);
-      baseFogDensity = 0.0115;
+      baseFogDensity = 0.0114;
       asteroidVis = 1.0;
+      asteroidCanyonBlend = 1.0;
+      asteroidRadiusMul = 1.0;
+      asteroidScaleMul = 1.12;
+      asteroidSpinMul = 0.72;
       planetVis = 1.0;
-      grainVis = 0.65;
-      dualRimBoost = 0.85;
-      travelScale = 0.55;
+      grainVis = 0.42;
+      grainStreamBlend = 0.15;
+      grainSpeedMul = 1.15;
+      dualRimBoost = 0.92;
+      travelScale = 0.68;
     } else if (variant === 'solar-sail') {
+      // 2. Solar Sailway: bottom-corner sails riding long high-speed Z-axis solar wind streams + sparse tiny outer rocks
       copyPalette(ctx.adaptivePalette, _pal);
       _fogTop.copy(_pal.fog).lerp(_pal.primary, 0.22);
-      baseFogDensity = 0.0122;
+      baseFogDensity = 0.012;
       sailVis = 1.0;
+      sailAnimIntensity = 1.48;
       grainVis = 1.0;
-      asteroidVis = 0.58;
-      asteroidRadiusMul = 1.15;
-      sparkVis = 0.75;
+      grainStreamBlend = 1.0;
+      grainSpeedMul = 1.75;
+      asteroidVis = 0.62;
+      asteroidCanyonBlend = 0.0;
+      asteroidRadiusMul = 1.32;
+      asteroidScaleMul = 0.48;
+      asteroidSpinMul = 1.55;
+      sparkVis = 0.85;
       dualRimBoost = 0.68;
-      travelScale = 0.52;
+      travelScale = 0.62;
     } else {
+      // 3. Zero-G Void: dynamically gliding through a sequence of colossal fractured Event Horizon rings + floating far rocks + echoes
       copyPalette(ctx.adaptivePalette, _pal);
-      _fogTop.copy(_pal.fog).lerp(_pal.secondary, 0.22);
+      _fogTop.copy(_pal.fog).lerp(_pal.secondary, 0.24);
       baseFogDensity = 0.0112;
       horizonVis = 1.0;
-      grainVis = 0.48;
-      echoVis = 0.55;
-      dualRimBoost = 0.78;
-      travelScale = 0.28;
+      horizonActiveCount = HORIZON_RING_COUNT;
+      asteroidVis = 0.48;
+      asteroidCanyonBlend = 0.0;
+      asteroidRadiusMul = 1.42;
+      asteroidScaleMul = 0.72;
+      asteroidSpinMul = 0.26;
+      grainVis = 0.46;
+      grainStreamBlend = 0.25;
+      grainSpeedMul = 0.85;
+      echoVis = 0.75;
+      dualRimBoost = 0.82;
+      travelScale = 0.42;
     }
 
     // 3-stop atmospheric nebula mist
@@ -508,23 +605,26 @@ export function createNebulaWorld(
     sailMat.uniforms.uBaseColor.value.copy(_pal.dark);
     horizonRingMat.uniforms.uBaseColor.value.copy(_pal.surface);
     horizonRingMat.uniforms.uEmissive.value.copy(_pal.secondary).lerp(_pal.primary, 0.45);
-    horizonRingMat.uniforms.uEmissiveIntensity.value = 0.05 * horizonVis;
+    horizonRingMat.uniforms.uEmissiveIntensity.value = 0.06 * horizonVis;
 
     const travel = ctx.flowDist * 22.0 * travelScale;
+    horizonFlowZ = travel * 0.92;
 
     // ---- 1. Bottom-Corner Matte Solar Sails ----
     sailGroup.visible = sailVis > 0.01;
     if (sailGroup.visible) {
       sailMat.uniforms.uMistWash.value = 1 - sailVis;
-      const sway = Math.sin(t * 0.55) * 0.055 + Math.sin(t * 0.23) * 0.025;
-      const breathY = Math.sin(t * 0.42) * 0.18 + beatPulse * 0.04;
+      const sway =
+        (Math.sin(t * 0.62) * 0.058 + Math.sin(t * 0.27) * 0.028) * sailAnimIntensity;
+      const roll = Math.cos(t * 0.44) * 0.045 * sailAnimIntensity;
+      const breathY = (Math.sin(t * 0.48) * 0.2 + beatPulse * 0.055) * sailAnimIntensity;
       leftSail.position.set(-10.8, -6.15 + breathY - (1 - sailVis) * 2.2, -8.8);
-      leftSail.rotation.set(0.18 + sway * 0.5, 0.24, -0.06 + sway);
+      leftSail.rotation.set(0.18 + sway * 0.55, 0.24 + roll * 0.35, -0.06 + sway + roll);
       rightSail.position.set(10.8, -6.15 + breathY - (1 - sailVis) * 2.2, -8.8);
-      rightSail.rotation.set(0.18 + sway * 0.5, -0.24, 0.06 - sway);
+      rightSail.rotation.set(0.18 + sway * 0.55, -0.24 - roll * 0.35, 0.06 - sway - roll);
     }
 
-    // ---- 2. Wide Hollow-Core Asteroid Field ----
+    // ---- 2. Asteroid Field (morphs cleanly between outer meteoroids & twin Canyon rock walls) ----
     asteroidGroup.visible = asteroidVis > 0.01;
     if (asteroidGroup.visible) {
       asteroidMat.uniforms.uMistWash.value = 1 - asteroidVis;
@@ -532,14 +632,20 @@ export function createNebulaWorld(
         const ast = asteroids[i];
         const z = NEAR_Z - posMod(ast.zBase - travel * ast.speedMul, CORRIDOR_LEN);
         const r = ast.radius * asteroidRadiusMul;
-        const a = ast.angle + t * 0.012;
-        _dummy.position.set(Math.cos(a) * r, Math.sin(a) * r * 0.78, z);
+        const a = ast.angle + t * 0.012 * asteroidSpinMul;
+        const ringX = Math.cos(a) * r;
+        const ringY = Math.sin(a) * r * 0.78;
+        const x = lerp(ringX, ast.canyonX, asteroidCanyonBlend);
+        const y = lerp(ringY, ast.canyonY, asteroidCanyonBlend);
+        _dummy.position.set(x, y, z);
         _dummy.rotation.set(
-          ast.rotOffset + t * ast.rotSpeedX,
-          ast.rotOffset * 1.3 + t * ast.rotSpeedY,
+          ast.rotOffset + t * ast.rotSpeedX * asteroidSpinMul,
+          ast.rotOffset * 1.3 + t * ast.rotSpeedY * asteroidSpinMul,
           ast.rotOffset * 0.7,
         );
-        _dummy.scale.setScalar(ast.scale);
+        const s = ast.scale * asteroidScaleMul;
+        const sy = s * lerp(1.0, ast.canyonStretchY, asteroidCanyonBlend);
+        _dummy.scale.set(s, sy, s);
         _dummy.updateMatrix();
         asteroidInsts[ast.variant].setMatrixAt(ast.idxInVariant, _dummy.matrix);
       }
@@ -560,19 +666,27 @@ export function createNebulaWorld(
       );
     }
 
-    // ---- 4. Oblique Peripheral Solar Wind Grains ----
+    // ---- 4. Solar Wind Grains (oblique space dust -> sleek Z-axis forward wind streams) ----
     grainInst.visible = grainVis > 0.01;
     if (grainInst.visible) {
-      grainMat.uniforms.uOpacity.value = 0.28 * grainVis;
+      grainMat.uniforms.uOpacity.value = (0.28 + grainStreamBlend * 0.12) * grainVis;
       for (let i = 0; i < GRAIN_COUNT; i++) {
         const g = grains[i];
-        const z = NEAR_Z - 4 - posMod(g.zBase - travel * 1.15, CORRIDOR_LEN);
+        const z = NEAR_Z - 4 - posMod(g.zBase - travel * grainSpeedMul, CORRIDOR_LEN);
         const a = g.angle + Math.sin(t * 0.18 + i) * 0.08;
         const x = Math.cos(a) * g.radius + Math.sin(t * 0.35 + i * 0.7) * g.driftX;
         const y = Math.sin(a) * g.radius * 0.76 + Math.cos(t * 0.28 + i) * g.driftY;
         _dummy.position.set(x, y, z);
-        _dummy.rotation.set(0, 0, -0.45);
-        _dummy.scale.set(0.24, g.len, 1);
+        // Blend between oblique gentle space dust (0) and crisp Z-aligned solar wind streaks (1)
+        const radialRoll = Math.atan2(y, x) - Math.PI * 0.5;
+        _dummy.rotation.set(
+          grainStreamBlend * (Math.PI * 0.48),
+          0,
+          lerp(-0.45, radialRoll, grainStreamBlend),
+        );
+        const streakLen = g.len * lerp(1.0, 2.8, grainStreamBlend);
+        const streakWidth = lerp(0.24, 0.16, grainStreamBlend);
+        _dummy.scale.set(streakWidth, streakLen, 1);
         _dummy.updateMatrix();
         grainInst.setMatrixAt(i, _dummy.matrix);
         grainInst.setColorAt(i, g.warm ? _pal.highlight : _pal.primary);
@@ -614,16 +728,63 @@ export function createNebulaWorld(
       echoMats[i].uniforms.uOpacity.value = Math.sin(p * Math.PI) * 0.22 * echoVis;
     }
 
-    // ---- 7. Colossal Outer Event Horizon Ring ----
+    // ---- 7. Flowing Outer Event Horizon Arch Rings ----
     horizonGroup.visible = horizonVis > 0.01;
     if (horizonGroup.visible) {
-      horizonGroup.position.z = horizonZ;
-      horizonSpinner.rotation.z = t * 0.042;
       horizonRingMat.uniforms.uMistWash.value = 1 - horizonVis;
       horizonEdgeMat.uniforms.uColor.value
         .copy(_pal.secondary)
         .lerp(_pal.primary, 0.5 + 0.5 * Math.sin(t * 0.3));
       horizonEdgeMat.uniforms.uOpacity.value = 0.28 * horizonVis;
+
+      for (let r = 0; r < HORIZON_RING_COUNT; r++) {
+        const spec = horizonSpecs[r];
+        const halo = horizonEdgeHalos[r];
+        if (r >= horizonActiveCount) {
+          halo.visible = false;
+          for (let i = 0; i < HORIZON_SEGS; i++) {
+            _segPos.set(0, 0, -9999);
+            _segScale.setScalar(0);
+            _segQuat.identity();
+            _segMat4.compose(_segPos, _segQuat, _segScale);
+            horizonArcInst.setMatrixAt(r * HORIZON_SEGS + i, _segMat4);
+          }
+          continue;
+        }
+
+        const z =
+          NEAR_Z -
+          16 -
+          posMod(spec.zBase - horizonFlowZ, HORIZON_CORRIDOR_LEN) +
+          horizonRecedeZ;
+        // Smoothly fade near camera pass and far entry so rings glide cleanly without popping
+        const passFade = smoothstep(NEAR_Z - 16, NEAR_Z - 34, z) * smoothstep(-220, -175, z);
+        const ringScale = spec.radiusScale * (passFade > 0.01 ? 1.0 : 0.0);
+        const spinZ = t * spec.spinSpeed + spec.phase;
+
+        _ringPos.set(0, 0, z);
+        _ringEuler.set(spec.tiltX, spec.tiltY, spinZ);
+        _ringQuat.setFromEuler(_ringEuler);
+        _ringScale.setScalar(ringScale);
+        _ringMat4.compose(_ringPos, _ringQuat, _ringScale);
+
+        halo.visible = passFade > 0.02;
+        halo.position.copy(_ringPos);
+        halo.quaternion.copy(_ringQuat);
+        halo.scale.setScalar(spec.radiusScale);
+
+        for (let i = 0; i < HORIZON_SEGS; i++) {
+          const a = (i / HORIZON_SEGS) * Math.PI * 2;
+          _segPos.set(Math.cos(a) * HORIZON_RADIUS, Math.sin(a) * HORIZON_RADIUS, 0);
+          _segEuler.set(0, 0, a + Math.PI * 0.5);
+          _segQuat.setFromEuler(_segEuler);
+          const s = (0.92 + (i % 3) * 0.08) * passFade;
+          _segScale.set(passFade > 0.01 ? 1.0 : 0.0, s, s);
+          _segMat4.compose(_segPos, _segQuat, _segScale).premultiply(_ringMat4);
+          horizonArcInst.setMatrixAt(r * HORIZON_SEGS + i, _segMat4);
+        }
+      }
+      horizonArcInst.instanceMatrix.needsUpdate = true;
     }
   }
 

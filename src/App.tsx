@@ -887,6 +887,18 @@ export function App() {
     }, 200);
   }, [currentChart, hasCustomAudio, audioOffsetMs, quality.qualityMode, ensureSkinAssets, resetComboBurst]);
 
+  /* Stable SongSelect callbacks: inline arrows here change identity on every
+     App render (notably the songSelectState sync after a card expands), which
+     invalidates SongSelect's useCallback chain and every memoized SongCard. */
+  const handleSongSelectClearResult = useCallback(() => setResultInfo(null), []);
+  const handleSongSelectRetryCustom = useCallback(() => {
+    handleStartGame(currentChart, hasCustomAudio);
+  }, [handleStartGame, currentChart, hasCustomAudio]);
+  const handleSongSelectOpenSettings = useCallback(() => setShowSettings(true), []);
+  const handleSongSelectSwitchLite = useCallback(() => {
+    window.location.href = 'lite/index.html';
+  }, []);
+
   /**
    * Start play-test mode from the editor.
    * @param fromCurrentBeat - if true, start at the current editor playhead position;
@@ -1648,10 +1660,13 @@ export function App() {
   // scene behind. 'lite' never loads three (uses GameCanvas2D instead).
   const show3D = !isLiteRenderer && (gameState !== 'menu' || rendererWarmed.d3);
   const show2D = isLiteRenderer && (gameState !== 'menu' || rendererWarmed.d2);
-  // Whether the perspective viewport is the active surface: in the editor the
-  // top-down 2D canvas (Editor2DCanvas) takes over when viewMode === '2d' and
+  // Whether the perspective viewport is the active surface. In the menu the
+  // warmed 3D canvas stays mounted only as a static backdrop for the full-screen
+  // blur; freeze its rAF loop so backdrop-filter is not sampling a live canvas.
+  // In the editor the top-down 2D canvas takes over when viewMode === '2d' and
   // 3D preview is off.
-  const viewportActive = !(gameState === 'editor' && editorViewMode === '2d' && !editorPreview3D);
+  const viewportActive = gameState !== 'menu' &&
+    !(gameState === 'editor' && editorViewMode === '2d' && !editorPreview3D);
 
 
 
@@ -1911,13 +1926,13 @@ export function App() {
           <SongSelect
             initialState={songSelectState ?? undefined}
             result={resultInfo}
-            onClearResult={() => setResultInfo(null)}
-            onRetryCustom={() => handleStartGame(currentChart, hasCustomAudio)}
-            onOpenSettings={() => setShowSettings(true)}
+            onClearResult={handleSongSelectClearResult}
+            onRetryCustom={handleSongSelectRetryCustom}
+            onOpenSettings={handleSongSelectOpenSettings}
             onOpenEditor={handleOpenVisualEditor}
             onLaunchChartEditor={handleLaunchChartEditor}
-            onSwitchLite={() => { window.location.href = 'lite/index.html'; }}
-            onStartGame={(chart, hasAudio, songId, scoreKey, diffName, bgMedia, storyboardUrl, assetBase, songAssets, origin) => handleStartGame(chart, hasAudio, songId, scoreKey, diffName, bgMedia, storyboardUrl, assetBase, songAssets, origin)}
+            onSwitchLite={handleSongSelectSwitchLite}
+            onStartGame={handleStartGame}
             onStateChange={handleSongSelectStateChange}
           />
         </div>

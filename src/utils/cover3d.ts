@@ -50,7 +50,8 @@ export function lerpRgb(a: Rgb, b: Rgb, t: number): Rgb {
 }
 
 export function rgbaStr(c: Rgb, a: number): string {
-  return `rgba(${c.r},${c.g},${c.b},${Math.max(0, Math.min(1, a)).toFixed(3)})`;
+  const clamped = a <= 0 ? 0 : a >= 1 ? 1 : Math.round(a * 1000) / 1000;
+  return `rgba(${c.r},${c.g},${c.b},${clamped})`;
 }
 
 export function clamp01(v: number): number {
@@ -190,7 +191,8 @@ export function tracePoly(
   ctx.closePath();
 }
 
-/** 绘制带发光光晕的霓虹灯管线段（外晕 + 主光管 + 白热灯芯）。 */
+/** 绘制带发光光晕的霓虹灯管线段（外晕 + 主光管 + 白热灯芯）。
+ *  使用 Path2D 复用几何路径，避免每层描边重复遍历顶点；远景细小灯管自动降级为 2 Pass。 */
 export function drawNeonTube(
   ctx: CanvasRenderingContext2D,
   pts: Array<{ x: number; y: number }>,
@@ -200,37 +202,64 @@ export function drawNeonTube(
   closed = false,
 ): void {
   if (pts.length < 2 || intensity <= 0.01) return;
-  const strokePath = () => {
-    ctx.beginPath();
-    ctx.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-    if (closed) ctx.closePath();
-    ctx.stroke();
-  };
 
-  ctx.save();
+  const prevCap = ctx.lineCap;
+  const prevJoin = ctx.lineJoin;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // 外层大气散射
-  ctx.strokeStyle = rgbaStr(color, 0.16 * intensity);
-  ctx.lineWidth = width * 5.2;
-  strokePath();
+  const usePath2D = typeof Path2D !== 'undefined';
+  let path: Path2D | null = null;
+  if (usePath2D) {
+    path = new Path2D();
+    path.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) path.lineTo(pts[i].x, pts[i].y);
+    if (closed) path.closePath();
+  }
 
-  // 中层霓虹光晕
-  ctx.strokeStyle = rgbaStr(color, 0.42 * intensity);
-  ctx.lineWidth = width * 2.4;
-  strokePath();
+  const strokeCurrent = () => {
+    if (path) {
+      ctx.stroke(path);
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+      if (closed) ctx.closePath();
+      ctx.stroke();
+    }
+  };
 
-  // 玻璃灯管主体
-  ctx.strokeStyle = rgbaStr(lerpRgb(color, { r: 255, g: 255, b: 255 }, 0.35), 0.92 * intensity);
-  ctx.lineWidth = width;
-  strokePath();
+  // 远景/极细灯管 LOD：合并为 2 Pass（外晕 + 主亮芯），减少一半宽描边开销
+  if (width < 1.15 || intensity < 0.35) {
+    ctx.strokeStyle = rgbaStr(color, 0.36 * intensity);
+    ctx.lineWidth = width * 3.2;
+    strokeCurrent();
 
-  // 中心白热放电丝
-  ctx.strokeStyle = rgbaStr({ r: 255, g: 255, b: 255 }, 0.9 * intensity);
-  ctx.lineWidth = Math.max(0.75, width * 0.38);
-  strokePath();
+    ctx.strokeStyle = rgbaStr(lerpRgb(color, { r: 255, g: 255, b: 255 }, 0.55), 0.92 * intensity);
+    ctx.lineWidth = Math.max(0.8, width);
+    strokeCurrent();
+  } else {
+    // 外层大气散射
+    ctx.strokeStyle = rgbaStr(color, 0.16 * intensity);
+    ctx.lineWidth = width * 5.2;
+    strokeCurrent();
 
-  ctx.restore();
+    // 中层霓虹光晕
+    ctx.strokeStyle = rgbaStr(color, 0.42 * intensity);
+    ctx.lineWidth = width * 2.4;
+    strokeCurrent();
+
+    // 玻璃灯管主体
+    ctx.strokeStyle = rgbaStr(lerpRgb(color, { r: 255, g: 255, b: 255 }, 0.35), 0.92 * intensity);
+    ctx.lineWidth = width;
+    strokeCurrent();
+
+    // 中心白热放电丝
+    ctx.strokeStyle = rgbaStr({ r: 255, g: 255, b: 255 }, 0.9 * intensity);
+    ctx.lineWidth = Math.max(0.75, width * 0.38);
+    strokeCurrent();
+  }
+
+  ctx.lineCap = prevCap;
+  ctx.lineJoin = prevJoin;
 }

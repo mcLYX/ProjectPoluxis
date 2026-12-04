@@ -1,493 +1,413 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
-/**
- * Converts any BufferGeometry into crisp non-indexed flat-shaded Low-Poly triangles
- * with clean planar face normals and stripped unused attributes so merges always succeed.
- */
-function finalizeFlatLowPoly(raw: THREE.BufferGeometry): THREE.BufferGeometry {
-  const nonIdx = raw.index ? raw.toNonIndexed() : raw.clone();
-  raw.dispose();
-  // Strip attributes other than position before computing flat face normals
-  for (const key of Object.keys(nonIdx.attributes)) {
-    if (key !== 'position') nonIdx.deleteAttribute(key);
-  }
-  nonIdx.computeVertexNormals();
-  nonIdx.computeBoundingSphere();
-  return nonIdx;
-}
-
-/**
- * Merges multiple flat-shaded Low-Poly geometries into one unified BufferGeometry
- * and disposes all intermediate parts.
- */
-function mergeFlatParts(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
-  const normalized = parts.map((p) => finalizeFlatLowPoly(p));
-  const merged = mergeGeometries(normalized, false);
-  for (const g of normalized) g.dispose();
-  if (!merged) {
-    return finalizeFlatLowPoly(new THREE.BoxGeometry(1, 1, 1));
-  }
-  merged.computeBoundingSphere();
-  return merged;
-}
-
-/** Deterministic PRNG for procedural Low-Poly rock/building sculpting. */
-export function seededRand(seed: number): () => number {
+/** Deterministic PRNG (Mulberry32) so 3D scenes are reproducible and crisp. */
+export function createRng(seed: number): () => number {
   let s = seed >>> 0;
   return () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return s / 4294967296;
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
 
-// ============================================================================
-// Shared Minimal Low-Poly Primitives
-// ============================================================================
-
-/** Unit flat-shaded cube centered at origin. */
-export function createUnitBoxFlat(): THREE.BufferGeometry {
-  return finalizeFlatLowPoly(new THREE.BoxGeometry(1, 1, 1));
+export function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
-/** Thin elongated diamond flake (used for Holo Rain drops & Solar Wind grains). */
-export function createThinDiamondGeo(): THREE.BufferGeometry {
-  const verts = new Float32Array([
-    // Front double-triangle diamond (vertical Y axis, very slender)
-    0, 0.5, 0,
-    -0.12, 0, 0,
-    0.12, 0, 0,
+export function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / (edge1 - edge0 || 1e-6));
+  return t * t * (3 - 2 * t);
+}
 
-    -0.12, 0, 0,
-    0, -0.5, 0,
-    0.12, 0, 0,
-  ]);
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+const _initWhite = new THREE.Color(0xffffff);
+
+/**
+ * Pre-allocates `instanceColor` buffer on an InstancedMesh before the first draw call
+ * so Three.js compiles `USE_INSTANCING_COLOR` once at setup with zero mid-song shader hitches.
+ */
+export function initInstanceColors(mesh: THREE.InstancedMesh, count: number): void {
+  for (let i = 0; i < count; i++) {
+    mesh.setColorAt(i, _initWhite);
+  }
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+}
+
+/**
+ * Converts a BufferGeometry to non-indexed faceted form and attaches a `aBary` vec3
+ * barycentric attribute so `createWireFacetMaterial` can draw razor-sharp anti-aliased edges.
+ */
+export function addBarycentricAttribute(src: THREE.BufferGeometry): THREE.BufferGeometry {
+  const geo = src.index ? src.toNonIndexed() : src;
+  const count = geo.attributes.position.count;
+  const bary = new Float32Array(count * 3);
+  for (let i = 0; i < count; i += 3) {
+    const b0 = i * 3;
+    bary[b0] = 1;
+    bary[b0 + 1] = 0;
+    bary[b0 + 2] = 0;
+    const b1 = (i + 1) * 3;
+    bary[b1] = 0;
+    bary[b1 + 1] = 1;
+    bary[b1 + 2] = 0;
+    const b2 = (i + 2) * 3;
+    bary[b2] = 0;
+    bary[b2 + 1] = 0;
+    bary[b2 + 2] = 1;
+  }
+  geo.setAttribute('aBary', new THREE.BufferAttribute(bary, 3));
   geo.computeVertexNormals();
-  geo.computeBoundingSphere();
   return geo;
 }
 
-/** Crisp flat-shaded octahedron (used for Star Sparks & micro crystal nodes). */
-export function createOctahedronFlat(radius = 1): THREE.BufferGeometry {
-  return finalizeFlatLowPoly(new THREE.OctahedronGeometry(radius, 0));
-}
-
-/** Crisp flat-shaded tetrahedron (used for Ember Sparks & debris shards). */
-export function createTetrahedronFlat(radius = 1): THREE.BufferGeometry {
-  return finalizeFlatLowPoly(new THREE.TetrahedronGeometry(radius, 0));
-}
-
-/** Flat thin polygonal ring (for subtle peripheral chime echo ripples). */
-export function createPolygonRingGeo(
-  sides: number,
-  innerR: number,
-  outerR: number,
-): THREE.BufferGeometry {
-  const geo = new THREE.RingGeometry(innerR, outerR, sides, 1);
-  return finalizeFlatLowPoly(geo);
-}
-
-// ============================================================================
-// Track 01: Neon Cyberspace Assets
-// ============================================================================
-
 /**
- * Architectural Low-Poly skyscraper silhouette built from 2-3 stepped/chamfered
- * volumes (podium + main shaft + beveled/stepped crown), bottom-pivoted at y = 0,
- * total normalized height = 1.0, footprint ≈ 1.0 × 1.0.
+ * Merges multiple BufferGeometries into a single clean non-indexed faceted BufferGeometry
+ * (position + normal + uv + aBary).
  */
-export function createChamferedTowerGeo(variant: 0 | 1 | 2): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-
-  if (variant === 0) {
-    // Stepped brutalist monolith with chamfered roof wedge
-    const podium = new THREE.BoxGeometry(1.06, 0.24, 1.06);
-    podium.translate(0, 0.12, 0);
-    parts.push(podium);
-
-    const shaft = new THREE.BoxGeometry(0.88, 0.56, 0.88);
-    shaft.translate(0, 0.24 + 0.28, 0);
-    parts.push(shaft);
-
-    // Chamfered crown (4-sided frustum rotated 45deg to align with box)
-    const crown = new THREE.CylinderGeometry(0.36, 0.62, 0.2, 4, 1);
-    crown.rotateY(Math.PI / 4);
-    crown.translate(0, 0.8 + 0.1, 0);
-    parts.push(crown);
-  } else if (variant === 1) {
-    // Asymmetric twin-setback tower (modern minimalist silhouette)
-    const base = new THREE.BoxGeometry(1.0, 0.42, 0.94);
-    base.translate(0, 0.21, 0);
-    parts.push(base);
-
-    const mid = new THREE.BoxGeometry(0.76, 0.38, 0.82);
-    mid.translate(-0.08, 0.42 + 0.19, 0.03);
-    parts.push(mid);
-
-    const spireBlock = new THREE.BoxGeometry(0.46, 0.2, 0.52);
-    spireBlock.translate(-0.14, 0.8 + 0.1, 0.06);
-    parts.push(spireBlock);
-  } else {
-    // Sleek octagonal-chamfered corporate tower
-    const base = new THREE.CylinderGeometry(0.56, 0.64, 0.28, 8, 1);
-    base.rotateY(Math.PI / 8);
-    base.translate(0, 0.14, 0);
-    parts.push(base);
-
-    const shaft = new THREE.CylinderGeometry(0.46, 0.54, 0.6, 8, 1);
-    shaft.rotateY(Math.PI / 8);
-    shaft.translate(0, 0.28 + 0.3, 0);
-    parts.push(shaft);
-
-    const cap = new THREE.CylinderGeometry(0.28, 0.44, 0.12, 8, 1);
-    cap.rotateY(Math.PI / 8);
-    cap.translate(0, 0.88 + 0.06, 0);
-    parts.push(cap);
+export function mergeFacetedGeometries(
+  geos: THREE.BufferGeometry[],
+  withBary = false,
+): THREE.BufferGeometry {
+  const nonIndexed = geos.map((g) => (g.index ? g.toNonIndexed() : g.clone()));
+  let totalVerts = 0;
+  for (const g of nonIndexed) {
+    totalVerts += g.attributes.position.count;
   }
 
-  return mergeFlatParts(parts);
-}
+  const pos = new Float32Array(totalVerts * 3);
+  const uv = new Float32Array(totalVerts * 2);
+  let vOffset = 0;
 
-/**
- * Minimal trapezoidal elevated highway deck + low chamfered outer guardrails.
- * Top road surface sits at y = 0; spans length along Z.
- */
-export function createHighwayDeckGeo(length = 200): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-
-  // Main deck slab (trapezoidal underside via 4-sided frustum or clean chamfered beam)
-  const deck = new THREE.BoxGeometry(28, 1.2, length);
-  deck.translate(0, -0.6, 0);
-  parts.push(deck);
-
-  // Subtle recessed underside spine for elevated viaduct feel
-  const spine = new THREE.BoxGeometry(16, 2.2, length);
-  spine.translate(0, -2.3, 0);
-  parts.push(spine);
-
-  // Left & right low sloped guardrails at outer shoulders (x = ±13.6)
-  const leftRail = new THREE.BoxGeometry(0.85, 1.05, length);
-  leftRail.rotateZ(-0.14);
-  leftRail.translate(-13.6, 0.45, 0);
-  parts.push(leftRail);
-
-  const rightRail = new THREE.BoxGeometry(0.85, 1.05, length);
-  rightRail.rotateZ(0.14);
-  rightRail.translate(13.6, 0.45, 0);
-  parts.push(rightRail);
-
-  return mergeFlatParts(parts);
-}
-
-/**
- * Sleek beveled overhead highway gantry arch framing the outer perimeter.
- * Clears |x| < 18 and y < 14 so center Hollow Core is completely open.
- */
-export function createGantryArchGeo(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-
-  // Left & right canted piers
-  const leftPier = new THREE.BoxGeometry(1.6, 28, 2.4);
-  leftPier.rotateZ(-0.08);
-  leftPier.translate(-21.5, 1.5, 0);
-  parts.push(leftPier);
-
-  const rightPier = new THREE.BoxGeometry(1.6, 28, 2.4);
-  rightPier.rotateZ(0.08);
-  rightPier.translate(21.5, 1.5, 0);
-  parts.push(rightPier);
-
-  // Overhead crossbeam well above the note reading zone
-  const beam = new THREE.BoxGeometry(44, 1.9, 2.6);
-  beam.translate(0, 15.6, 0);
-  parts.push(beam);
-
-  // Angled corner gussets
-  const leftGusset = new THREE.BoxGeometry(6.5, 1.3, 2.0);
-  leftGusset.rotateZ(0.55);
-  leftGusset.translate(-18.2, 13.4, 0);
-  parts.push(leftGusset);
-
-  const rightGusset = new THREE.BoxGeometry(6.5, 1.3, 2.0);
-  rightGusset.rotateZ(-0.55);
-  rightGusset.translate(18.2, 13.4, 0);
-  parts.push(rightGusset);
-
-  return mergeFlatParts(parts);
-}
-
-/**
- * Giant hollow chamfered hexagonal mainframe ring (6 thick beveled edge bars
- * enclosing an open radius of `radius`, strictly framing outer periphery).
- */
-export function createHexMatrixRingGeo(
-  radius = 28,
-  barWidth = 1.65,
-  barDepth = 2.8,
-): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  const sides = 6;
-  const edgeLen = 2 * radius * Math.sin(Math.PI / sides) + barWidth * 0.42;
-
-  for (let i = 0; i < sides; i++) {
-    const a = (i / sides) * Math.PI * 2 + Math.PI / 6;
-    const apothem = radius * Math.cos(Math.PI / sides);
-    const bar = new THREE.BoxGeometry(edgeLen, barWidth, barDepth);
-    bar.rotateZ(a + Math.PI / 2);
-    bar.translate(Math.cos(a) * apothem, Math.sin(a) * apothem, 0);
-    parts.push(bar);
-
-    // Subtle outer corner fin for architectural precision
-    const fin = new THREE.BoxGeometry(barWidth * 1.4, barWidth * 1.4, barDepth * 1.35);
-    const ca = (i / sides) * Math.PI * 2;
-    fin.rotateZ(ca);
-    fin.translate(Math.cos(ca) * (radius + 0.6), Math.sin(ca) * (radius + 0.6), 0);
-    parts.push(fin);
+  for (const g of nonIndexed) {
+    const pAttr = g.attributes.position;
+    const uvAttr = g.attributes.uv;
+    const count = pAttr.count;
+    for (let i = 0; i < count; i++) {
+      const i3 = (vOffset + i) * 3;
+      pos[i3] = pAttr.getX(i);
+      pos[i3 + 1] = pAttr.getY(i);
+      pos[i3 + 2] = pAttr.getZ(i);
+      const i2 = (vOffset + i) * 2;
+      if (uvAttr) {
+        uv[i2] = uvAttr.getX(i);
+        uv[i2 + 1] = uvAttr.getY(i);
+      }
+    }
+    vOffset += count;
+    g.dispose();
   }
 
-  return mergeFlatParts(parts);
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  merged.computeVertexNormals();
+  return withBary ? addBarycentricAttribute(merged) : merged;
 }
 
 /**
- * Single beveled bar segment of the Firewall Lockdown Frame.
- * 8 segments assemble into an octagonal perimeter frame that contracts in m37-40
- * and shatters radially outward at m41 beat 1.
+ * Sleek architectural stepped skyscraper (bottom-grounded at y = 0, height = 1.0)
+ * preserving clean quad UVs per box sub-part so `createArchBoxMaterial` renders razor-clean
+ * rectangular architectural outlines with ZERO messy diagonal lines.
  */
-export function createFirewallSegmentGeo(): THREE.BufferGeometry {
+export function createCyberTowerGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const main = new THREE.BoxGeometry(10.5, 1.15, 1.8);
+
+  const main = new THREE.BoxGeometry(0.94, 0.72, 0.94);
+  main.translate(0, 0.36, 0);
   parts.push(main);
 
-  const bevelLip = new THREE.BoxGeometry(8.2, 0.55, 2.35);
-  bevelLip.translate(0, 0.42, 0);
-  parts.push(bevelLip);
+  const upper = new THREE.BoxGeometry(0.68, 0.22, 0.7);
+  upper.translate(0.03, 0.83, 0);
+  parts.push(upper);
 
-  return mergeFlatParts(parts);
+  const cap = new THREE.BoxGeometry(0.42, 0.06, 0.44);
+  cap.translate(0.03, 0.97, 0);
+  parts.push(cap);
+
+  // Slim antenna + beacon: a skyline cue, not facade texture.
+  const mast = new THREE.BoxGeometry(0.035, 0.16, 0.035);
+  mast.translate(0.03, 1.08, 0);
+  parts.push(mast);
+
+  const beacon = new THREE.BoxGeometry(0.08, 0.035, 0.08);
+  beacon.translate(0.03, 1.18, 0);
+  parts.push(beacon);
+
+  const merged = mergeFacetedGeometries(parts, false);
+  parts.forEach((p) => p.dispose());
+  return merged;
 }
 
 /**
- * Ultra-minimal flat-faceted geometric origami cloud/wing silhouette for m41 Overdrive sky.
+ * Mainframe server rack: stacked rectangular slabs with a readable silhouette
+ * (bottom-grounded, height = 1.0). Uses quad UVs so the arch material can draw
+ * window-status bands instead of a spike.
  */
-export function createOrigamiCloudGeo(): THREE.BufferGeometry {
+export function createMainframeTowerGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const main = new THREE.OctahedronGeometry(1, 0);
-  main.scale(4.2, 0.45, 1.4);
-  parts.push(main);
 
-  const wing = new THREE.OctahedronGeometry(1, 0);
-  wing.scale(2.6, 0.32, 1.1);
-  wing.translate(2.2, 0.14, -0.35);
-  parts.push(wing);
+  const base = new THREE.BoxGeometry(0.86, 0.6, 0.68);
+  base.translate(0, 0.3, 0);
+  parts.push(base);
 
-  return mergeFlatParts(parts);
-}
+  const mid = new THREE.BoxGeometry(0.72, 0.26, 0.58);
+  mid.translate(0, 0.73, 0);
+  parts.push(mid);
 
-// ============================================================================
-// Track 02: Nebula Drift Assets
-// ============================================================================
+  const top = new THREE.BoxGeometry(0.58, 0.18, 0.5);
+  top.translate(0, 0.95, 0);
+  parts.push(top);
 
-/**
- * Minimalist faceted matte solar-sail wingtip (anchored to bottom-left / bottom-right corners).
- * Extends cleanly inward/upward from its corner pivot with folded origami ribs.
- */
-export function createSolarSailWingGeo(): THREE.BufferGeometry {
-  const shape = new THREE.Shape();
-  shape.moveTo(0, 0);
-  shape.lineTo(4.2, 0.18);
-  shape.lineTo(2.4, 1.35);
-  shape.lineTo(0.25, 2.55);
-  shape.closePath();
-
-  const mainBlade = new THREE.ExtrudeGeometry(shape, {
-    depth: 0.12,
-    bevelEnabled: true,
-    bevelThickness: 0.04,
-    bevelSize: 0.04,
-    bevelSegments: 1,
-  });
-
-  // Sleek folded outer keel strut
-  const strut = new THREE.BoxGeometry(4.4, 0.14, 0.22);
-  strut.rotateZ(0.22);
-  strut.translate(1.85, 0.62, 0.08);
-
-  // Secondary inner vane
-  const vane = new THREE.BoxGeometry(2.3, 0.09, 0.16);
-  vane.rotateZ(0.86);
-  vane.translate(0.95, 1.28, 0.1);
-
-  return mergeFlatParts([mainBlade, strut, vane]);
+  const merged = mergeFacetedGeometries(parts, false);
+  parts.forEach((p) => p.dispose());
+  return merged;
 }
 
 /**
- * Faceted Low-Poly asteroid sculpted from an Icosahedron with deterministic radial jitter
- * and hard planar normals so Dual Rim Lighting catches clean crystalline rock faces.
+ * Crisp faceted low-poly polyhedron (ember chunk / space asteroid) with barycentric edges.
  */
-export function createLowPolyAsteroidGeo(seed: number): THREE.BufferGeometry {
-  const rand = seededRand(seed);
-  const raw = new THREE.IcosahedronGeometry(1, 0);
-  const pos = raw.attributes.position as THREE.BufferAttribute;
+export function createFacetedPolyhedronGeometry(
+  seed: number,
+  jaggedness = 0.24,
+  detail = 0,
+): THREE.BufferGeometry {
+  const base = new THREE.IcosahedronGeometry(1, detail);
+  const pos = base.attributes.position;
+  const rng = createRng(seed);
 
-  // Group coincident vertices so faces stay watertight while perturbing radii
-  const bucketMap = new Map<string, number>();
+  const offsets = new Map<string, number>();
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const y = pos.getY(i);
     const z = pos.getZ(i);
-    const key = `${Math.round(x * 100)},${Math.round(y * 100)},${Math.round(z * 100)}`;
-    let scale = bucketMap.get(key);
+    const key = `${Math.round(x * 1000)},${Math.round(y * 1000)},${Math.round(z * 1000)}`;
+    let scale = offsets.get(key);
     if (scale === undefined) {
-      scale = 0.72 + rand() * 0.48;
-      bucketMap.set(key, scale);
+      scale = 1 + (rng() - 0.5) * 2 * jaggedness;
+      offsets.set(key, scale);
     }
     pos.setXYZ(i, x * scale, y * scale * 0.86, z * scale);
   }
-  return finalizeFlatLowPoly(raw);
+
+  const faceted = addBarycentricAttribute(base);
+  base.dispose();
+  return faceted;
 }
 
 /**
- * Faceted Low-Poly ringed planet (sphere + separate flat segmented planetary ring).
+ * Sweeping low-poly wireframe canyon terrain strip (high flanking mountain ridges on left/right,
+ * low dark open valley in center, seamlessly tileable along Z!).
  */
-export function createRingedPlanetParts(): {
-  body: THREE.BufferGeometry;
-  ring: THREE.BufferGeometry;
-} {
-  const body = finalizeFlatLowPoly(new THREE.IcosahedronGeometry(1, 1));
+export function createCanyonTerrainGeometry(
+  width: number,
+  length: number,
+  segX = 18,
+  segZ = 24,
+): THREE.BufferGeometry {
+  const plane = new THREE.PlaneGeometry(width, length, segX, segZ);
+  plane.rotateX(-Math.PI / 2);
+  const pos = plane.attributes.position;
 
-  // Beveled flat planetary ring with 18 clean facets
-  const ringShape = new THREE.Shape();
-  const segs = 20;
-  const outerR = 2.15;
-  const innerR = 1.48;
-  for (let i = 0; i <= segs; i++) {
-    const a = (i / segs) * Math.PI * 2;
-    const x = Math.cos(a) * outerR;
-    const y = Math.sin(a) * outerR;
-    if (i === 0) ringShape.moveTo(x, y);
-    else ringShape.lineTo(x, y);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const z = pos.getZ(i);
+    const normX = Math.abs(x) / (width * 0.5); // 0 in center, 1 at far left/right
+    // Periodic along Z so two chained strips tile seamlessly with zero seam!
+    const zPhase = ((z + length * 0.5) / length) * Math.PI * 2;
+    const ridgeNoise =
+      Math.sin(zPhase * 3 + x * 0.34) * 1.45 +
+      Math.cos(zPhase * 5 - x * 0.22) * 0.85 +
+      Math.sin(zPhase * 2 + x * 0.62) * 0.55;
+    // Keep central play corridor valley low and quiet, sweep mountains up along outer flanks
+    const flankLift = Math.pow(Math.max(0, normX - 0.16) / 0.84, 1.75) * 11.5;
+    const centerUndulation = (1 - flankLift / 11.5) * (Math.sin(zPhase * 2 + x * 0.25) * 0.45);
+    const y = flankLift + ridgeNoise * (0.22 + normX * 0.85) + centerUndulation;
+    pos.setY(i, y);
   }
-  const hole = new THREE.Path();
-  for (let i = 0; i <= segs; i++) {
-    const a = (i / segs) * Math.PI * 2;
-    const x = Math.cos(a) * innerR;
-    const y = Math.sin(a) * innerR;
-    if (i === 0) hole.moveTo(x, y);
-    else hole.lineTo(x, y);
-  }
-  ringShape.holes.push(hole);
 
-  const ringRaw = new THREE.ExtrudeGeometry(ringShape, {
-    depth: 0.08,
-    bevelEnabled: false,
+  const faceted = addBarycentricAttribute(plane);
+  plane.dispose();
+  return faceted;
+}
+
+/**
+ * Clean faceted hexagonal basalt monolith column (bottom-grounded at y = 0, height = 1.0)
+ * with barycentric wire-edge attributes.
+ */
+export function createBasaltColumnGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const shaft = new THREE.CylinderGeometry(0.5, 0.56, 0.8, 6);
+  shaft.translate(0, 0.4, 0);
+  parts.push(shaft);
+
+  // Flat mesa rim instead of a tapered spike crown.
+  const ledge = new THREE.CylinderGeometry(0.6, 0.52, 0.1, 6);
+  ledge.translate(0, 0.85, 0);
+  parts.push(ledge);
+
+  const cap = new THREE.CylinderGeometry(0.52, 0.6, 0.06, 6);
+  cap.translate(0, 0.93, 0);
+  parts.push(cap);
+
+  const merged = mergeFacetedGeometries(parts, true);
+  parts.forEach((p) => p.dispose());
+  return merged;
+}
+
+/**
+ * Sleek faceted hexagonal diamond crystal spire (bottom-grounded at y = 0, height = 1.0)
+ * with sharp pyramidal crown and barycentric wire-edge attributes.
+ */
+export function createCrystalSpireGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+
+  const body = new THREE.CylinderGeometry(0.36, 0.46, 0.72, 6);
+  body.translate(0, 0.36, 0);
+  parts.push(body);
+
+  const shoulder = new THREE.CylinderGeometry(0.3, 0.36, 0.16, 6);
+  shoulder.translate(0, 0.8, 0);
+  parts.push(shoulder);
+
+  // Flat crystal cap: an obelisk/cluster, not a spike.
+  const cap = new THREE.CylinderGeometry(0.34, 0.3, 0.06, 6);
+  cap.translate(0, 0.91, 0);
+  parts.push(cap);
+
+  const merged = mergeFacetedGeometries(parts, true);
+  parts.forEach((p) => p.dispose());
+  return merged;
+}
+
+/**
+ * Faceted octahedron diamond gem (centered at origin, elongated vertically) with barycentric edges.
+ */
+export function createDiamondGemGeometry(): THREE.BufferGeometry {
+  // A squat cut-gem silhouette reads as a crystal landmark, not a spike.
+  const base = new THREE.DodecahedronGeometry(1, 0);
+  base.scale(1.0, 0.92, 1.0);
+  const faceted = addBarycentricAttribute(base);
+  base.dispose();
+  return faceted;
+}
+
+/**
+ * Crisp geometric Star-Sail delta glider (matches the sleek arrow silhouette in Nebula Drift cover).
+ */
+export function createStarSailGeometry(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 2.2);
+  shape.lineTo(1.55, -1.35);
+  shape.lineTo(0, -0.62);
+  shape.lineTo(-1.55, -1.35);
+  shape.closePath();
+
+  const extrude = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.18,
+    bevelEnabled: true,
+    bevelThickness: 0.08,
+    bevelSize: 0.08,
+    bevelSegments: 1,
   });
-  ringRaw.rotateX(Math.PI / 2);
-  ringRaw.translate(0, -0.04, 0);
-  const ring = finalizeFlatLowPoly(ringRaw);
-
-  return { body, ring };
+  extrude.center();
+  extrude.rotateX(-Math.PI / 2);
+  const faceted = addBarycentricAttribute(extrude);
+  extrude.dispose();
+  return faceted;
 }
 
 /**
- * Sculpted Low-Poly arc-block segment for the colossal Event Horizon Ring.
- * 18 segments arrange around radius R ≈ 24..26 enclosing the entire outer periphery.
+ * Feathery multi-lobe radial nebula mist texture (ZERO polygon edges, ultra-soft cosmic gas).
  */
-export function createEventHorizonArcGeo(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  // Primary curved-facet monolith block (length along X, radial thickness along Y, depth along Z)
-  const block = new THREE.BoxGeometry(7.2, 1.75, 2.6);
-  parts.push(block);
+export function createSoftNebulaTexture(): THREE.CanvasTexture {
+  const s = 256;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, s, s);
 
-  // Stepped outer ridge for crisp dual-rim silhouette catch
-  const outerRidge = new THREE.BoxGeometry(6.0, 0.72, 1.55);
-  outerRidge.translate(0, 1.12, 0.25);
-  parts.push(outerRidge);
-
-  // Inner chamfer strip
-  const innerLip = new THREE.BoxGeometry(6.6, 0.45, 1.2);
-  innerLip.translate(0, -1.0, -0.2);
-  parts.push(innerLip);
-
-  return mergeFlatParts(parts);
-}
-
-// ============================================================================
-// Track 03: Cinder to Crystal Assets
-// ============================================================================
-
-/**
- * Stout chamfered hexagonal basalt column (honoring carbon's 6-membered ring).
- * Bottom-pivoted at y = 0, normalized height = 1.0, radius ≈ 1.0.
- * Pure dark matte facets — zero lava crack textures.
- */
-export function createChamferedHexColumnGeo(): THREE.BufferGeometry {
-  const profile = [
-    new THREE.Vector2(0.001, 0.0),
-    new THREE.Vector2(1.06, 0.0),
-    new THREE.Vector2(1.02, 0.12),
-    new THREE.Vector2(0.96, 0.88),
-    new THREE.Vector2(0.76, 0.98),
-    new THREE.Vector2(0.001, 1.0),
+  const puffs = [
+    { x: 128, y: 128, r: 120, a: 0.42 },
+    { x: 96, y: 118, r: 86, a: 0.28 },
+    { x: 162, y: 136, r: 82, a: 0.26 },
+    { x: 124, y: 98, r: 72, a: 0.2 },
+    { x: 136, y: 158, r: 76, a: 0.18 },
   ];
-  const raw = new THREE.LatheGeometry(profile, 6);
-  return finalizeFlatLowPoly(raw);
+  for (const p of puffs) {
+    const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
+    g.addColorStop(0, `rgba(255,255,255,${p.a})`);
+    g.addColorStop(0.42, `rgba(255,255,255,${p.a * 0.42})`);
+    g.addColorStop(0.76, `rgba(255,255,255,${p.a * 0.1})`);
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, s, s);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 /**
- * Heavy beveled monumental pressure beam (Act II top/bottom iron-curtain compression).
+ * Crisp 4-point diamond star-flare texture (matches the crystal & cosmic sparkles in cover art).
  */
-export function createPressureBeamGeo(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  const main = new THREE.BoxGeometry(72, 3.6, 4.8);
-  parts.push(main);
+export function createStarFlareTexture(): THREE.CanvasTexture {
+  const s = 128;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  const half = s / 2;
 
-  // Beveled central keel & side ribs for crisp architectural light catch
-  const rib = new THREE.BoxGeometry(66, 1.4, 5.8);
-  rib.translate(0, -1.5, 0);
-  parts.push(rib);
+  // Soft core halo
+  const core = ctx.createRadialGradient(half, half, 0, half, half, half * 0.45);
+  core.addColorStop(0, 'rgba(255,255,255,1)');
+  core.addColorStop(0.3, 'rgba(255,255,255,0.55)');
+  core.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = core;
+  ctx.fillRect(0, 0, s, s);
 
-  const leftClamp = new THREE.BoxGeometry(8, 5.2, 6.2);
-  leftClamp.translate(-26, 0, 0);
-  parts.push(leftClamp);
+  // Horizontal & vertical crisp flare spikes
+  const drawSpike = (rx: number, ry: number) => {
+    ctx.save();
+    ctx.translate(half, half);
+    ctx.scale(rx, ry);
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    g.addColorStop(0, 'rgba(255,255,255,0.95)');
+    g.addColorStop(0.35, 'rgba(255,255,255,0.4)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  };
+  drawSpike(half * 0.96, 3.2);
+  drawSpike(3.2, half * 0.96);
 
-  const rightClamp = new THREE.BoxGeometry(8, 5.2, 6.2);
-  rightClamp.translate(26, 0, 0);
-  parts.push(rightClamp);
-
-  return mergeFlatParts(parts);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 /**
- * Sharp elongated ice-blue crystal spike emerging from basalt seams in Act III.
- * Bottom-pivoted at y = 0, normalized height = 1.0.
+ * Soft radial pinpoint glow texture for stars & embers.
  */
-export function createCrystalSpikeGeo(): THREE.BufferGeometry {
-  const profile = [
-    new THREE.Vector2(0.001, 0.0),
-    new THREE.Vector2(0.28, 0.08),
-    new THREE.Vector2(0.22, 0.62),
-    new THREE.Vector2(0.001, 1.0),
-  ];
-  const raw = new THREE.LatheGeometry(profile, 4);
-  return finalizeFlatLowPoly(raw);
-}
-
-/**
- * Slender, sharp faceted octagonal/rhombic prism spire for Act IV Crystal Wings.
- * Centered vertically around y = 0 (total length = 2.0) so it tilts gracefully
- * as symmetrical wing blades along the left & right outer periphery.
- */
-export function createCrystalWingPillarGeo(): THREE.BufferGeometry {
-  const profile = [
-    new THREE.Vector2(0.001, -1.0),
-    new THREE.Vector2(0.32, -0.62),
-    new THREE.Vector2(0.42, -0.08),
-    new THREE.Vector2(0.36, 0.56),
-    new THREE.Vector2(0.001, 1.0),
-  ];
-  const raw = new THREE.LatheGeometry(profile, 6);
-  // Subtle asymmetric rhombic squash so prism facets catch specular rim crisply
-  raw.scale(1.0, 1.0, 0.68);
-  return finalizeFlatLowPoly(raw);
+export function createSoftGlowTexture(): THREE.CanvasTexture {
+  const s = 64;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  const grad = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.28, 'rgba(255,255,255,0.65)');
+  grad.addColorStop(0.65, 'rgba(255,255,255,0.14)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, s, s);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }

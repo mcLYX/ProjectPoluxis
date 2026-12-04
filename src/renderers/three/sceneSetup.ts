@@ -478,6 +478,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
       chart,
       mode: stageBgMode,
       allowBloom: useBloom,
+      allowDynamicLighting: allowDynamicLightingRef.current,
     });
   } else {
     particleFieldRef.current = null;
@@ -485,7 +486,10 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     stageBgControllerRef.current = null;
   }
 
-  if (allowDynamicLightingRef.current) {
+  const isClassicTunnelBg =
+    stageBgMode.kind === 'particle-flow' || stageBgMode.kind === 'none';
+
+  if (allowDynamicLightingRef.current && isClassicTunnelBg) {
     const walls = new THREE.Group();
     const wallMat = new THREE.MeshStandardMaterial({
       color: 0x1a2440,

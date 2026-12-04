@@ -110,7 +110,7 @@ export function useEditorProject(p: UseEditorProjectParams) {
     if (chartFile.startsWith('embedded://')) {
       const id = chartFile.slice('embedded://'.length);
       const embedded = DEMO_CHARTS[id];
-      return embedded ? (JSON.parse(JSON.stringify(embedded)) as ChartData) : null;
+      return embedded ? structuredClone(embedded) : null;
     }
     let text: string | null = null;
     if (chartFile.startsWith('idb://')) {
@@ -167,7 +167,7 @@ export function useEditorProject(p: UseEditorProjectParams) {
 
   const buildLaunchChart = (info: EditorLaunchInfo, copyTemplate: boolean): ChartData => {
     if (copyTemplate) {
-      const tpl = JSON.parse(JSON.stringify(DEMO_CHARTS['neon-cyberspace'])) as ChartData;
+      const tpl = structuredClone(DEMO_CHARTS['neon-cyberspace']);
       const { synthScoreId: _omitSynth, ...restMeta } = tpl.metadata;
       tpl.metadata = {
         ...restMeta,

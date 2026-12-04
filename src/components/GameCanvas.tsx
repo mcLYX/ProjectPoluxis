@@ -229,6 +229,8 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   // refs so the mount-effect loop can read/restart it without re-running setup.
   const viewportActiveRef = useRef(true);
   const startLoopRef = useRef<() => void>(() => {});
+  /** One-shot render used to settle a clean frame before the loop freezes. */
+  const renderOnceRef = useRef<() => void>(() => {});
   // Tracks whether the rAF render loop is currently scheduled. Lets re-arm
   // triggers (viewport re-activate / gameplay start) restart a stopped loop
   // without double-scheduling a second rAF chain.
@@ -682,11 +684,11 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     firstFrameReportedRef.current = false; // 新的一局：重新等待首帧上报
   }, [playSession, chart]);
 
-  // 返回菜单 / 结算（非 暂停、非编辑器）时清空所有 note / projection / slide / burst
-  // 网格，避免中途退出后 projection 等残留在屏幕上不消失。
+  // 返回菜单 / 结算（非 暂停、非编辑器）时保留最后一帧场景状态作为静态背景。
+  // 不在这里 reset：新一局会在 playSession/chart 变化时清场。
   useEffect(() => {
     if (!isPlaying && !isPaused && !isEditorMode) {
-      resetPlayState();
+      renderOnceRef.current();
     }
   }, [isPlaying, isPaused, isEditorMode]);
 
@@ -1034,6 +1036,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     landingOffOfInto, retireNoteMeshes, getAllNodesEff, processSlide,
     ensureSlideMeshes, getSlideRt, mkTap, mkTouch, mkProj, commitJudgement, touchEnv,
   });
+  renderOnceRef.current = tick;
 
   // ====== Quick-Create gesture dispatcher =======================================
 

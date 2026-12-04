@@ -16,8 +16,30 @@ import {
   getLightPoolSlot,
   resetLightPool,
 } from './canvasHelpers';
+import {
+  TAP_SIZE,
+  TOUCH_SIZE,
+  SLIDE_SIZE,
+} from '../../shared/gameplaySpec';
 import type { BloomComposerState, ShatterSystemItem } from './sceneSetup';
 import type { StageBgController } from './stageBg/types';
+
+const NOTE_LIGHT_POOL_MAX = 8;
+const _noteLightPos = Array.from(
+  { length: NOTE_LIGHT_POOL_MAX },
+  () => new THREE.Vector4(0, 0, 0, 0),
+);
+const _noteLightCol = Array.from(
+  { length: NOTE_LIGHT_POOL_MAX },
+  () => new THREE.Vector4(0, 0, 0, 0),
+);
+const _noteLightShape = Array.from(
+  { length: NOTE_LIGHT_POOL_MAX },
+  () => new THREE.Vector4(3.84, 1, 0, -1),
+);
+const _noteLightDists = new Array<number>(NOTE_LIGHT_POOL_MAX).fill(Infinity);
+const _tmpNoteWorldPos = new THREE.Vector3();
+const _tmpNoteDir = new THREE.Vector3();
 
 export interface ActiveBurstItem {
   group: THREE.Group;
@@ -196,6 +218,125 @@ export function renderEffectsAndCommitFrame(opts: RenderEffectsFrameOpts): void 
       }
     }
     posAttr.needsUpdate = true;
+  }
+
+  if (stageBgController?.setDynamicNoteLights) {
+    for (let k = 0; k < NOTE_LIGHT_POOL_MAX; k++) {
+      _noteLightDists[k] = Infinity;
+    }
+    let count = 0;
+    const maxDist = Math.max(12, renderDist * 0.96);
+    const STAGE_HOMOTHETY_K = 4.8;
+
+    const considerDynamicNote = (
+      group: THREE.Group,
+      color: THREE.Color,
+      kind: 'tap' | 'touch' | 'slide',
+    ): void => {
+      const p = group.position;
+      const dist = Math.abs(p.z);
+      if (dist > maxDist) return;
+
+      let slot = -1;
+      if (count < NOTE_LIGHT_POOL_MAX) {
+        slot = count++;
+      } else {
+        let worstIdx = 0;
+        for (let k = 1; k < NOTE_LIGHT_POOL_MAX; k++) {
+          if (_noteLightDists[k] > _noteLightDists[worstIdx]) worstIdx = k;
+        }
+        if (dist < _noteLightDists[worstIdx]) slot = worstIdx;
+      }
+      if (slot >= 0) {
+        _noteLightDists[slot] = dist;
+        group.getWorldPosition(_tmpNoteWorldPos);
+        // Perspective homothety around camera: P_world = C + K * (P_note - C)
+        _tmpNoteDir
+          .copy(_tmpNoteWorldPos)
+          .sub(camera.position)
+          .multiplyScalar(STAGE_HOMOTHETY_K)
+          .add(camera.position);
+        // Smooth fade past the judgement plane while notes glide toward the lens (up to z ≈ +3.8)
+        const postJudgeFade = p.z > 0 ? Math.max(0, 1 - p.z / 3.8) : 1;
+        // Smoothly decrease fog scatter across the full approach distance (0 at judge plane p.z >= 0)
+        const fogSpan = Math.max(24, maxDist * 0.9);
+        const fogWeight = p.z < 0 ? Math.min(1, -p.z / fogSpan) : 0;
+        _noteLightPos[slot].set(
+          _tmpNoteDir.x,
+          _tmpNoteDir.y,
+          _tmpNoteDir.z,
+          14.5,
+        );
+        _noteLightCol[slot].set(
+          color.r,
+          color.g,
+          color.b,
+          0.34 * postJudgeFade,
+        );
+        const baseHalf =
+          kind === 'touch'
+            ? TOUCH_SIZE * 0.5
+            : kind === 'slide'
+              ? SLIDE_SIZE * 0.5
+              : TAP_SIZE * 0.5;
+        const halfSz = baseHalf * STAGE_HOMOTHETY_K * Math.max(0.25, group.scale.x);
+        const rot = group.rotation.z + (kind === 'slide' ? Math.PI * 0.25 : 0);
+        const signedShapeWeight = (kind === 'touch' ? 1 : -1) * (1.0 + fogWeight);
+        _noteLightShape[slot].set(
+          halfSz,
+          Math.cos(-rot),
+          Math.sin(-rot),
+          signedShapeWeight,
+        );
+      }
+    };
+
+    for (let i = 0; i < _visNoteMeshes.length; i++) {
+      const entry = _visNoteMeshes[i];
+      if (!entry.group.visible) continue;
+      let color: THREE.Color | null = null;
+      const children = entry.group.children;
+      for (let ci = 0; ci < children.length; ci++) {
+        const c = children[ci];
+        if (c.userData.isBorder === 'inner') {
+          if (c instanceof THREE.Mesh && c.material instanceof THREE.MeshBasicMaterial) {
+            color = c.material.color;
+            break;
+          }
+          if (c instanceof THREE.Line && c.material instanceof THREE.LineBasicMaterial) {
+            color = c.material.color;
+            break;
+          }
+        }
+      }
+      if (!color) {
+        for (let ci = 0; ci < children.length; ci++) {
+          const c = children[ci];
+          if (c.userData.isBorder === 'outer') continue;
+          if (c instanceof THREE.Mesh && c.material instanceof THREE.MeshBasicMaterial) {
+            color = c.material.color;
+            break;
+          }
+        }
+      }
+      if (color) {
+        const kind = entry.group.userData.noteShape === 'touch' ? 'touch' : 'tap';
+        considerDynamicNote(entry.group, color, kind);
+      }
+    }
+
+    for (let i = 0; i < _visSlideNodes.length; i++) {
+      const nd = _visSlideNodes[i];
+      if (!nd.group.visible) continue;
+      considerDynamicNote(nd.group, nd.fill.color, 'slide');
+    }
+
+    stageBgController.setDynamicNoteLights(
+      _noteLightPos,
+      _noteLightCol,
+      count,
+      _noteLightShape,
+    );
   }
 
   if (stageBgController) {

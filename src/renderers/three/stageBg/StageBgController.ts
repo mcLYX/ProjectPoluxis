@@ -26,6 +26,7 @@ export interface CreateStageBgControllerOpts {
   chart: ChartData;
   mode: StageBgMode;
   allowBloom: boolean;
+  allowDynamicLighting?: boolean;
 }
 
 const _targetStart = new THREE.Color();
@@ -67,7 +68,7 @@ export function createStageBgController(
 
   // 2-triangle clip-space atmospheric haze backdrop (renderOrder -40, after opaque silhouettes at -50)
   const skyGeo = new THREE.PlaneGeometry(2, 2);
-  const skyMat = createSkyBackdropMaterial(fog);
+  const skyMat = createSkyBackdropMaterial(fog, lights);
   const skyMesh = new THREE.Mesh(skyGeo, skyMat);
   skyMesh.frustumCulled = false;
   skyMesh.renderOrder = -40;
@@ -86,7 +87,7 @@ export function createStageBgController(
     switch (mode.themeId) {
       case 'neon-avenue':
       case 'cyber-mainframe':
-      case 'holo-rain':
+      case 'overdrive-horizon':
         world = createNeonWorld(stageRoot, fog, lights, mode.themeId);
         break;
       case 'nebula-canyon':
@@ -136,10 +137,44 @@ export function createStageBgController(
     chartBgEnd: new THREE.Color(initBgEnd),
     fog,
     lights,
+    scrollTime: 0,
+    breath: {
+      roll: 0,
+      pitch: 0,
+      yaw: 0,
+      offsetX: 0,
+      offsetY: 0,
+      offsetZ: 0,
+      scale: 1,
+    },
   };
 
   let lastBgStartHex = initBgStart;
   let lastBgEndHex = initBgEnd;
+
+  function setDynamicNoteLights(
+    positions: readonly THREE.Vector4[],
+    colors: readonly THREE.Vector4[],
+    count: number,
+    shapes?: readonly THREE.Vector4[],
+  ): void {
+    const n = Math.min(8, Math.max(0, count));
+    for (let i = 0; i < 8; i++) {
+      if (i < n) {
+        lights.uNoteLightPos.value[i].copy(positions[i]);
+        lights.uNoteLightCol.value[i].copy(colors[i]);
+        if (shapes && shapes[i]) {
+          lights.uNoteLightShape.value[i].copy(shapes[i]);
+        } else {
+          lights.uNoteLightShape.value[i].set(3.84, 1, 0, -1);
+        }
+      } else {
+        lights.uNoteLightPos.value[i].set(0, 0, 0, 0);
+        lights.uNoteLightCol.value[i].set(0, 0, 0, 0);
+        lights.uNoteLightShape.value[i].set(3.84, 1, 0, -1);
+      }
+    }
+  }
 
   function update(args: {
     curTime: number;
@@ -160,6 +195,7 @@ export function createStageBgController(
     frameCtx.chartSpeed = args.chartSpeed;
     frameCtx.flowSpeed = args.flowSpeed;
     frameCtx.flowDist = args.flowDist;
+    frameCtx.scrollTime = args.flowDist;
     frameCtx.playing = args.playing;
 
     const bgSrc = args.chartBgColors;
@@ -241,5 +277,10 @@ export function createStageBgController(
     stageRoot.removeFromParent();
   }
 
-  return { mode, update, dispose };
+  return {
+    mode,
+    update,
+    setDynamicNoteLights: opts.allowDynamicLighting ? setDynamicNoteLights : undefined,
+    dispose,
+  };
 }

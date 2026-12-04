@@ -61,6 +61,11 @@ export interface StageFogUniforms {
   uRimPower: { value: number };
   /** Global multiplier on restrained accent strips / particles (debug tunable). */
   uAccentOpacityMul: { value: number };
+  /** Explicit story-fog tint / near-far falloff used by the Cinder world. */
+  uStageFogColor: { value: THREE.Color };
+  uStageFogNear: { value: number };
+  uStageFogFar: { value: number };
+  uStageFogStrength: { value: number };
 }
 
 /**
@@ -75,6 +80,9 @@ export interface StageLightUniforms {
   uHemiSky: { value: THREE.Color };
   uHemiGround: { value: THREE.Color };
   uRimStrength: { value: number };
+  uNoteLightPos: { value: THREE.Vector4[] };
+  uNoteLightCol: { value: THREE.Vector4[] };
+  uNoteLightShape: { value: THREE.Vector4[] };
 }
 
 export interface StageFrameContext {
@@ -106,6 +114,18 @@ export interface StageFrameContext {
   fog: StageFogUniforms;
   /** Shared self-contained Low-Poly light uniforms mutated by active world. */
   lights: StageLightUniforms;
+  /** Integrated scroll distance (same as flowDist) for story-world travel. */
+  scrollTime: number;
+  /** Per-frame camera breathing / shake offsets written by worlds. */
+  breath: {
+    roll: number;
+    pitch: number;
+    yaw: number;
+    offsetX: number;
+    offsetY: number;
+    offsetZ: number;
+    scale: number;
+  };
 }
 
 export interface StageWorldInstance {
@@ -125,6 +145,12 @@ export interface StageBgController {
     playing: boolean;
     chartBgColors?: { gradientStart: string; gradientEnd: string } | null;
   }) => void;
+  setDynamicNoteLights?: (
+    positions: readonly THREE.Vector4[],
+    colors: readonly THREE.Vector4[],
+    count: number,
+    shapes?: readonly THREE.Vector4[],
+  ) => void;
   dispose: () => void;
 }
 

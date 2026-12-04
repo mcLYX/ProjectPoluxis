@@ -121,6 +121,7 @@ export const SafeTextInput: React.FC<SafeInputProps> = ({
       onBlur={(e) => { focusedRef.current = false; trackAudit(commit()); onBlur?.(e); }}
       onKeyDown={(e) => {
         if (e.key === 'Enter') {
+          if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
           e.preventDefault();
           trackAudit(commit());
           onEnter?.();

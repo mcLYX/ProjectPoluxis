@@ -7,11 +7,14 @@ import {
   createHighwayDeckGeo,
   createOrigamiCloudGeo,
   createPolygonRingGeo,
-  createThinDiamondGeo,
   createUnitBoxFlat,
   seededRand,
-} from './geo';
-import { createAccentMatteMaterial, createObsidianMaterial } from './materials';
+} from './geoLegacy';
+import {
+  createAccentMatteMaterial,
+  createObsidianMaterial,
+  createRainMaterial,
+} from './materials';
 import {
   applyAtmosphereStops,
   copyPalette,
@@ -26,7 +29,7 @@ import type {
   StageWorldInstance,
 } from './types';
 
-export type NeonWorldVariant = 'story' | 'neon-avenue' | 'cyber-mainframe' | 'holo-rain';
+export type NeonWorldVariant = 'story' | 'neon-avenue' | 'cyber-mainframe' | 'overdrive-horizon';
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
@@ -39,6 +42,56 @@ function smoothstep(e0: number, e1: number, x: number): number {
 
 function posMod(v: number, m: number): number {
   return ((v % m) + m) % m;
+}
+
+/**
+ * Shared layout for both rain depth layers. Drops keep a fixed world X and a
+ * normalised Y, so as Z advances toward the camera they widen and elongate in
+ * screen space exactly like real rain instead of merely sliding down.
+ */
+function layoutRainLayer(
+  inst: THREE.InstancedMesh,
+  drops: RainDrop[],
+  width: number,
+  rainDir: number,
+  rainTravel: number,
+  dt: number,
+  t: number,
+): void {
+  for (let i = 0; i < drops.length; i++) {
+    const rd = drops[i];
+    const z = RAIN_NEAR_Z - posMod(
+      RAIN_NEAR_Z - rd.zBase - rainTravel * rd.zSpeed,
+      RAIN_Z_LEN,
+    );
+    // Integrate Y instead of recomputing it from current direction × total
+    // time. The latter causes a visible jump when rain reverses direction.
+    rd.y = RAIN_GROUND_Y + posMod(
+      rd.y - RAIN_GROUND_Y + dt * rd.fallSpeed * rainDir,
+      RAIN_HEIGHT,
+    );
+    const wind = Math.sin(t * 0.35 + rd.zBase * 0.03) * 0.6;
+    const yaw = Math.atan2(rd.x + wind, 5 - z);
+    const speed = Math.abs(rd.fallSpeed * rainDir);
+    const trailLength = Math.min(4.5, speed * 0.14);
+    // At zero velocity both dimensions collapse toward a point; normal drops
+    // keep their authored width. Keep a tiny minimum so the head still reads
+    // as a visible droplet instead of falling below a pixel.
+    // Minimum is expressed in screen size, not world units: ~3px wide and
+    // ~4px long at any depth. A fixed world length would be a streak up close
+    // and a subpixel dot far away.
+    const depth = Math.max(1, 5 - z);
+    const widthScale = Math.max(width * rd.widthMul * Math.min(1, speed / 14), depth * 0.0025);
+    const lengthScale = Math.max(trailLength, depth * 0.004);
+    _dummy.position.set(rd.x + wind, rd.y, z);
+    // Yaw each streak toward the fixed camera so side drops stay volumetric
+    // instead of collapsing into a flat screen-aligned curtain.
+    _dummy.rotation.set(0, yaw, rd.tilt + (rainDir > 0 ? Math.PI : 0));
+    _dummy.scale.set(widthScale, lengthScale, 1);
+    _dummy.updateMatrix();
+    inst.setMatrixAt(i, _dummy.matrix);
+  }
+  inst.instanceMatrix.needsUpdate = true;
 }
 
 // Obsidian Silhouette + Atmospheric Teal-Indigo Mist palettes (directly matching reference aesthetic)
@@ -143,12 +196,16 @@ interface TrafficDash {
 }
 
 interface RainDrop {
-  side: -1 | 1;
+  /** World-space X; perspective handles the widening as it approaches. */
   x: number;
-  yBase: number;
+  /** Current world Y, integrated per frame so direction changes stay smooth. */
+  y: number;
   zBase: number;
   fallSpeed: number;
-  len: number;
+  widthMul: number;
+  /** Per-drop forward drift against the shared camera travel. */
+  zSpeed: number;
+  tilt: number;
 }
 
 interface CloudSlot {
@@ -165,8 +222,15 @@ const TOWERS_PER_VARIANT = 20; // 60 towers total — sleek skyline, low GPU cos
 const TOTAL_TOWERS = TOWERS_PER_VARIANT * 3;
 const MATRIX_RING_COUNT = 10;
 const TRAFFIC_COUNT = 34;
-const RAIN_COUNT = 84;
+const RAIN_COUNT = 700;
+const RAIN_Z_LEN = 96;
+const RAIN_NEAR_Z = -16;
+const RAIN_GROUND_Y = -12.5;
+const RAIN_TOP_Y = 32;
+const RAIN_HEIGHT = RAIN_TOP_Y - RAIN_GROUND_Y;
 const CLOUD_COUNT = 8;
+
+const RAIN_COLOR = new THREE.Color('#9bd8ee');
 
 const _dummy = new THREE.Object3D();
 const _pal = createPalette();
@@ -255,12 +319,13 @@ export function createNeonWorld(
     intensity: 0.78,
   });
 
-  const rainMat = createAccentMatteMaterial(fog, {
-    color: '#7cc2db',
-    opacity: 0.2,
-    intensity: 0.82,
+  // One soft-streak material for the whole volume; per-drop brightness is
+  // stored in instanceColor so there is only one draw call.
+  const rainMat = createRainMaterial(fog, {
+    color: RAIN_COLOR,
+    opacity: 0.8,
+    intensity: 0.9,
   });
-
   const rippleMats: THREE.ShaderMaterial[] = [];
   for (let i = 0; i < 3; i++) {
     rippleMats.push(
@@ -283,7 +348,9 @@ export function createNeonWorld(
   const gantryGeo = createGantryArchGeo();
   const matrixRingGeo = createHexMatrixRingGeo(30, 1.7, 2.8);
   const firewallSegGeo = createFirewallSegmentGeo();
-  const diamondGeo = createThinDiamondGeo();
+  const rainGeo = new THREE.PlaneGeometry(1, 1);
+  // Move the pivot to the head; the plane now extends in +local Y as a trail.
+  rainGeo.translate(0, 0.5, 0);
   const cloudGeo = createOrigamiCloudGeo();
   const rippleGeo = createPolygonRingGeo(6, 0.96, 1.0);
 
@@ -439,25 +506,32 @@ export function createNeonWorld(
     });
   }
 
-  // ---- 6. Peripheral Holo Rain ----
-  const rainInst = new THREE.InstancedMesh(diamondGeo, rainMat, RAIN_COUNT);
+  // ---- 6. Holo Rain: one continuous volume, one instanced draw ----
+  const rainInst = new THREE.InstancedMesh(rainGeo, rainMat, RAIN_COUNT);
   rainInst.frustumCulled = false;
+  rainInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   root.add(rainInst);
 
   const rainDrops: RainDrop[] = [];
   for (let i = 0; i < RAIN_COUNT; i++) {
-    const side: -1 | 1 = i % 2 === 0 ? -1 : 1;
-    const zBase = -11 - rand() * 44;
-    const d = 5 - zBase;
+    const zBase = -22 - rand() * 90;
+    const d0 = 5 - zBase;
+    // Random inside the camera frustum at spawn depth. Z stays continuous, so
+    // there are no visible near/mid/far boundaries.
+    const xNorm = (rand() * 2 - 1) * 0.95;
+    const fallSpeed = 14 + rand() * 8;
     rainDrops.push({
-      side,
-      x: side * (d * 0.54 + rand() * d * 0.38),
-      yBase: (rand() - 0.5) * d * 0.96,
+      x: xNorm * d0 * 0.95,
+      y: RAIN_GROUND_Y + rand() * RAIN_HEIGHT,
       zBase,
-      fallSpeed: 6.5 + rand() * 5.5,
-      len: 1.2 + rand() * 1.6,
+      fallSpeed,
+      widthMul: 0.65 + rand() * 0.7,
+      zSpeed: 0.3 + rand() * 0.45,
+      tilt: xNorm * 0.045 + (rand() - 0.5) * 0.025,
     });
+    rainInst.setColorAt(i, _tmpColor.setScalar(0.7 + rand() * 0.4));
   }
+  if (rainInst.instanceColor) rainInst.instanceColor.needsUpdate = true;
 
   // ---- 7. Minimal Origami Clouds (m41 Overdrive upper sky) ----
   const cloudInst = new THREE.InstancedMesh(cloudGeo, cloudMat, CLOUD_COUNT);
@@ -566,7 +640,7 @@ export function createNeonWorld(
       const gridCity = smoothstep(7.5, 10.2, m) * (1 - smoothstep(16.4, 18.8, m));
       const rainCity = smoothstep(32.5, 34.5, m) * (1 - smoothstep(40.8, 41.2, m));
       const overdriveCity = smoothstep(40.8, 41.4, m) * (1 - smoothstep(58.5, 61.5, m));
-      cityVis = Math.max(gridCity, rainCity * 0.85, overdriveCity);
+      cityVis = Math.max(gridCity, rainCity * 0.55, overdriveCity);
 
       const sinkOverdrive = smoothstep(40.95, 42.3, m);
       const sinkOutro = smoothstep(56.8, 61.5, m);
@@ -580,7 +654,9 @@ export function createNeonWorld(
       matrixWarmth = smoothstep(24.8, 26.5, m);
 
       rainVis = smoothstep(32.6, 33.8, m) * (1 - smoothstep(40.85, 41.2, m));
-      const rainLift = smoothstep(36.8, 38.6, m);
+      // Give the authored inversion a longer, eased runway instead of a
+      // sudden flip around m37.
+      const rainLift = smoothstep(36.8, 40.0, m);
       rainDir = -1.0 + rainLift * 1.28;
 
       if (m >= 36.8 && m < 43.2) {
@@ -590,7 +666,7 @@ export function createNeonWorld(
       cloudVis = smoothstep(41.5, 43.5, m) * (1 - smoothstep(56.5, 59.5, m));
       rippleEnable = m >= 60.5;
 
-      const rainSlow = 1 - smoothstep(32.5, 34.0, m) * 0.48 + smoothstep(40.8, 41.5, m) * 0.48;
+      const rainSlow = 1 - smoothstep(32.5, 34.0, m) * 0.62 + smoothstep(40.8, 41.5, m) * 0.62;
       const outroBrake = 1 - smoothstep(56.5, 61.5, m);
       travelScale = Math.max(0.0, rainSlow * outroBrake);
     } else if (variant === 'neon-avenue') {
@@ -609,14 +685,17 @@ export function createNeonWorld(
       matrixExpand = 1.06 + Math.sin(t * 0.35) * 0.05;
       matrixWarmth = 0.35 + 0.25 * Math.sin(t * 0.22);
     } else {
+      // Overdrive Horizon: the story's m41 sea-of-roofs moment as a loop.
       copyPalette(ctx.adaptivePalette, _pal);
-      _fogTop.copy(_pal.fog).lerp(_pal.primary, 0.2);
-      baseFogDensity = 0.0155;
-      cityVis = 0.85;
-      citySpreadX = 6.5;
-      cityY = -13.5;
-      rainVis = 1.0;
-      travelScale = 0.55;
+      _fogTop.copy(TOP_OVERDRIVE).lerp(_pal.primary, 0.16);
+      baseFogDensity = 0.0118;
+      cityVis = 0.68;
+      citySpreadX = -8.5;
+      cityY = -31;
+      towerHScale = 0.34;
+      roofLightsVis = 0.8;
+      cloudVis = 0.78;
+      travelScale = 1.0;
     }
 
     // 3-stop atmospheric mist (pure physical distance fog — zero artificial center patch!)
@@ -642,10 +721,14 @@ export function createNeonWorld(
       .copy(_pal.primary)
       .lerp(_pal.secondary, matrixWarmth);
     matrixMat.uniforms.uEmissiveIntensity.value = 0.03 + matrixWarmth * 0.06;
-    cloudMat.uniforms.uBaseColor.value.copy(_pal.surface);
-    cloudMat.uniforms.uMistWash.value = 1 - cloudVis * 0.45;
-    rainMat.uniforms.uColor.value.copy(_pal.primary).lerp(_pal.highlight, 0.35);
-    rainMat.uniforms.uOpacity.value = 0.22 * rainVis;
+    // Clouds follow the active theme palette: story Overdrive still gets its
+    // authored ember/rose, while loop themes inherit their own background hue.
+    cloudMat.uniforms.uBaseColor.value.copy(_pal.surface).lerp(_pal.secondary, 0.52);
+    cloudMat.uniforms.uEmissive.value.copy(_pal.highlight).lerp(_pal.primary, 0.3);
+    cloudMat.uniforms.uEmissiveIntensity.value = cloudVis * 0.14;
+    cloudMat.uniforms.uMistWash.value = 1 - cloudVis * 0.8;
+    rainMat.uniforms.uColor.value.copy(RAIN_COLOR).lerp(_pal.highlight, 0.1);
+    rainMat.uniforms.uOpacity.value = 0.8 * rainVis;
 
     const travel = ctx.flowDist * 28.0 * travelScale;
 
@@ -814,22 +897,11 @@ export function createNeonWorld(
       }
     }
 
-    // ---- 6. Peripheral Holo Rain ----
-    rainInst.visible = rainVis > 0.01;
-    if (rainInst.visible) {
-      for (let i = 0; i < RAIN_COUNT; i++) {
-        const rd = rainDrops[i];
-        const ySpan = (5 - rd.zBase) * 1.1;
-        const yRaw = rd.yBase + t * rd.fallSpeed * rainDir;
-        const y = posMod(yRaw + ySpan * 0.5, ySpan) - ySpan * 0.5;
-        _dummy.position.set(rd.x, y, rd.zBase);
-        _dummy.rotation.set(0, 0, rd.side * 0.04);
-        _dummy.scale.set(0.26, rd.len, 1);
-        _dummy.updateMatrix();
-        rainInst.setMatrixAt(i, _dummy.matrix);
-      }
-      rainInst.instanceMatrix.needsUpdate = true;
-    }
+    // ---- 6. Holo Rain: one volume, falling / lifting, ground respawn ----
+    // Keep the draw alive with opacity 0 so the ShaderMaterial and instance
+    // buffers warm up before the story's first rain frame.
+    rainInst.visible = true;
+    layoutRainLayer(rainInst, rainDrops, 0.14, rainDir, travel, ctx.dt, t);
 
     // ---- 7. Minimal Origami Clouds ----
     cloudInst.visible = cloudVis > 0.01;
@@ -877,7 +949,7 @@ export function createNeonWorld(
     gantryGeo.dispose();
     matrixRingGeo.dispose();
     firewallSegGeo.dispose();
-    diamondGeo.dispose();
+    rainGeo.dispose();
     cloudGeo.dispose();
     rippleGeo.dispose();
 

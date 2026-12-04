@@ -110,6 +110,7 @@ export function createNoteMeshFactory(deps: NoteMeshFactoryDeps) {
 
   const mkTap = (c: string) => {
     const g = new THREE.Group();
+    g.userData.noteShape = 'tap';
     const tapTex = skinTexturesRef.current?.tap;
     if (tapTex) {
       const fill = new THREE.Mesh(
@@ -141,6 +142,7 @@ export function createNoteMeshFactory(deps: NoteMeshFactoryDeps) {
 
   const mkTouch = (c: string) => {
     const g = new THREE.Group();
+    g.userData.noteShape = 'touch';
     const touchTex = skinTexturesRef.current?.touch;
     if (touchTex) {
       const fill = new THREE.Mesh(

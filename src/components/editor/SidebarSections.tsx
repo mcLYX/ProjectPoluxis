@@ -21,7 +21,7 @@ import {
 import { useI18n } from '../../i18n';
 import type { BpmPoint, ChartData, ChartMetadata, EventData, EventType, NoteData } from '../../types/game';
 import { beatToSecondsMultiBpm } from '../../utils/beatTime';
-import { cssVars } from '../../utils/style';
+import { cssVars, hudAccentVars } from '../../utils/style';
 import { TEXT_SAFETY_SCENES } from '../../utils/textSafety';
 import { SafeTextArea, SafeTextInput } from '../SafeTextInput';
 import type { BatchSelection, EditorTool } from '../VisualChartEditor';
@@ -254,7 +254,7 @@ export const PlaytestSectionBody: React.FC<{
         <button
           onClick={() => onStartPlayTest(true)}
           className="py-2 px-2 rounded glass-btn-primary text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
-          style={cssVars({ '--hud-accent': '#f59e0b' })}
+          style={cssVars(hudAccentVars('#f59e0b'))}
         >
           <Play size={12} /> {t('editor.startHere')}
         </button>

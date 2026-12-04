@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Sliders, Volume2, Focus, Eye, Maximize2, X, Zap, Languages, Globe, Info, Palette, Brush,
-  User, Upload, Trash2, LogIn, LogOut, Gauge, Gamepad2, Monitor, HardDrive, Sparkles,
+  User, Upload, Trash2, LogIn, LogOut, Gauge, Gamepad2, Monitor, HardDrive, Sparkles, AlertTriangle,
 } from 'lucide-react';
 import type { QualityMode } from '../types/game';
 import { useI18n, LANGS } from '../i18n';
@@ -480,6 +480,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="flex items-center gap-2 text-sm font-bold text-cyan-300">
           <Sparkles size={16} /> {t('settings.theme.title')}
         </div>
+        {!quality.customParticles && (
+          <div className="flex items-start gap-2 rounded-lg border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-[11px] leading-relaxed text-amber-200">
+            <AlertTriangle size={14} className="mt-px shrink-0" />
+            <span>{t('settings.theme.dynamicBackgroundOffWarning')}</span>
+          </div>
+        )}
         {themeGroups.map((grp) => {
           const items = BG_THEMES.filter((th) => th.group === grp.id);
           if (items.length === 0) return null;
@@ -797,7 +803,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onChange={(e) => setNameDraft(e.target.value)}
                 onBlur={commitNickname}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+                    (e.target as HTMLInputElement).blur();
+                  }
                 }}
                 className="w-full rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-sm text-white
                            outline-none transition-colors placeholder:text-white/30
