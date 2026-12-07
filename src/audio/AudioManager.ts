@@ -5,6 +5,7 @@ import type { StoryboardMasterEffect } from '../types/storyboard';
 import { Soundbank } from './neonsynth/soundbank';
 import { compileScore, ScoreReader, type ScoreFile } from './neonsynth/reader/ScoreReader';
 import { getCalibrationScore, getFallbackScore, getScoreByIdOrTitle } from './neonsynth/scoreCatalog';
+import { decodeLms1Score, isLms1Bytes, isLms1File } from '../utils/formatImport';
 
 /** 主输出总效果的旁路默认值（= "什么都不做"）。 */
 export const MASTER_EFFECT_RESET: Required<StoryboardMasterEffect> = {
@@ -138,6 +139,7 @@ export class AudioManager {
    *  仅按 URL 作键，文件上传走一次性路径不进缓存。上限防止长会话/多谱面累积。
    *  注意：AudioBuffer 无 close() 方法，淘汰时只需从 Map 移除引用交由 GC 回收。 */
   private bufferCache = new Map<string, AudioBuffer>();
+  private scoreCache = new Map<string, ScoreFile>();
   private static readonly BUFFER_CACHE_MAX = 4;
   /** 当前活动 BGM 缓冲（bgmBuffer）对应的音频 URL。null = 合成器曲目 / 上传文件 /
    *  尚未加载。调用方（如选歌界面）用它判断"活动缓冲是否就是目标曲目"，
@@ -534,7 +536,17 @@ export class AudioManager {
     this.setMasterEffect(MASTER_EFFECT_RESET);
   }
 
-  /** Load an uploaded audio file. Clears forceSynth flag so play() uses the buffer. */
+  private activateLoadedLms1(score: ScoreFile, url: string | null): void {
+    this.bgmBuffer = null;
+    this.hasUploadedAudio = false;
+    this.forceSynth = true;
+    this.activeUrl = url;
+    this.synthScore = score;
+    this.synthScoreLoops = false;
+    this.synthScoreDuration = 0;
+  }
+
+  /** Load an uploaded audio file (or LMS1 NeonSynth score). */
   public async loadAudioFile(file: File): Promise<void> {
     this.init();
     if (!this.ctx) throw new Error('AudioContext failed to initialize');
@@ -542,6 +554,17 @@ export class AudioManager {
     const arrayBuffer = await file.arrayBuffer();
     // 若期间已切换到其它音频或合成器曲目，丢弃本次结果，避免旧缓冲覆盖新曲目
     if (token !== this.loadToken) return;
+    if (isLms1File(file) || isLms1Bytes(new Uint8Array(arrayBuffer))) {
+      let score: ScoreFile;
+      try {
+        ({ score } = decodeLms1Score(new TextDecoder().decode(arrayBuffer)));
+      } catch {
+        throw new Error('无法解析 LMS1 乐谱「' + file.name + '」');
+      }
+      if (token !== this.loadToken) return;
+      this.activateLoadedLms1(score, null);
+      return;
+    }
     let audioBuffer: AudioBuffer;
     try {
       audioBuffer = await this.ctx.decodeAudioData(arrayBuffer);
@@ -587,6 +610,13 @@ export class AudioManager {
       }
       return;
     }
+    const cachedScore = this.scoreCache.get(url);
+    if (cachedScore) {
+      if (setActive) {
+        this.activateLoadedLms1(cachedScore, url);
+      }
+      return;
+    }
     const token = ++this.loadToken;
     const res = await fetch(url, { signal });
     if (token !== this.loadToken) return;
@@ -599,6 +629,22 @@ export class AudioManager {
     if (signal?.aborted) {
       // 字节虽已到齐，但调用方已不关心本曲：省掉解码的 CPU 开销。
       throw new DOMException('Audio load aborted', 'AbortError');
+    }
+    if (isLms1Bytes(new Uint8Array(arrayBuffer)) || /\.lms1(\?|$)/i.test(url)) {
+      onPhase?.({ phase: 'decode' });
+      let score: ScoreFile;
+      try {
+        ({ score } = decodeLms1Score(new TextDecoder().decode(arrayBuffer)));
+      } catch {
+        throw new Error(`无法解析 LMS1 乐谱: ${url}`);
+      }
+      if (token !== this.loadToken) return;
+      this.scoreCache.set(url, score);
+      this.evictScores();
+      if (setActive) {
+        this.activateLoadedLms1(score, url);
+      }
+      return;
     }
     let audioBuffer: AudioBuffer;
     try {
@@ -633,6 +679,14 @@ export class AudioManager {
       const oldest = this.bufferCache.keys().next().value;
       if (oldest === undefined) break;
       this.bufferCache.delete(oldest);
+    }
+  }
+
+  private evictScores(): void {
+    while (this.scoreCache.size > AudioManager.BUFFER_CACHE_MAX) {
+      const oldest = this.scoreCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.scoreCache.delete(oldest);
     }
   }
 
@@ -714,6 +768,7 @@ export class AudioManager {
     this.synthScore = null;
     this.synthScoreDuration = 0;
     this.bufferCache.clear();
+    this.scoreCache.clear();
     this.loadToken++;
   }
 

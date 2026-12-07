@@ -3,6 +3,14 @@ import { BUILTIN_LC1_TEXTS, BUILTIN_LMS1_TEXTS, BUILTIN_TRACK_IDS } from '../dat
 import { SYSTEM_SCORE_TEXTS } from '../data/system-scores';
 import { decodeLc1 } from '../formats/lc1';
 import { decodeLms1 } from '../formats/lms1';
+import {
+  decodeLms1Score,
+  isLms1Blob,
+  isLms1Bytes,
+  lc1TextToJson,
+  normalizeLms1File,
+  LMS1_MIME,
+} from '../utils/formatImport';
 
 const charts: Record<string, any> = {};
 for (const id of BUILTIN_TRACK_IDS) Object.assign(charts, decodeLc1(BUILTIN_LC1_TEXTS[id]));
@@ -127,5 +135,35 @@ describe('built-in LC1/LMS1 data', () => {
       [3, 0, -0.5, 'touch', '#333333', 45, 'sine-in'],
       [3, 1, -0.5, 'tap', '#222222', undefined, undefined],
     ]);
+  });
+
+  it('converts LC1 text to validated JSON and sniffs/normalizes LMS1 across LF/CRLF/BOM', async () => {
+    const lc1Text = [
+      '#LC1',
+      'P|#050c1e,#1b072c,#00f0ff|0|1|2',
+      'C|RouteB|Composer|Hard Lv.5|14000|0|-|-|-|15|0|1|2',
+      'N|200|100|-50|t|2|-|-|-|-|0',
+    ].join('\n');
+    const jsonText = lc1TextToJson(lc1Text);
+    const parsed = JSON.parse(jsonText);
+    expect(parsed.metadata.title).toBe('RouteB');
+    expect(parsed.metadata.bpm).toBe(140);
+    expect(parsed.notes).toHaveLength(1);
+    expect(parsed.notes[0]).toMatchObject({ beat: 2, x: 1, y: -0.5, type: 'tap' });
+
+    const scoreText = '#LMS1\r\nM|1.0|Custom Synth|-|-|12000|4/4|-|2|Custom Synth|custom-id\r\nS|main|-|-|1|2|-\r\nP|p1|2|-\r\nn|0|C4|4n|100|0|-\r\nT|t1|Lead|neonLead|-\r\nA|1|p1|-|-|-|-\r\n';
+    const enc = new TextEncoder();
+    expect(isLms1Bytes(enc.encode(scoreText))).toBe(true);
+    expect(isLms1Bytes(new Uint8Array([0xef, 0xbb, 0xbf, ...enc.encode('#LMS1\nM|1.0|BOM')]))).toBe(true);
+    expect(isLms1Bytes(new Uint8Array([0x49, 0x44, 0x33, 0x03, 0x00]))).toBe(false);
+
+    const extlessBlob = new Blob([scoreText]);
+    expect(await isLms1Blob(extlessBlob)).toBe(true);
+    const { id, score } = decodeLms1Score(scoreText);
+    expect(id).toBe('custom-id');
+    expect(score.meta.bpm).toBe(120);
+
+    const normalized = normalizeLms1File(new File([scoreText], 'custom.lms1'));
+    expect(normalized.type).toBe(LMS1_MIME);
   });
 });

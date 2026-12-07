@@ -748,4 +748,44 @@ describe('NeonSynth scores, Soundbank, ScoreReader, and AudioManager integration
     expect(getScoreCatalogEntry('Poluxis Tutorial')?.score).toBe(byId);
     expect(getScoreCatalogEntry('tutorial-trance')?.id).toBe('tutorial-trance');
   });
+
+  it('loads .lms1 files and URLs as first-class audio sources without populating bgmBuffer (Route B)', async () => {
+    const lms1Sample = [
+      '#LMS1',
+      'M|1.0|Imported Synth|-|-|12800|4/4|-|2|Imported Synth|imported-synth',
+      'S|main|-|-|1|2|-',
+      'P|lead|2|-',
+      'n|0|C4|4n|100|0|-',
+      'T|t1|Lead|neonLead|-',
+      'A|1|lead|-|-|-|-',
+    ].join('\n');
+
+    const am = new AudioManager();
+    const lmsFile = new File([lms1Sample], 'custom.lms1', { type: 'text/x-lms1' });
+    await am.loadAudioFile(lmsFile);
+    expect(am.hasNeonSynthScore()).toBe(true);
+    expect(am.getBgmBuffer()).toBeNull();
+    expect(am.getActiveURL()).toBeNull();
+
+    const bytes = new TextEncoder().encode(lms1Sample);
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: null,
+      arrayBuffer: async () => bytes.buffer.slice(0),
+    }));
+    (globalThis as Record<string, unknown>).fetch = fetchMock;
+
+    await am.loadAudioURL('blob:idb-lms1-track', true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(am.hasNeonSynthScore()).toBe(true);
+    expect(am.getBgmBuffer()).toBeNull();
+    expect(am.getActiveURL()).toBe('blob:idb-lms1-track');
+
+    // Second load of the same URL hits scoreCache without re-fetching
+    await am.loadAudioURL('blob:idb-lms1-track', true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    am.dispose();
+  });
 });

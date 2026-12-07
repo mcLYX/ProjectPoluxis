@@ -30,6 +30,7 @@ import {
   createAlbum,
   addSong,
   addSongToRoot,
+  addItemsToLibrary,
   updateAlbum,
   updateSong,
   updateSongById,
@@ -41,11 +42,13 @@ import {
   moveAlbum,
   downloadSongToLibrary,
   findSongById,
+  getAlbumById,
   getSongParentAlbumId,
 } from '../data/libraryStore';
 import { storeFile, generateId } from '../data/idb';
 import { importZip, importLooseFiles, parseChartMeta, resolveDifficulty } from '../data/zipImport';
-import { specFromSong, downloadSongZip } from '../data/zipExport';
+import { isLc1File, isLc1Text, isLms1File, lc1TextToJson, normalizeLms1File } from '../utils/formatImport';
+import { specFromSong, downloadSongZip, specFromAlbum, downloadAlbumZip } from '../data/zipExport';
 import { onServersChanged } from '../data/onlineServers';
 import { globalAudio } from '../audio/AudioManager';
 import { useI18n } from '../i18n';
@@ -653,7 +656,7 @@ export const SongSelect: React.FC<SongSelectProps> = ({
           if (song.audio && buffer && buffer.duration > 0) {
             const previewStart = Math.min(5, buffer.duration * 0.1);
             startPreviewWithFade(previewStart);
-          } else if (!song.audio && globalAudio.hasNeonSynthScore?.()) {
+          } else if (globalAudio.hasNeonSynthScore?.()) {
             const synthDur = globalAudio.getNeonSynthDuration?.() ?? 0;
             const previewStart = synthDur > 0 ? Math.min(16, synthDur * 0.12) : 0;
             startPreviewWithFade(previewStart);
@@ -875,19 +878,20 @@ export const SongSelect: React.FC<SongSelectProps> = ({
               t,
             })
           : await importLooseFiles(files, { targetAlbumId: currentAlbumId, t });
-        if (currentAlbumId) {
-          for (const s of res.songs ?? []) await addSong(currentAlbumId, s);
-        } else {
-          await createAlbum(res.album);
-        }
+        await addItemsToLibrary(currentAlbumId, res.items);
         const warns = res.warnings?.length ? ' ' + t('fab.importWarnings', { detail: res.warnings.join('；') }) : '';
-        showToast(t('fab.imported', { count: String(res.songCount) }) + warns);
+        const summary =
+          res.songCount === 0 && res.albumCount > 0
+            ? t('fab.importedAlbums', { count: String(res.albumCount) })
+            : t('fab.imported', { count: String(res.songCount) });
+        showToast(summary + warns);
       } else if (expandedItem) {
         const it = expandedItem;
         const file = files[0];
         if (kind === 'audio' && it.type === 'song') {
           // 按 id 整树定位（含库根独立曲目，其无父专辑 id）。
-          const ref = await storeFile(file);
+          const storedAudio = isLms1File(file) ? normalizeLms1File(file) : file;
+          const ref = await storeFile(storedAudio);
           await updateSongById(it.id, { audio: ref });
         } else if (kind === 'cover') {
           const ref = await storeFile(file);
@@ -898,9 +902,14 @@ export const SongSelect: React.FC<SongSelectProps> = ({
             await updateAlbum(it.id, { cover: ref });
           }
         } else if (kind === 'chart' && it.type === 'song') {
-          const text = await file.text();
-          const meta = parseChartMeta(text);
-          const ref = await storeFile(file);
+          const rawText = await file.text();
+          const isLc1 = isLc1File(file) || isLc1Text(rawText);
+          const storedText = isLc1 ? lc1TextToJson(rawText) : rawText;
+          const meta = parseChartMeta(storedText);
+          const storedChart = isLc1
+            ? new File([storedText], file.name.replace(/\.lc1$/i, '.json'), { type: 'application/json' })
+            : file;
+          const ref = await storeFile(storedChart);
           const d = resolveDifficulty(meta?.difficulty);
           // 按 id 整树定位（含库根独立曲目），不再依赖父专辑 id。
           await addDifficultyToSong(it.id, { name: d.name, level: d.level, chartFile: ref, noteCount: meta?.noteCount });
@@ -1075,7 +1084,9 @@ export const SongSelect: React.FC<SongSelectProps> = ({
     const wasCreating = creatingDraftId === it.id;
     try {
       const [audioRef, coverRef] = await Promise.all([
-        draft.audioFile ? storeFile(draft.audioFile) : Promise.resolve(undefined),
+        draft.audioFile
+          ? storeFile(isLms1File(draft.audioFile) ? normalizeLms1File(draft.audioFile) : draft.audioFile)
+          : Promise.resolve(undefined),
         draft.coverFile ? storeFile(draft.coverFile) : Promise.resolve(undefined),
       ]);
       if (draft.coverPreviewUrl) URL.revokeObjectURL(draft.coverPreviewUrl);
@@ -1157,30 +1168,41 @@ export const SongSelect: React.FC<SongSelectProps> = ({
   };
 
   /**
-   * 卡片「导出 zip」：把整首本地歌曲打包下载。
+   * 卡片「导出 zip」：把整首本地歌曲或整张本地专辑打包下载。
    *
-   * 仅本地库歌曲可导出 —— 在线曲目的资源在远端服务器，把URL 打进包里毫无意义
-   * （导入侧也读不到）。所以这里对非local 来源直接提示而不产出无用的包。
-   * 编辑态里的内联改动（标题/难度列表）先落库再导出，保证包与库一致。
+   * 仅本地库节点可导出 —— 在线曲目的资源在远端服务器，把 URL 打进包里毫无意义
+   * （导入侧也读不到）。
    */
   const [exportingZipId, setExportingZipId] = useState<string | null>(null);
   const handleExportZip = async (item: BeatmapItem) => {
-    if (item.type !== 'song' || exportingZipId) return;
+    if (exportingZipId) return;
     if (item.source !== 'local') {
       showToast(t('songcard.exportZipLocalOnly'));
       return;
     }
     setExportingZipId(item.id);
     try {
-      const song = await findSongById(item.id);
-      if (!song) throw new Error(t('songcard.exportZipFailed'));
-      const spec = await specFromSong(song);
-      const built = await downloadSongZip(spec, spec.dir);
-      showToast(
-        built.skipped.length
-          ? t('songcard.exportZipPartial', { name: spec.dir })
-          : t('songcard.exportZipDone', { name: spec.dir, n: built.fileCount }),
-      );
+      if (item.type === 'song') {
+        const song = await findSongById(item.id);
+        if (!song) throw new Error(t('songcard.exportZipFailed'));
+        const spec = await specFromSong(song);
+        const built = await downloadSongZip(spec, spec.dir);
+        showToast(
+          built.skipped.length
+            ? t('songcard.exportZipPartial', { name: spec.dir })
+            : t('songcard.exportZipDone', { name: spec.dir, n: built.fileCount }),
+        );
+      } else {
+        const album = await getAlbumById(item.id);
+        if (!album) throw new Error(t('songcard.exportZipFailed'));
+        const spec = await specFromAlbum(album);
+        const built = await downloadAlbumZip(spec, spec.dir);
+        showToast(
+          built.skipped.length
+            ? t('songcard.exportZipPartial', { name: spec.dir })
+            : t('songcard.exportZipDone', { name: spec.dir, n: built.fileCount }),
+        );
+      }
     } catch (err) {
       showToast(t('songcard.exportZipFailed'));
       console.error('导出 zip 失败', err);
@@ -1190,12 +1212,11 @@ export const SongSelect: React.FC<SongSelectProps> = ({
   };
 
   /**
-   * 右下角「管理」菜单里的「导出 zip」回调（仅本地库歌曲才有该入口）。
-   * 在线曲目不提供：资源在远端服务器，打出来的包是空的。
+   * 右下角「管理」菜单里的「导出 zip」回调（本地歌曲与本地专辑均提供）。
    */
   const fabExportZip = (() => {
     const it = expandedItem;
-    if (!it || it.type !== 'song' || it.source !== 'local') return undefined;
+    if (!it || it.source !== 'local') return undefined;
     return () => handleExportZip(it);
   })();
 

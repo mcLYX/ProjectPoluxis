@@ -7,6 +7,7 @@ import {
 } from '../types/beatmap';
 import type { ChartData } from '../types/game';
 import { parseAndValidateChart } from '../utils/chartParser';
+import { decodeLc1Chart, isLc1Text } from '../utils/formatImport';
 import { DEMO_CHARTS } from './demoCharts';
 import {
   getLibrary,
@@ -86,9 +87,12 @@ export async function loadChartForDifficulty(
     if (!res.ok) throw new Error(`谱面加载失败: ${res.status}`);
     /* 无进度回调时保留 res.json()（与既有行为一致）；需要进度时才把 body 当流读，
      * 再自行按 UTF-8 解码（body 只能被消费一次，二者互斥）。 */
-    const json: unknown = onProgress
-      ? JSON.parse(new TextDecoder().decode(await readBodyWithProgress(res, onProgress)))
-      : await res.json();
+    const rawText = onProgress
+      ? new TextDecoder().decode(await readBodyWithProgress(res, onProgress))
+      : await res.text();
+    const json: unknown = isLc1Text(rawText) || /\.lc1(\?|$)/i.test(raw)
+      ? decodeLc1Chart(rawText)
+      : JSON.parse(rawText);
     const result = parseAndValidateChart(json);
     if (!result.valid || !result.chart) throw new Error(result.error || '谱面校验失败');
     if (result.warnings?.length) {

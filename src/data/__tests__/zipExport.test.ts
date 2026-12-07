@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { unzipSync } from 'fflate';
-import { audioExtOf, buildInfoJson, buildSongZip, sanitizeZipName, specFromChart, type SongZipSpec } from '../zipExport';
+import {
+  allocateUniqueDir,
+  audioExtOf,
+  buildAlbumZip,
+  buildInfoJson,
+  buildSongZip,
+  sanitizeZipName,
+  specFromChart,
+  type AlbumZipSpec,
+  type SongZipSpec,
+} from '../zipExport';
 import type { SongItem } from '../../types/beatmap';
 
 /**
@@ -337,10 +347,110 @@ describe('specFromChart 音频覆盖（编辑器导入的音频要随包走）',
 });
 
 describe('audioExtOf', () => {
-  it('优先用文件名，其次 MIME', () => {
+  it('优先用文件名，其次 MIME（含 .lms1）', () => {
     expect(audioExtOf(new File(['x'], 'song.FLAC'))).toBe('flac');
+    expect(audioExtOf(new File(['#LMS1\n'], 'score.lms1'))).toBe('lms1');
     expect(audioExtOf(new Blob(['x'], { type: 'audio/mpeg' }))).toBe('mp3');
     expect(audioExtOf(new Blob(['x'], { type: 'audio/ogg' }))).toBe('ogg');
+    expect(audioExtOf(new Blob(['#LMS1\n'], { type: 'text/x-lms1' }))).toBe('lms1');
     expect(audioExtOf(null)).toBeUndefined();
+  });
+
+  it('specFromChart 遇无后缀无 MIME 的 #LMS1 Blob 时仍嗅探导出为 base.lms1 (Route B)', async () => {
+    const lms1Blob = new Blob(['#LMS1\nM|1.0|T|-|-|12000|4/4|-|1|T|t\n']);
+    const spec = await specFromChart({
+      chartJson: '{"notes":[]}',
+      title: 'T',
+      artist: 'A',
+      bpm: 120,
+      diffIndex: -1,
+      audioOverride: lms1Blob,
+    });
+    expect(spec.audioPath).toBe('base.lms1');
+  });
+});
+
+describe('buildAlbumZip', () => {
+  it('生成根 beatmaps.json + 每首歌 info.json，支持嵌套子专辑与空专辑，且同名目录自动去重', async () => {
+    const albumSpec: AlbumZipSpec = {
+      id: 'alb-root',
+      dir: 'My Pack',
+      title: 'My Pack',
+      artist: 'VA',
+      accentColor: '#38bdf8',
+      coverPath: 'cover.png',
+      cover: new Blob(['png-cover'], { type: 'image/png' }),
+      children: [
+        { kind: 'song', spec: fullSpec({ id: 's1', dir: 'Track', title: 'Track' }) },
+        { kind: 'song', spec: fullSpec({ id: 's2', dir: 'Track', title: 'Track', bpm: 150 }) },
+        {
+          kind: 'album',
+          spec: {
+            id: 'alb-sub',
+            dir: 'Sub Pack',
+            title: 'Sub Pack',
+            artist: 'Sub Artist',
+            coverPath: 'cover.jpg',
+            cover: new Blob(['sub-cover'], { type: 'image/jpeg' }),
+            children: [
+              { kind: 'song', spec: fullSpec({ id: 's3', dir: 'Inner', title: 'Inner' }) },
+            ],
+          },
+        },
+        {
+          kind: 'album',
+          spec: {
+            id: 'alb-empty',
+            dir: 'Empty Album',
+            title: 'Empty Album',
+            coverPath: 'cover.jpg',
+            cover: null,
+            children: [],
+          },
+        },
+      ],
+    };
+
+    const built = await buildAlbumZip(albumSpec);
+    const files = unzipSync(built.bytes);
+    const names = Object.keys(files);
+
+    expect(built.fileCount).toBe(names.length);
+    expect(built.skipped).toEqual([]);
+    expect(files['beatmaps.json']).toBeDefined();
+    expect(files['My Pack/cover.png']).toBeDefined();
+    expect(files['My Pack/Track/info.json']).toBeDefined();
+    expect(files['My Pack/Track (2)/info.json']).toBeDefined();
+    expect(files['My Pack/Sub Pack/cover.jpg']).toBeDefined();
+    expect(files['My Pack/Sub Pack/Inner/info.json']).toBeDefined();
+
+    const manifest = JSON.parse(new TextDecoder().decode(files['beatmaps.json']));
+    expect(manifest.version).toBe(1);
+    expect(manifest.items).toHaveLength(1);
+    const root = manifest.items[0];
+    expect(root.type).toBe('album');
+    expect(root.title).toBe('My Pack');
+    expect(root.cover).toBe('My Pack/cover.png');
+    expect(root.songs).toHaveLength(4);
+
+    // 同名曲目目录自动编号去重，但清单元数据保留原标题且相对路径全部真实存在
+    expect(root.songs[0].title).toBe('Track');
+    expect(root.songs[0].audio).toBe('My Pack/Track/base.mp3');
+    expect(root.songs[1].title).toBe('Track');
+    expect(root.songs[1].audio).toBe('My Pack/Track (2)/base.mp3');
+    expect(files[root.songs[1].difficulties[0].chartFile]).toBeDefined();
+
+    // 子专辑与空子专辑均完整保留
+    expect(root.songs[2].type).toBe('album');
+    expect(root.songs[2].cover).toBe('My Pack/Sub Pack/cover.jpg');
+    expect(root.songs[2].songs[0].difficulties[0].chartFile).toBe('My Pack/Sub Pack/Inner/0.json');
+    expect(root.songs[3]).toMatchObject({ type: 'album', title: 'Empty Album', songs: [] });
+  });
+
+  it('allocateUniqueDir 大小写不敏感分配唯一目录名', () => {
+    const used = new Set<string>();
+    expect(allocateUniqueDir(used, 'Song', 'song')).toBe('Song');
+    expect(allocateUniqueDir(used, 'song', 'song')).toBe('song (2)');
+    expect(allocateUniqueDir(used, 'SONG', 'song')).toBe('SONG (3)');
   });
 });

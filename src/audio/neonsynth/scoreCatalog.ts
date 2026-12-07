@@ -33,12 +33,6 @@ export const BUILTIN_SCORE_ENTRIES: ScoreCatalogEntry[] = [
   TUTORIAL_SCORE_ENTRY,
 ];
 
-const importedScores: Record<string, ScoreFile> = {};
-
-export function registerImportedScore(id: string, score: ScoreFile): void {
-  importedScores[id] = score;
-}
-
 function normalizeKey(value: string): string {
   return value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
 }
@@ -58,11 +52,6 @@ function findBuiltinEntry(needle: string): ScoreCatalogEntry | undefined {
 function resolveScore(idOrTitle: string): ScoreFile | undefined {
   const needle = normalizeKey(idOrTitle);
   if (!needle) return undefined;
-  for (const id of Object.keys(importedScores)) {
-    const score = importedScores[id];
-    if (normalizeKey(id) === needle || normalizeKey(score.meta.title) === needle
-      || normalizeKey(score.meta.theme) === needle) return score;
-  }
   return findBuiltinEntry(needle)?.score;
 }
 

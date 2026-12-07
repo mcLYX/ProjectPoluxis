@@ -120,6 +120,21 @@ export async function addSongToRoot(song: SongItem): Promise<void> {
   await mutateLibrary((al) => [...al, song] as unknown as AlbumItem[]);
 }
 
+/**
+ * 原样写入导入条目（单曲即单曲，专辑即专辑，并保留内部子专辑递归层级）。
+ * targetAlbumId 为空时追加到库根，否则追加到目标专辑的 songs 中。
+ */
+export async function addItemsToLibrary(targetAlbumId: string | null, items: BeatmapItem[]): Promise<void> {
+  if (!items.length) return;
+  if (targetAlbumId) {
+    await mutateLibrary((al) =>
+      mapAlbumTree(al, targetAlbumId, (a) => ({ ...a, songs: [...a.songs, ...items] })) as AlbumItem[],
+    );
+    return;
+  }
+  await mutateLibrary((al) => [...al, ...items] as unknown as AlbumItem[]);
+}
+
 // ---- 以下为“按歌曲 id 在整树（含库根独立曲目）中定位并操作”的通用函数 ----
 // 根目录独立曲目没有父专辑 id，所有依赖 albumId 的旧函数对它无效，故新增 id 维度版本。
 

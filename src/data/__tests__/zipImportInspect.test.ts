@@ -50,4 +50,33 @@ describe('inspectZip', () => {
     expect(result.candidates.map((c) => c.chartPath)).toEqual(['0.json', '1.json']);
     expect(result.candidates[0].audioPath).toBeUndefined();
   });
+
+  it('ZIP 内同时存在真音频与 .lms1 时优先选择真音频，仅 .lms1 时回退 .lms1，并识别 .lc1 谱面 (Route B)', async () => {
+    const lc1Chart = [
+      '#LC1',
+      'P|#050c1e,#1b072c,#00f0ff|0|1|2',
+      'C|LC1 Track|Artist|Hard Lv.7|15000|0|-|-|-|15|0|1|2',
+      'N|100|0|0|t|2|-|-|-|-|0',
+    ].join('\n');
+    const lms1Score = '#LMS1\nM|1.0|Synth|-|-|15000|4/4|-|1|Synth|synth\nS|s|-|-|1|1|-\nP|p|1|-\nn|0|C4|4n|100|0|-\nT|t|Lead|neonLead|-\nA|1|p|-|-|-|-\n';
+
+    const bothZip = zipFile({
+      'pack/chart.lc1': lc1Chart,
+      'pack/score.lms1': lms1Score,
+      'pack/base.mp3': new Uint8Array([1, 2, 3]),
+    });
+    const bothRes = await inspectZip(bothZip);
+    expect(bothRes.candidates).toHaveLength(1);
+    expect(bothRes.candidates[0].chartPath).toBe('pack/chart.lc1');
+    expect(bothRes.candidates[0].meta?.title).toBe('LC1 Track');
+    expect(bothRes.candidates[0].audioName).toBe('base.mp3');
+
+    const lmsOnlyZip = zipFile({
+      'pack/chart.lc1': lc1Chart,
+      'pack/score.lms1': lms1Score,
+    });
+    const lmsOnlyRes = await inspectZip(lmsOnlyZip);
+    expect(lmsOnlyRes.candidates).toHaveLength(1);
+    expect(lmsOnlyRes.candidates[0].audioName).toBe('score.lms1');
+  });
 });

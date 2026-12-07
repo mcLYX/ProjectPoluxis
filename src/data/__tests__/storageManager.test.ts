@@ -6,6 +6,7 @@ import {
   analyzeStorageSnapshot,
   EDITOR_DRAFT_FILE_ID,
   estimateReclaimBytes,
+  extractSelectedLibraryItems,
   formatBytes,
 } from '../storageManager';
 
@@ -166,5 +167,50 @@ describe('storageManager', () => {
     expect(usageWithoutS1.get('cov-a1')).toBe(1);
     expect(usageWithoutS1.get('bg1')).toBeUndefined();
     expect(usageWithoutS1.get('fx1')).toBeUndefined();
+  });
+
+  it('extractSelectedLibraryItems extracts albums, sub-albums, and individual songs without duplicating subtrees', () => {
+    const subAlbum: AlbumItem = {
+      type: 'album',
+      id: 'sub-1',
+      title: 'Sub',
+      artist: '',
+      cover: '',
+      basePath: '',
+      songs: [makeSong('s-sub')],
+    };
+    const album1: AlbumItem = {
+      type: 'album',
+      id: 'alb-1',
+      title: 'Album 1',
+      artist: '',
+      cover: '',
+      basePath: '',
+      songs: [makeSong('s1'), subAlbum],
+    };
+    const album2: AlbumItem = {
+      type: 'album',
+      id: 'alb-2',
+      title: 'Album 2',
+      artist: '',
+      cover: '',
+      basePath: '',
+      songs: [makeSong('s2'), makeSong('s3')],
+    };
+    const rootSong = makeSong('s-root');
+    const tree = [album1, album2, rootSong];
+
+    // 整张选中 alb-1 时直接提取整个专辑，不再重复列出内部子曲目/子专辑；
+    // 未整选 alb-2 但选中其子曲目 s3，以及选中根独立曲目 s-root
+    const picked = extractSelectedLibraryItems(
+      tree,
+      new Set(['alb-1', 'sub-1']),
+      new Set(['s1', 's3', 's-root']),
+    );
+    expect(picked.map((item) => item.id)).toEqual(['alb-1', 's3', 's-root']);
+
+    // 仅选中未勾选父专辑里的子专辑 sub-1 时，应提升为顶层导出项
+    const subOnly = extractSelectedLibraryItems(tree, new Set(['sub-1']), new Set());
+    expect(subOnly.map((item) => item.id)).toEqual(['sub-1']);
   });
 });

@@ -554,7 +554,7 @@ export const SongCard = React.memo(function SongCard({
                   <input
                     ref={audioInputRef}
                     type="file"
-                    accept="audio/*,.mp3,.ogg,.wav,.m4a,.flac,.aac"
+                    accept="audio/*,.mp3,.ogg,.wav,.m4a,.flac,.aac,.lms1"
                     className="hidden"
                     onChange={(e) => {
                       const file = e.target.files?.[0] ?? null;

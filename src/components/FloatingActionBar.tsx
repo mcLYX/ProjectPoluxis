@@ -125,13 +125,17 @@ export default function FloatingActionBar(props: FloatingActionBarProps) {
     if (expandedItem && expandedItem.type === 'song') {
       items = [
         { key: 'importChart', label: t('fab.importChart'), icon: <FileJson size={18} />, onClick: () => pick('chart') },
-        // 卡片级导出只给本地库歌曲：在线曲要先把远端媒体逐个抓成 Blob，
+        // 卡片级导出只给本地库歌曲/专辑：在线曲要先把远端媒体逐个抓成 Blob，
         // 代价高且易受跨域限制；编辑器内的「导出 zip」已能带上已加载的媒体。
         ...(onExportZip
           ? [{ key: 'exportZip', label: exportingZip ? t('fab.exportingZip') : t('songcard.exportZip'), icon: <FileArchive size={18} />, onClick: onExportZip }]
           : []),
         { key: 'editChart', label: t('fab.editChart'), icon: <FileJson size={18} />, onClick: onEditChart },
         { key: 'newChart', label: t('fab.newChart'), icon: <Plus size={18} />, onClick: onNewChart },
+      ];
+    } else if (expandedItem && expandedItem.type === 'album' && onExportZip) {
+      items = [
+        { key: 'exportZip', label: exportingZip ? t('fab.exportingZip') : t('songcard.exportZip'), icon: <FileArchive size={18} />, onClick: onExportZip },
       ];
     } else {
       items = [];

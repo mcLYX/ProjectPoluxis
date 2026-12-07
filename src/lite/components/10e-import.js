@@ -68,15 +68,24 @@
       editorMsg(L('errImportFail'));
     });
   }
+  var LITE_BUILTIN_SCORE_IDS = {
+    'neon-cyberspace': 1,
+    'nebula-drift': 1,
+    'cinder-to-crystal': 1,
+    'tutorial-trance': 1,
+    'fallback-trance': 1,
+    'calibration-trance': 1
+  };
   function editorImportLms1Text(text, label) {
     var scores = decodeLms1(text);
     var id = '';
     for (var k in scores) { if (scores.hasOwnProperty(k)) { id = k; break; } }
     if (!id) { editorMsg(L('errImportFail')); return false; }
+    var targetId = LITE_BUILTIN_SCORE_IDS[id] ? ('imported:' + id) : id;
     if (typeof NeonLite !== 'undefined' && NeonLite && NeonLite.LITE_SCORES) {
-      NeonLite.LITE_SCORES[id] = scores[id];
+      NeonLite.LITE_SCORES[targetId] = scores[id];
     }
-    editorSynthScoreId = id;
+    editorSynthScoreId = targetId;
     editorMsg('LMS1: ' + (label || id) + ' — ' + L('errAudioLoaded'), true);
     return true;
   }
@@ -113,7 +122,9 @@
       try { entries = liteUnzip(new Uint8Array(reader.result)); }
       catch (err) { editorMsg(L('errZipRead') + ((err && err.message) || err)); return; }
       var gotChart = '';
-      var gotAudio = '';
+      var realAudioEntry = null;
+      var realAudioExt = '';
+      var lms1Entry = null;
       for (var i = 0; i < entries.length; i++) {
         var base = editorBaseName(entries[i].name);
         var ext = editorExtOf(base);
@@ -130,13 +141,23 @@
             } catch (err) { text = ''; }
           }
           if (text) { gotChart = base; editorTextarea.value = text; }
-        } else if (!gotAudio && ext === 'lms1') {
-          if (editorImportLms1Text(liteUtf8Decode(entries[i].data), base)) gotAudio = base;
-        } else if (!gotAudio && EDITOR_AUDIO_EXT.indexOf(ext) >= 0) {
-          gotAudio = base;
-          editorImportAudio(new Blob([entries[i].data], { type: editorMimeOf(ext) }));
+        } else if (EDITOR_AUDIO_EXT.indexOf(ext) >= 0) {
+          /* Real audio wins over .lms1; prefer base.mp3 over arbitrary real audio files. */
+          if (!realAudioEntry || base.toLowerCase() === 'base.mp3') {
+            realAudioEntry = entries[i];
+            realAudioExt = ext;
+          }
+        } else if (!lms1Entry && ext === 'lms1') {
+          lms1Entry = entries[i];
         }
-        if (gotChart && gotAudio) break;
+      }
+      var gotAudio = '';
+      if (realAudioEntry) {
+        gotAudio = editorBaseName(realAudioEntry.name);
+        editorImportAudio(new Blob([realAudioEntry.data], { type: editorMimeOf(realAudioExt) }));
+      } else if (lms1Entry) {
+        var lmsBase = editorBaseName(lms1Entry.name);
+        if (editorImportLms1Text(liteUtf8Decode(lms1Entry.data), lmsBase)) gotAudio = lmsBase;
       }
       if (gotChart) {
         /* 音频的解码结果自己会报，这里只确认谱面 */

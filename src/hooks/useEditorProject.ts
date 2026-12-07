@@ -32,7 +32,15 @@ import {
 } from '../utils/appHelpers';
 import { countPlayableNotes } from '../utils/beatTime';
 import { exportChartJson, parseAndValidateChart } from '../utils/chartParser';
-import { decodeLc1Chart, importLms1Score, isLc1File, isLms1File } from '../utils/formatImport';
+import {
+  decodeLc1Chart,
+  isLc1File,
+  isLc1Text,
+  isLms1Blob,
+  isLms1File,
+  LMS1_MIME,
+  normalizeLms1File,
+} from '../utils/formatImport';
 import { clearHighScore, getScoreKey } from '../utils/scoreStore';
 
 type ChartSetOpts = { labelKey?: string; coalesceKey?: string; skipHistory?: boolean; infer?: boolean; reset?: boolean };
@@ -124,7 +132,8 @@ export function useEditorProject(p: UseEditorProjectParams) {
       }
     }
     if (!text) return null;
-    const r = parseAndValidateChart(text);
+    const input = isLc1Text(text) || /\.lc1(\?|$)/i.test(chartFile) ? decodeLc1Chart(text) : text;
+    const r = parseAndValidateChart(input);
     return r.valid && r.chart ? r.chart : null;
   };
 
@@ -463,7 +472,9 @@ export function useEditorProject(p: UseEditorProjectParams) {
         song: exportSong,
         diffIndex: origin?.selectedDiffIndex ?? target?.selectedDiffIndex ?? -1,
         audioOverride: liveAudio,
-        audioExtHint: liveAudio ? audioExtOf(liveAudio) : undefined,
+        audioExtHint: liveAudio
+          ? (audioExtOf(liveAudio) ?? ((await isLms1Blob(liveAudio)) ? 'lms1' : undefined))
+          : undefined,
       });
       const built = await downloadSongZip(spec, spec.dir);
       showAppToast(
@@ -865,13 +876,8 @@ export function useEditorProject(p: UseEditorProjectParams) {
   const handleEditorImportFile = useCallback(async (file: File) => {
     const zip = await looksLikeZip(file);
     if (!zip && isLms1File(file)) {
-      const { id } = importLms1Score(await file.text());
-      setHasCustomAudio(false);
-      setCurrentChart((prev) => ({
-        ...prev,
-        metadata: { ...prev.metadata, synthScoreId: id },
-      }), { labelKey: 'editor.historyImport' });
-      showAppToast(t('editor.importSynthScore', { name: id }));
+      await loadEditorAudioFile(normalizeLms1File(file));
+      showAppToast(t('editor.importSynthScore', { name: file.name }));
       return;
     }
     if (!zip && isAudioImportFile(file)) {
@@ -911,31 +917,35 @@ export function useEditorProject(p: UseEditorProjectParams) {
       const candidate = inspection.candidates[Number(choice)];
       if (!candidate) return;
       const chartText = new TextDecoder().decode(candidate.chartData);
-      const importedChart = /\.lc1$/i.test(candidate.chartPath)
+      const importedChart = /\.lc1$/i.test(candidate.chartPath) || isLc1Text(chartText)
         ? decodeLc1Chart(chartText)
         : chartText;
       const res = parseAndValidateChart(importedChart);
       if (!res.valid || !res.chart) throw new Error(res.error || t('editor.fileParseError'));
-      if (/\.lms1$/i.test(candidate.audioName || '')) {
-        const { id } = importLms1Score(new TextDecoder().decode(candidate.audioData!));
-        res.chart.metadata.synthScoreId = id;
-        setHasCustomAudio(false);
-      }
-      const audioFile = candidate.audioData && !/\.lms1$/i.test(candidate.audioName || '')
+      const isCandidateLms1 = /\.lms1$/i.test(candidate.audioName || '');
+      const audioFile = candidate.audioData
         ? new File(
             [candidate.audioData as unknown as BlobPart],
-            candidate.audioName || 'audio',
-            { type: isAudioImportFile(new File([], candidate.audioName || 'audio')) ? `audio/${candidate.audioName?.split('.').pop()}` : 'audio/mpeg' },
+            candidate.audioName || (isCandidateLms1 ? 'score.lms1' : 'audio'),
+            {
+              type: isCandidateLms1
+                ? LMS1_MIME
+                : isAudioImportFile(new File([], candidate.audioName || 'audio'))
+                  ? `audio/${candidate.audioName?.split('.').pop()}`
+                  : 'audio/mpeg',
+            },
           )
         : undefined;
       await applyImportedChart(res.chart, audioFile);
       return;
     }
 
-    const res = parseAndValidateChart(await file.text());
+    const rawText = await file.text();
+    const chartInput = isLc1File(file) || isLc1Text(rawText) ? decodeLc1Chart(rawText) : rawText;
+    const res = parseAndValidateChart(chartInput);
     if (!res.valid || !res.chart) throw new Error(res.error || t('editor.fileParseError'));
     await applyImportedChart(res.chart);
-  }, [applyImportedChart, askEditorDialog, confirmUnsavedBeforeAction, currentChartRef, loadEditorAudioFile, promptAutoDetectBpmIfEligible, setCurrentChart, setHasCustomAudio, showAppToast, t]);
+  }, [applyImportedChart, askEditorDialog, confirmUnsavedBeforeAction, currentChartRef, loadEditorAudioFile, promptAutoDetectBpmIfEligible, showAppToast, t]);
 
   const handleGenerateBrainwave = useCallback(async (
     req: Omit<BrainwaveOptions, 'layerId'> & { replaceInRange: boolean },
