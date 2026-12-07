@@ -76,19 +76,18 @@
     }, params);
   };
 
-  /* Keep Event Showcase, replace the first three tracks with the full app's
-   * NeonSynth charts. Both versions now read the same chart/score source.
-   * On IE9 / Safari 4 there is no Web Audio, so NeonLite is intentionally not
-   * evaluated; keep the legacy chart list instead of assigning undefined. */
-  var liteLegacyCharts = DEMO_CHARTS || {};
+  /* Event Showcase was removed from the shared dataset. Lite now mirrors the
+   * full Built-in catalog: 3 decoded NeonSynth charts + the generated Tutorial
+   * chart supplied by build-lite.mjs as window.LiteTutorialChart. */
   /* Chart data is bundled separately and is available even without Web Audio;
    * NeonLite only carries the score/audio engine. */
   var liteNeonCharts = (typeof window !== 'undefined' && window.LiteChartData) || null;
+  var liteTutorialChart = (typeof window !== 'undefined' && window.LiteTutorialChart) || null;
   if (liteNeonCharts) {
     DEMO_CHARTS = {
       'neon-cyberspace': liteNeonCharts['neon-cyberspace'],
       'nebula-drift': liteNeonCharts['nebula-drift'],
-      'cinder-to-crystal': liteNeonCharts['cinder-to-crystal'],
-      'event-showcase': liteLegacyCharts['event-showcase']
+      'cinder-to-crystal': liteNeonCharts['cinder-to-crystal']
     };
+    if (liteTutorialChart) DEMO_CHARTS['tutorial'] = liteTutorialChart;
   }

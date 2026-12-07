@@ -3,6 +3,7 @@ import type { GameStats } from '../types/game';
 import { calcBadgeFromStats } from '../utils/scoreStore';
 import { TUTORIAL_DEFINITION } from './tutorialDefinition';
 import { TypewriterText } from './TypewriterText';
+import { useI18n } from '../i18n';
 
 interface TutorialOutroProps {
   stats: GameStats;
@@ -15,6 +16,7 @@ interface TutorialOutroProps {
  */
 export const TutorialOutro: React.FC<TutorialOutroProps> = ({ stats, onDone }) => {
   const [textDone, setTextDone] = useState(false);
+  const { t } = useI18n();
   const sentenced = stats.sPerfectCount + stats.perfectCount + stats.goodCount + stats.missCount;
   const complete = stats.totalNotes > 0 && sentenced >= stats.totalNotes;
   const passed = complete && stats.score >= 6_000_000;
@@ -38,7 +40,7 @@ export const TutorialOutro: React.FC<TutorialOutroProps> = ({ stats, onDone }) =
     <div className="pointer-events-none fixed inset-0 z-[65] flex items-center justify-center px-6">
       <div className="max-w-2xl text-center font-rajdhani">
         <TypewriterText
-          text={ending}
+          text={t(ending)}
           speed={TUTORIAL_DEFINITION.outro.typeSpeed}
           holdMs={TUTORIAL_DEFINITION.outro.holdMs}
           onDone={() => setTextDone(true)}

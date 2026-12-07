@@ -98,6 +98,45 @@ function validateMusicAlignment(
   }
 }
 
+function validateThumbLayout(notes: NoteData[], errors: string[]): void {
+  const yRange = (values: number[]) => Math.max(...values) - Math.min(...values);
+  const touchGroups = new Map<number, NoteData[]>();
+  const touchNotes = notes
+    .filter((note) => note.type === 'touch')
+    .sort((a, b) => a.beat - b.beat);
+  let group: NoteData[] = [];
+  const flushGroup = () => {
+    if (group.length > 0) touchGroups.set(group[0].beat, group);
+    group = [];
+  };
+  for (const note of touchNotes) {
+    if (group.length > 0 && note.beat - group[group.length - 1].beat > 1) flushGroup();
+    group.push(note);
+  }
+  flushGroup();
+
+  for (const [beat, group] of touchGroups) {
+    if (group.some((note) => note.x < 0) && group.some((note) => note.x > 0)) {
+      errors.push(`Touch 组 @${beat} 跨越左右半屏，不适合拇指操作`);
+    }
+    const ys = group.map((note) => note.y ?? 0);
+    if (yRange(ys) < 0.6) {
+      errors.push(`Touch 组 @${beat} 的 Y 轴移动幅度不足 0.6，按住即可通过`);
+    }
+  }
+  for (const note of notes) {
+    if (note.type !== 'slide') continue;
+    const xs = [note.x, ...(note.nodes ?? []).map((node) => node.x)];
+    if (xs.some((x) => x < 0) && xs.some((x) => x > 0)) {
+      errors.push(`Slide ${note.id} 跨越左右半屏，不适合拇指操作`);
+    }
+    const ys = [note.y ?? 0, ...(note.nodes ?? []).map((node) => node.y ?? 0)];
+    if (yRange(ys) < 0.6) {
+      errors.push(`Slide ${note.id} 的 Y 轴移动幅度不足 0.6，按住即可通过`);
+    }
+  }
+}
+
 export function validateTutorialDefinition(definition: TutorialDefinition): string[] {
   const errors: string[] = [];
   const sections = definition.sections;
@@ -161,6 +200,7 @@ export function validateTutorialDefinition(definition: TutorialDefinition): stri
   }
 
   validateDifficulty(chart.notes, errors);
+  validateThumbLayout(chart.notes, errors);
   validateMusicAlignment(definition, chart.notes, errors);
   return errors;
 }

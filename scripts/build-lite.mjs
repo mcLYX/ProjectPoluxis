@@ -177,9 +177,29 @@ if (!chartText || !scoreText || !fallbackScoreText || !tutorialScoreText) {
   throw new Error('Built-in LC1/LMS1 data sources are empty');
 }
 const jsString = function (s) { return JSON.stringify(s).replace(/</g, '\\u003c'); };
+/* The Tutorial chart is generated from TS at build time, not decoded from LC1.
+ * Evaluate the builder in Node once and inline plain JSON so Lite stays ES3-safe
+ * and does not need to run modern JS (flatMap/spread/optional fields) at load. */
+const tutorialBuild = await build({
+  entryPoints: [path.join(root, 'src', 'utils', 'tutorialChart.ts')],
+  bundle: true,
+  write: false,
+  format: 'cjs',
+  platform: 'node',
+  target: ['node18'],
+  legalComments: 'none',
+});
+const tutorialModule = { exports: {} };
+new Function('module', 'exports', tutorialBuild.outputFiles[0].text)(
+  tutorialModule, tutorialModule.exports);
+const tutorialChart = tutorialModule.exports.createTutorialChart();
+if (!tutorialChart || !tutorialChart.notes || tutorialChart.notes.length === 0) {
+  throw new Error('Tutorial chart generation returned no notes');
+}
 const chartFragment =
   'window.__LITE_CHART_TEXT__=' + jsString(chartText) + ';\n' +
   'window.LiteChartData=decodeLc1(window.__LITE_CHART_TEXT__);\n' +
+  'window.LiteTutorialChart=' + jsString(tutorialChart) + ';\n' +
   'window.__LITE_SCORE_TEXT__=' + jsString(scoreText) + ';\n' +
   'window.__LITE_FALLBACK_TEXT__=' + jsString(fallbackScoreText) + ';\n';
 

@@ -1,4 +1,5 @@
 import type { ChartData, NoteType } from '../types/game';
+import type { TranslationKey } from '../i18n/translations';
 
 export type TutorialPhase = 'idle' | 'intro' | 'calibration' | 'gameplay' | 'result';
 
@@ -13,9 +14,9 @@ export type TutorialTask =
   | { kind: 'score'; target: number; minRank: TutorialRank };
 
 export interface TutorialCue {
-  badge: string;
-  title: string;
-  desc: string;
+  badge: TranslationKey;
+  title: TranslationKey;
+  desc: TranslationKey;
   spotlight?: TutorialHudTarget;
 }
 
@@ -72,10 +73,10 @@ export interface TutorialDefinition {
     outroBeats: number;
   };
   intro: {
-    eyebrow: string;
+    eyebrow: TranslationKey;
     title: string;
-    subtitle: string;
-    calibrationLead: string;
+    subtitle: TranslationKey;
+    calibrationLead: TranslationKey;
     timing: {
       typeSpeed: number;
       welcomeHoldMs: number;
@@ -98,10 +99,10 @@ export interface TutorialDefinition {
     delayMs: number;
   };
   endings: {
-    failed: string;
-    normal: string;
-    exPlus: string;
-    apPlus: string;
+    failed: TranslationKey;
+    normal: TranslationKey;
+    exPlus: TranslationKey;
+    apPlus: TranslationKey;
   };
 }
 

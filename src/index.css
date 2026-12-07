@@ -466,13 +466,12 @@ canvas {
   position: absolute;
   top: 5vh;
   left: 50%;
-  width: min(42rem, calc(100vw - 2.5rem));
+  width: clamp(180px, 22vw, 260px);
   transform: translateX(-50%);
   transition: left 1s ease-in-out, transform 1s ease-in-out, opacity 300ms ease;
 }
 .tutorial-cal-copy[data-docked='true'] {
   left: max(0.75rem, env(safe-area-inset-left));
-  width: clamp(180px, 22vw, 260px);
   max-height: calc(95vh - 1rem);
   overflow-x: hidden;
   overflow-y: auto;

@@ -1,7 +1,9 @@
 import { BUILTIN_LC1_TEXTS, BUILTIN_TRACK_IDS } from './builtin';
 import { decodeLc1 } from '../formats/lc1';
 import type { ChartData } from '../types/game';
-import { DEMO_CHARTS as SHARED_DEMO_CHARTS } from '../shared/demoCharts';
+// 新手教程谱面：由 TUTORIAL_DEFINITION 程序化组装，并入 Built-in 目录供普通启动使用。
+import { createTutorialChart } from '../utils/tutorialChart';
+
 
 const decoded: Record<string, ChartData> = {};
 for (const id of BUILTIN_TRACK_IDS) {
@@ -14,5 +16,7 @@ export const DEMO_CHARTS: Record<string, ChartData> = {
   'neon-cyberspace': decoded['neon-cyberspace'],
   'nebula-drift': decoded['nebula-drift'],
   'cinder-to-crystal': decoded['cinder-to-crystal'],
-  'event-showcase': SHARED_DEMO_CHARTS['event-showcase'] as unknown as ChartData,
+  // 新手教程谱面并入 Built-in：song id='tutorial'，普通启动绕开引导流程。
+  'tutorial': createTutorialChart(),
+
 };

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { TUTORIAL_DEFINITION } from './tutorialDefinition';
 import { TypewriterText } from './TypewriterText';
 import { playCueChime } from './tutorialAudio';
+import { useI18n } from '../i18n';
 
 type IntroStage = 'welcome' | 'title' | 'subtitle' | 'leaving';
 
@@ -18,6 +19,7 @@ export const IntroCinematic: React.FC<IntroCinematicProps> = ({
 }) => {
   const [stage, setStage] = useState<IntroStage>('welcome');
   const [subtitleDone, setSubtitleDone] = useState(false);
+  const { t } = useI18n();
   const { intro } = TUTORIAL_DEFINITION;
   const timing = intro.timing;
 
@@ -61,7 +63,7 @@ export const IntroCinematic: React.FC<IntroCinematicProps> = ({
         <div className={`transition-all duration-500 ${stage === 'welcome' ? 'opacity-100' : 'opacity-0 -translate-y-4'}`}>
           {stage === 'welcome' && (
             <TypewriterText
-              text={intro.eyebrow}
+              text={t(intro.eyebrow)}
               speed={timing.typeSpeed}
               holdMs={timing.welcomeHoldMs}
               onDone={() => setStage('title')}
@@ -78,11 +80,11 @@ export const IntroCinematic: React.FC<IntroCinematicProps> = ({
           </div>
         </div>
 
-        <div className={`absolute inset-x-0 top-[58%] transition-all duration-500 ${stage === 'subtitle' || stage === 'leaving' ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'}`}>
+        <div className={`absolute inset-0 flex flex-col items-center justify-center transition-all duration-500 ${stage === 'subtitle' || stage === 'leaving' ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'}`}>
           {stage === 'subtitle' && (
             <TypewriterText
               key="calibration-lead"
-              text={intro.subtitle}
+              text={t(intro.subtitle)}
               speed={timing.typeSpeed}
               startDelayMs={250}
               holdMs={timing.subtitleHoldMs}
@@ -93,7 +95,7 @@ export const IntroCinematic: React.FC<IntroCinematicProps> = ({
           )}
           {stage === 'leaving' && (
             <p className="mx-auto max-w-xl text-[clamp(1rem,2.2vw,1.25rem)] font-medium leading-relaxed text-white/75">
-              {intro.subtitle}
+              {t(intro.subtitle)}
             </p>
           )}
         </div>

@@ -91,7 +91,7 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
 
   return (
     <div
-      className={`absolute inset-0 z-10 pointer-events-none transition-opacity duration-300 ${
+      className={`absolute inset-0 pointer-events-none transition-opacity duration-300 ${
         p.transitionPhase === 'fade-out' ? 'opacity-0' : 'opacity-100'
       }`}
       style={pal.hudCssVars}
@@ -213,7 +213,7 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
 
       {/* Dark Pause Overlay with Action Cards */}
       {p.gameState === 'paused' && p.countdownVal === null && !p.tutorialRetryOpen && (
-        <div className="absolute inset-0 z-30 flex flex-col items-center justify-center pointer-events-auto">
+        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center pointer-events-auto">
           <div aria-hidden className="absolute inset-0 bg-black/65 backdrop-blur-md" />
           <div
             className="glass-panel-strong relative text-center max-w-sm w-full p-6 rounded-3xl animate-in zoom-in-95 duration-200"

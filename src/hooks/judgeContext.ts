@@ -10,6 +10,7 @@ import type {
 import type { SceneGroups } from '../scenes/sceneGroups';
 import type { RingPt } from '../systems/geometry';
 import type { PreparedNote } from '../utils/chartRuntime';
+import type { MultiDragUnit } from '../utils/editorCoords';
 // SlideRt 在 GameCanvas 中定义（与 slide 运行态绑定），此处仅作类型引用。
 import type { SlideRt } from '../components/GameCanvas';
 
@@ -93,9 +94,13 @@ export interface JudgeSystemContext {
   isPausedRef: MutableRefObject<boolean>;
   gameTimeRef: MutableRefObject<number>;
   activeToolRef: MutableRefObject<string | undefined>;
-  onPlaceEditorNoteRef: MutableRefObject<((x: number, y: number) => void) | undefined>;
+  onPlaceEditorNoteRef: MutableRefObject<((x: number, y: number, beat?: number) => void) | undefined>;
   onSelectEditorNoteRef: MutableRefObject<((id: string | null) => void) | undefined>;
   isDraggingRef: MutableRefObject<boolean>;
+  isMultiSelectRef: MutableRefObject<boolean>;
+  multiDragUnitsRef: MutableRefObject<MultiDragUnit[] | null>;
+  multiDragGrabIdRef: MutableRefObject<string | null>;
+  clickSelectedRef: MutableRefObject<boolean>;
 
   // —— 模块级 helper（值引用）——
   getAllNodes: (note: PreparedNote) => Array<{
@@ -118,6 +123,8 @@ export interface JudgeSystemContext {
    * `childIdx`（1-based，与 id 后缀一致）取各自坐标。未提供时退回 getEffectivePos。
    */
   getLandingPos?: (note: PreparedNote, childIdx?: number) => { x: number; y: number };
+  /** 落位角度（含 slide 子节点与图层角度偏移），用于命中特效方向。 */
+  getLandingAngle?: (note: PreparedNote, childIdx?: number) => number;
   /**
    * 音符的**有效音符色**：note.color → 图层色（就近继承 / 图层内 note_color_change 事件）
    * → 全局 noteColor。未提供时退回旧的全局单值链。
@@ -140,4 +147,8 @@ export interface JudgeSystemContext {
   pickProj: (nt: NoteType) => THREE.Texture | undefined;
   projSize: (nt: NoteType) => number;
   chartTimeToBeat: (tSec: number) => number;
+  /** 将判定面指针沿相机射线重映射到指定音符深度平面。 */
+  pointerAtDepth: (x: number, y: number, z: number) => { x: number; y: number };
+  /** 音符（或 slide 子节点）在指定时间的深度 z，按所属图层时间轴计算。 */
+  noteDepthAt: (note: PreparedNote, timeSec: number) => number;
 }

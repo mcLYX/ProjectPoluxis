@@ -21,18 +21,21 @@ import {
 export type BuiltinDynamicCoverId =
   | 'neon-cyberspace'
   | 'nebula-drift'
-  | 'cinder-to-crystal';
+  | 'cinder-to-crystal'
+  | 'tutorial';
 
 const BUILTIN_COVER_IDS = new Set<string>([
   'neon-cyberspace',
   'nebula-drift',
   'cinder-to-crystal',
+  'tutorial',
 ]);
 
 const BUILTIN_SHORT_ID_MAP: Record<string, BuiltinDynamicCoverId> = {
   neon: 'neon-cyberspace',
   nebula: 'nebula-drift',
   cinder: 'cinder-to-crystal',
+  tutorial: 'tutorial',
 };
 
 export function isBuiltinDynamicCoverId(
@@ -392,6 +395,43 @@ function createRadialGlowSprite(
   return c;
 }
 
+/** 预烘焙一条从透明尾端到亮头端的连续渐变光轨，避免每帧 createLinearGradient。 */
+function createStreakSprite(tailCol: Rgb, headCol: Rgb, size = 64, height = 8): HTMLCanvasElement {
+  const c = makeOffscreenCanvas(size, height, true);
+  const gCtx = c.getContext('2d');
+  if (!gCtx) return c;
+  const grad = gCtx.createLinearGradient(0, 0, size, 0);
+  grad.addColorStop(0, rgbaStr(tailCol, 0));
+  grad.addColorStop(0.26, rgbaStr(tailCol, 0.38));
+  grad.addColorStop(0.68, rgbaStr(lerpRgb(tailCol, headCol, 0.62), 0.74));
+  grad.addColorStop(1, rgbaStr(headCol, 1));
+  gCtx.fillStyle = grad;
+  gCtx.fillRect(0, 0, size, height);
+  return c;
+}
+
+/** 沿任意方向拉伸预烘焙光轨；一条光轨一次 drawImage，颜色/透明度全程连续。 */
+function drawStreakSprite(
+  ctx: CanvasRenderingContext2D,
+  sprite: HTMLCanvasElement,
+  tail: { x: number; y: number },
+  head: { x: number; y: number },
+  width: number,
+  alpha: number,
+): void {
+  if (alpha <= 0.02) return;
+  const dx = head.x - tail.x;
+  const dy = head.y - tail.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 0.5) return;
+  ctx.save();
+  ctx.translate(tail.x, tail.y);
+  ctx.rotate(Math.atan2(dy, dx));
+  ctx.globalAlpha = Math.min(1, alpha);
+  ctx.drawImage(sprite, 0, -width * 0.5, len, width);
+  ctx.restore();
+}
+
 interface NeonSceneCache {
   key: string;
   backdrop: HTMLCanvasElement; // skyGrad + horizonGlow + roadBg (不透明底层)
@@ -400,6 +440,7 @@ interface NeonSceneCache {
   farSkyMid: HTMLCanvasElement; // backVeil + 14 栋中远层建筑群 (宽 ART_W + 24)
   haloSprites: HTMLCanvasElement[]; // tonePalette 7 色路面倒影贴图
   roadLineGrads: CanvasGradient[]; // 6 条固定道路导光线渐变
+  streakSprites: Record<'main' | 'ice' | 'magenta' | 'amber', HTMLCanvasElement>;
 }
 
 interface NebulaSceneCache {
@@ -422,6 +463,7 @@ interface CinderSceneCache {
   sparkleIceSprite: HTMLCanvasElement; // 钻石星芒晕 (冰蓝)
   sparkleVioletSprite: HTMLCanvasElement; // 钻石星芒晕 (棱镜紫)
   sparkleWhiteSprite: HTMLCanvasElement; // 钻石星芒晕 (纯白)
+  sparkSprites: Record<'gold' | 'orange' | 'ember', HTMLCanvasElement[]>; // 火星连续渐变光轨（4 档结晶化）
 }
 
 // ==================== 场景 1：Neon Cyberspace（无尽青色霓虹赛博城市缓慢穿梭） ====================
@@ -595,7 +637,14 @@ function buildNeonSceneCache(
     return lg;
   });
 
-  return { key, backdrop, lowerMist, farSkyBack, farSkyMid, haloSprites, roadLineGrads };
+  const streakSprites = {
+    main: createStreakSprite(cyanMain, lerpRgb(cyanMain, WHITE, 0.45)),
+    ice: createStreakSprite(cyanIce, lerpRgb(cyanIce, WHITE, 0.45)),
+    magenta: createStreakSprite(neonMagenta, lerpRgb(neonMagenta, WHITE, 0.45)),
+    amber: createStreakSprite(neonAmber, lerpRgb(neonAmber, WHITE, 0.45)),
+  };
+
+  return { key, backdrop, lowerMist, farSkyBack, farSkyMid, haloSprites, roadLineGrads, streakSprites };
 }
 
 function renderNeonCyberspaceScene(
@@ -741,23 +790,19 @@ function renderNeonCyberspaceScene(
     const pT = p3({ x: lx, y: roadY - 0.04, z: zTail });
     const fade = smoothstep(45, 14, zHead) * smoothstep(1.0, 2.6, zHead);
     if (fade <= 0.02) continue;
-    const col =
-      k === 2 ? neonMagenta : k === 9 ? neonAmber : goingAway ? cyanIce : cyanMain;
-    const headCol = lerpRgb(col, WHITE, 0.45);
-    const midX = (pT.x + pH.x) * 0.5;
-    const midY = (pT.y + pH.y) * 0.5;
-    ctx.lineWidth = Math.max(1.0, Math.min(2.8, pH.scale * 0.042));
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = rgbaStr(col, 0.32 * fade);
-    ctx.beginPath();
-    ctx.moveTo(pT.x, pT.y);
-    ctx.lineTo(midX, midY);
-    ctx.stroke();
-    ctx.strokeStyle = rgbaStr(headCol, 0.85 * fade);
-    ctx.beginPath();
-    ctx.moveTo(midX, midY);
-    ctx.lineTo(pH.x, pH.y);
-    ctx.stroke();
+    const sprite =
+      k === 2 ? cache.streakSprites.magenta
+        : k === 9 ? cache.streakSprites.amber
+          : goingAway ? cache.streakSprites.ice
+            : cache.streakSprites.main;
+    drawStreakSprite(
+      ctx,
+      sprite,
+      pT,
+      pH,
+      Math.max(1.0, Math.min(2.8, pH.scale * 0.042)),
+      fade,
+    );
   }
   ctx.lineCap = 'butt';
 
@@ -1646,6 +1691,7 @@ function buildCinderSceneCache(accent: Rgb, dpr: number): CinderSceneCache {
   const key = `${accent.r},${accent.g},${accent.b}:${dpr}`;
   const emberAccent = accent;
   const moltenOrange: Rgb = { r: 255, g: 122, b: 42 };
+  const sparkGold: Rgb = { r: 253, g: 224, b: 71 };
   const diamondIce: Rgb = { r: 186, g: 230, b: 253 };
   const diamondCyan: Rgb = { r: 56, g: 189, b: 248 };
   const prismViolet: Rgb = { r: 216, g: 180, b: 254 };
@@ -1708,6 +1754,17 @@ function buildCinderSceneCache(accent: Rgb, dpr: number): CinderSceneCache {
   const sparkleVioletSprite = createRadialGlowSprite(WHITE, 1, prismViolet, 0.55, 64);
   const sparkleWhiteSprite = createRadialGlowSprite(WHITE, 1, WHITE, 0.55, 64);
 
+  const makeSparkSprites = (base: Rgb) =>
+    Array.from({ length: 4 }, (_, i) => {
+      const col = lerpRgb(base, diamondIce, (i / 3) * 0.85);
+      return createStreakSprite(col, lerpRgb(col, WHITE, 0.42));
+    });
+  const sparkSprites = {
+    gold: makeSparkSprites(sparkGold),
+    orange: makeSparkSprites(moltenOrange),
+    ember: makeSparkSprites(emberAccent),
+  };
+
   return {
     key,
     backdrop,
@@ -1716,6 +1773,7 @@ function buildCinderSceneCache(accent: Rgb, dpr: number): CinderSceneCache {
     sparkleIceSprite,
     sparkleVioletSprite,
     sparkleWhiteSprite,
+    sparkSprites,
   };
 }
 
@@ -1730,7 +1788,6 @@ function renderCinderToCrystalScene(
 
   // 配色围绕曲目强调色（#ff4d2d 炽红焦炭）与远方闪耀冰白钻石形成冷暖远近对比
   const emberAccent = accent; // #ff4d2d
-  const moltenOrange: Rgb = { r: 255, g: 122, b: 42 };
   const sparkGold: Rgb = { r: 253, g: 224, b: 71 };
   const deepCharcoal: Rgb = { r: 22, g: 10, b: 9 };
   const diamondIce: Rgb = { r: 186, g: 230, b: 253 };
@@ -1970,23 +2027,16 @@ function renderCinderToCrystalScene(
     const fade = smoothstep(0.0, 0.08, u) * smoothstep(1.0, 0.84, u);
     if (fade <= 0.02) continue;
     const crystalShift = smoothstep(0.62, 0.96, u);
-    const baseCol = i % 3 === 0 ? sparkGold : i % 2 === 0 ? moltenOrange : emberAccent;
-    const col = lerpRgb(baseCol, diamondIce, crystalShift * 0.85);
-
-    const midX = (pTail.x + pHead.x) * 0.5;
-    const midY = (pTail.y + pHead.y) * 0.5;
-    ctx.lineWidth = Math.max(0.9, Math.min(2.6, pHead.scale * 0.022));
-    ctx.strokeStyle = rgbaStr(col, 0.36 * fade);
-    ctx.beginPath();
-    ctx.moveTo(pTail.x, pTail.y);
-    ctx.lineTo(midX, midY);
-    ctx.stroke();
-
-    ctx.strokeStyle = rgbaStr(lerpRgb(col, WHITE, 0.42), 0.92 * fade);
-    ctx.beginPath();
-    ctx.moveTo(midX, midY);
-    ctx.lineTo(pHead.x, pHead.y);
-    ctx.stroke();
+    const sparkKey = i % 3 === 0 ? 'gold' : i % 2 === 0 ? 'orange' : 'ember';
+    const sprite = cache.sparkSprites[sparkKey][Math.min(3, Math.round(crystalShift * 3))];
+    drawStreakSprite(
+      ctx,
+      sprite,
+      pTail,
+      pHead,
+      Math.max(0.9, Math.min(2.6, pHead.scale * 0.022)),
+      fade,
+    );
 
     const hr = Math.max(0.75, Math.min(2.0, pHead.scale * 0.015));
     sparkHeadPts.push(pHead.x, pHead.y, hr);
@@ -2094,18 +2144,246 @@ function renderCinderToCrystalScene(
   }
 }
 
+// ==================== 场景 4：Tutorial（三种音符门 + 顺序引导） ====================
+
+interface TutorialSceneCache {
+  key: string;
+  backdrop: HTMLCanvasElement;
+  glowSprite: HTMLCanvasElement;
+}
+
+const TUTORIAL_VP = { x: ART_W * 0.5, y: 252, fov: 260 };
+const TUTORIAL_GATES = [
+  { type: 'tap', c: { x: -1.95, y: 1.35, z: 3.1 }, r: 1.30 },
+  { type: 'touch', c: { x: -0.05, y: 0.05, z: 6.4 }, r: 1.05 },
+  { type: 'slide', c: { x: 1.65, y: -0.85, z: 10.4 }, r: 0.86 },
+] as const;
+
+function tutorialGatePoints(
+  type: 'tap' | 'touch' | 'slide',
+  cx: number,
+  cy: number,
+  r: number,
+): Array<{ x: number; y: number }> {
+  if (type === 'tap') {
+    return [
+      { x: cx - r, y: cy - r },
+      { x: cx + r, y: cy - r },
+      { x: cx + r, y: cy + r },
+      { x: cx - r, y: cy + r },
+    ];
+  }
+  if (type === 'slide') {
+    return [
+      { x: cx, y: cy - r },
+      { x: cx + r, y: cy },
+      { x: cx, y: cy + r },
+      { x: cx - r, y: cy },
+    ];
+  }
+  return Array.from({ length: 24 }, (_, i) => {
+    const a = (i / 24) * TAU;
+    return { x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r };
+  });
+}
+
+function buildTutorialSceneCache(accent: Rgb, dpr: number): TutorialSceneCache {
+  const key = `${accent.r},${accent.g},${accent.b}:${dpr}`;
+  const backdrop = makeOffscreenCanvas(Math.round(ART_W * dpr), Math.round(ART_H * dpr), false);
+  const bCtx = backdrop.getContext('2d', { alpha: false });
+  if (bCtx) {
+    bCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const bg = bCtx.createLinearGradient(0, 0, ART_W, ART_H);
+    bg.addColorStop(0, '#020a14');
+    bg.addColorStop(0.48, '#061827');
+    bg.addColorStop(1, '#080d1f');
+    bCtx.fillStyle = bg;
+    bCtx.fillRect(0, 0, ART_W, ART_H);
+
+    const vanish = bCtx.createRadialGradient(
+      TUTORIAL_VP.x, TUTORIAL_VP.y, 8,
+      TUTORIAL_VP.x, TUTORIAL_VP.y, 330,
+    );
+    vanish.addColorStop(0, rgbaStr(accent, 0.24));
+    vanish.addColorStop(0.42, rgbaStr(accent, 0.08));
+    vanish.addColorStop(1, 'rgba(2,10,20,0)');
+    bCtx.fillStyle = vanish;
+    bCtx.fillRect(0, 0, ART_W, ART_H);
+
+    const fog = bCtx.createLinearGradient(0, ART_H * 0.38, 0, ART_H);
+    fog.addColorStop(0, 'rgba(2,10,20,0)');
+    fog.addColorStop(0.52, rgbaStr(lerpRgb({ r: 3, g: 16, b: 28 }, accent, 0.18), 0.18));
+    fog.addColorStop(1, 'rgba(2,7,14,0.55)');
+    bCtx.fillStyle = fog;
+    bCtx.fillRect(0, ART_H * 0.38, ART_W, ART_H * 0.62);
+
+    for (let i = 0; i < 5; i++) {
+      const cx = 70 + hash01(i * 13 + 1) * 300;
+      const cy = 90 + hash01(i * 13 + 2) * 360;
+      const rad = 90 + hash01(i * 13 + 3) * 150;
+      const cloud = bCtx.createRadialGradient(cx, cy, 4, cx, cy, rad);
+      cloud.addColorStop(0, rgbaStr(accent, 0.055));
+      cloud.addColorStop(1, 'rgba(4,12,24,0)');
+      bCtx.fillStyle = cloud;
+      bCtx.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+    }
+  }
+  const glowSprite = createRadialGlowSprite(accent, 0.68, lerpRgb(accent, WHITE, 0.72), 0.26, 96);
+  return { key, backdrop, glowSprite };
+}
+
+function renderTutorialCover(
+  ctx: CanvasRenderingContext2D,
+  accent: Rgb,
+  tLoop: number,
+  awake: number,
+  cache: TutorialSceneCache,
+): void {
+  const e = smoothstep(0, 1, awake);
+  const theta = tLoop * TAU;
+  const ice = lerpRgb(accent, WHITE, 0.58);
+  const camX = Math.sin(theta) * 0.11 * e;
+  const camY = Math.cos(theta * 1.3) * 0.065 * e;
+  const p3 = (v: Vec3) =>
+    projectPoint(v, TUTORIAL_VP.x, TUTORIAL_VP.y, TUTORIAL_VP.fov, 0, camX, camY);
+
+  ctx.drawImage(cache.backdrop, 0, 0, ART_W, ART_H);
+
+  const phase = (tLoop * 3) % 3;
+  const active = Math.floor(phase) % TUTORIAL_GATES.length;
+  const local = phase - Math.floor(phase);
+  const projected = TUTORIAL_GATES.map((g) => p3(g.c));
+
+  // 穿过三道门的光路：低亮、连续，避免线框感。
+  drawNeonTube(
+    ctx,
+    projected,
+    accent,
+    Math.max(1.1, 2.1 * e),
+    0.18 + 0.10 * e,
+    false,
+  );
+
+  for (let i = TUTORIAL_GATES.length - 1; i >= 0; i--) {
+    const gate = TUTORIAL_GATES[i];
+    const p = projected[i];
+    const isActive = i === active;
+    const pulse = isActive ? 0.82 + 0.18 * Math.sin(local * Math.PI) : 0.34;
+    const r = gate.r * p.scale * (isActive ? 1 + 0.04 * e * Math.sin(theta * 3) : 1);
+    const front = tutorialGatePoints(gate.type, p.x, p.y, r);
+
+    const backWorld = p3({ x: gate.c.x, y: gate.c.y, z: gate.c.z + 0.9 });
+    const backR = gate.r * backWorld.scale;
+    const back = tutorialGatePoints(gate.type, backWorld.x, backWorld.y, backR);
+
+    // 纵深厚度：正面框向消逝点方向的背框与连接棱。
+    const depthAlpha = (isActive ? 0.28 : 0.12) * (0.65 + 0.35 * e);
+    ctx.strokeStyle = rgbaStr(accent, depthAlpha);
+    ctx.lineWidth = Math.max(0.7, Math.min(1.4, p.scale * 0.012));
+    ctx.beginPath();
+    for (let j = 0; j < front.length; j++) {
+      ctx.moveTo(front[j].x, front[j].y);
+      ctx.lineTo(back[j].x, back[j].y);
+    }
+    ctx.stroke();
+    drawNeonTube(ctx, back, accent, Math.max(0.7, 1.2 * e), depthAlpha * 0.9, true);
+
+    const glowR = r * (isActive ? 2.0 : 1.35);
+    const prevAlpha = ctx.globalAlpha;
+    ctx.globalAlpha = Math.min(1, pulse * (0.55 + 0.45 * e));
+    ctx.drawImage(cache.glowSprite, p.x - glowR, p.y - glowR, glowR * 2, glowR * 2);
+    ctx.globalAlpha = prevAlpha;
+
+    // 门内暗面，拉开前框与背框的空间距离。
+    tracePoly(ctx, front);
+    ctx.fillStyle = rgbaStr({ r: 3, g: 10, b: 20 }, isActive ? 0.72 : 0.58);
+    ctx.fill();
+
+    const frameCol = isActive ? lerpRgb(accent, WHITE, 0.38) : lerpRgb(accent, { r: 8, g: 28, b: 46 }, 0.58);
+    drawNeonTube(
+      ctx,
+      front,
+      frameCol,
+      Math.max(1.1, Math.min(3.0, p.scale * 0.032)) * (isActive ? 1.15 : 0.9),
+      (isActive ? 0.96 : 0.50) * (0.72 + 0.28 * e),
+      true,
+    );
+
+    // 内侧同形缩一圈，增加全息门的层次，不做图标式填充。
+    const inner = tutorialGatePoints(gate.type, p.x, p.y, r * 0.62);
+    drawNeonTube(
+      ctx,
+      inner,
+      ice,
+      Math.max(0.7, 1.0 * e),
+      (isActive ? 0.30 : 0.10) * (0.6 + 0.4 * e),
+      true,
+    );
+  }
+
+  // 引导光点：沿门中心的世界坐标路径运动，带短尾迹。
+  const fromGate = TUTORIAL_GATES[(active + TUTORIAL_GATES.length - 1) % TUTORIAL_GATES.length];
+  const toGate = TUTORIAL_GATES[active];
+  const move = smoothstep(0, 1, local);
+  const guideWorld = {
+    x: fromGate.c.x + (toGate.c.x - fromGate.c.x) * move,
+    y: fromGate.c.y + (toGate.c.y - fromGate.c.y) * move + Math.sin(move * Math.PI) * 0.22,
+    z: fromGate.c.z + (toGate.c.z - fromGate.c.z) * move,
+  };
+  const guide = p3(guideWorld);
+  for (let i = 7; i >= 0; i--) {
+    const back = Math.max(0, move - i * 0.045);
+    const trailWorld = {
+      x: fromGate.c.x + (toGate.c.x - fromGate.c.x) * back,
+      y: fromGate.c.y + (toGate.c.y - fromGate.c.y) * back + Math.sin(back * Math.PI) * 0.22,
+      z: fromGate.c.z + (toGate.c.z - fromGate.c.z) * back,
+    };
+    const tp = p3(trailWorld);
+    const a = (1 - i / 8) * 0.32 * e;
+    ctx.fillStyle = rgbaStr(i % 2 === 0 ? WHITE : ice, a);
+    ctx.beginPath();
+    ctx.arc(tp.x, tp.y, Math.max(1.0, 3.4 * (1 - i / 9) * e), 0, TAU);
+    ctx.fill();
+  }
+  const guideR = Math.max(3.5, 0.18 * guide.scale);
+  const prevAlpha = ctx.globalAlpha;
+  ctx.globalAlpha = 0.65 + 0.3 * e;
+  ctx.drawImage(cache.glowSprite, guide.x - guideR * 2.6, guide.y - guideR * 2.6, guideR * 5.2, guideR * 5.2);
+  ctx.globalAlpha = prevAlpha;
+  ctx.fillStyle = rgbaStr(WHITE, 0.94);
+  ctx.beginPath();
+  ctx.arc(guide.x, guide.y, Math.max(1.8, guideR * 0.44), 0, TAU);
+  ctx.fill();
+
+  for (let i = 0; i < 18; i++) {
+    const u = (hash01(i * 17 + 1) + tLoop * (0.30 + 0.22 * e)) % 1;
+    const p = p3({
+      x: (hash01(i * 17 + 2) - 0.5) * 6.8,
+      y: (hash01(i * 17 + 3) - 0.5) * 4.6,
+      z: 1.2 + u * 14,
+    });
+    const a = Math.sin(u * Math.PI) * 0.22 * (0.45 + 0.55 * e);
+    ctx.fillStyle = rgbaStr(i % 4 === 0 ? WHITE : ice, a);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, Math.max(0.7, p.scale * 0.009), 0, TAU);
+    ctx.fill();
+  }
+}
+
 // ==================== React 组件封装（零闪烁固定画幅 + 展开慢→快 / 收起快→慢平滑状态机） ====================
 
 const LOOP_SECONDS: Record<BuiltinDynamicCoverId, number> = {
   'neon-cyberspace': 16,
   'nebula-drift': 12,
   'cinder-to-crystal': 12,
+  tutorial: 6,
 };
 
 // 模块级场景离屏缓存（按 trackId + accent + dpr 复用，避免页面切换/重挂载时重复烘焙）
 let sharedNeonCache: NeonSceneCache | null = null;
 let sharedNebulaCache: NebulaSceneCache | null = null;
 let sharedCinderCache: CinderSceneCache | null = null;
+let sharedTutorialCache: TutorialSceneCache | null = null;
 
 export const BuiltinDynamicCover: React.FC<BuiltinDynamicCoverProps> = ({
   trackId,
@@ -2166,6 +2444,11 @@ export const BuiltinDynamicCover: React.FC<BuiltinDynamicCoverProps> = ({
           sharedNebulaCache = buildNebulaSceneCache(col, dpr);
         }
         renderNebulaDriftScene(ctx, col, tLoop, awake, sharedNebulaCache);
+      } else if (trackId === 'tutorial') {
+        if (!sharedTutorialCache || sharedTutorialCache.key !== cacheKey) {
+          sharedTutorialCache = buildTutorialSceneCache(col, dpr);
+        }
+        renderTutorialCover(ctx, col, tLoop, awake, sharedTutorialCache);
       } else {
         if (!sharedCinderCache || sharedCinderCache.key !== cacheKey) {
           sharedCinderCache = buildCinderSceneCache(col, dpr);

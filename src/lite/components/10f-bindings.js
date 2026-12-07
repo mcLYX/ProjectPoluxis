@@ -193,7 +193,7 @@
   });
 
   /* === 8. Demo charts ===
-   * Provided by the inlined shared module src/shared/demoCharts.ts (single source
-   * of truth, also used by the full app — including the "event-showcase" chart
-   * that used to be missing here). Do NOT keep a copy in this file. */
+   * Provided by the inlined DEMO_CHARTS override in 06a-neonsynth.js: the
+   * 3 decoded NeonSynth charts plus the generated Tutorial chart. Do NOT keep
+   * a copy in this file. */
 

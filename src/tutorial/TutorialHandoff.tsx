@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { TypewriterText } from './TypewriterText';
+import { useI18n } from '../i18n';
 
 interface TutorialHandoffProps {
   ready: boolean;
@@ -15,6 +16,7 @@ export const TutorialHandoff: React.FC<TutorialHandoffProps> = ({
   onPrepare,
   onComplete,
 }) => {
+  const { t } = useI18n();
   const [phase, setPhase] = useState<HandoffPhase>('fade-in');
   const [opaque, setOpaque] = useState(false);
   const [blackoutReady, setBlackoutReady] = useState(false);
@@ -62,7 +64,7 @@ export const TutorialHandoff: React.FC<TutorialHandoffProps> = ({
       />
       {phase !== 'fade-in' && (
         <TypewriterText
-          text="现在开始玩法教学！"
+          text={t('tutorial.handoff.text')}
           speed={72}
           holdMs={1000}
           onDone={() => setTextDone(true)}

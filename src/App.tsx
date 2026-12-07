@@ -55,6 +55,8 @@ import { accountStore } from './accountStore';
 import { globalAudio } from './audio/AudioManager';
 import { AnswerSoundScheduler, isAnswerSoundEnabled, setAnswerSoundEnabled, useAnswerSound } from './utils/answerSound';
 import { getJudgeOffsetMs, setJudgeOffsetMs, useJudgeOffsetMs } from './utils/judgeOffset';
+// 失焦后暂停开关：模块级 focusPause store；App 仅读取 getter 判定是否自动暂停。
+import { isFocusPauseEnabled } from './utils/focusPause';
 import { setActiveJudgeMode } from './utils/scoring';
 import { applyFlipModToChart, getEffectiveMods, isModsRanked, modsStore, useMods } from './modsStore';
 import { useI18n } from './i18n';
@@ -1373,13 +1375,6 @@ export function App() {
     maybeStartAudio();
   }, [maybeStartAudio, startPendingAudio]);
 
-  const handleOnboardingStartCalibrationOnly = useCallback(() => {
-    onboardingShouldEnterTutorialRef.current = false;
-    setOnboardingStep('calibrating');
-    handleStartVisualSettings();
-    handleStartWizard();
-  }, [handleStartVisualSettings, handleStartWizard]);
-
   const handleOnboardingSkip = useCallback(() => {
     markOnboardingCompleted();
     onboardingShouldEnterTutorialRef.current = false;
@@ -1690,13 +1685,15 @@ export function App() {
       .catch(() => {});
   }, []);
 
-  // 网页失焦 / 切到后台时自动暂停游戏。仅当游戏进行中（gameState==='playing'）
-  // 生效：暂停浮层已显示、在菜单、编辑器或曲终阶段都不会触发。pauseGame 本身
-  // 幂等，visibilitychange 与 blur 同时触发时第二次调用直接返回，不会误开恢复倒计时。
+  // 网页失焦 / 切到后台时自动暂停游戏。受「设置-游戏」里的「失焦后暂停」开关控制：
+  // 勾选（默认）时失焦自动暂停；取消勾选后失焦不再触发暂停，游玩继续。仅当游戏进行中
+  // （gameState==='playing'）生效：暂停浮层已显示、在菜单、编辑器或曲终阶段都不会触发。
+  // 开关值在事件触发时实时读取（模块级 store），取消/勾选即时生效，无需 App 重渲染。
+  // pauseGame 本身幂等，visibilitychange 与 blur 同时触发时第二次调用直接返回。
   // 注意这里刻意**只暂停不恢复**——回到前台需玩家手动点"继续"（与常规游戏手感一致）。
   useEffect(() => {
-    const onVisibility = () => { if (document.hidden && !isVisualSettingsModeRef.current) pauseGame(); };
-    const onBlur = () => { if (!isVisualSettingsModeRef.current) pauseGame(); };
+    const onVisibility = () => { if (document.hidden && isFocusPauseEnabled() && !isVisualSettingsModeRef.current) pauseGame(); };
+    const onBlur = () => { if (isFocusPauseEnabled() && !isVisualSettingsModeRef.current) pauseGame(); };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('blur', onBlur);
     return () => {
@@ -2276,7 +2273,6 @@ export function App() {
       {onboardingStep === 'welcome' && gameState === 'menu' && (
         <OnboardingModal
           onStartFullGuide={handleOnboardingStartFullGuide}
-          onStartCalibrationOnly={handleOnboardingStartCalibrationOnly}
           onSkip={handleOnboardingSkip}
         />
       )}

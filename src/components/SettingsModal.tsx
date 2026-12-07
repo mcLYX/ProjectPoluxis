@@ -24,6 +24,8 @@ import {
   setJudgeOffsetMs,
   useJudgeOffsetMs,
 } from '../utils/judgeOffset';
+// 失焦后暂停开关：模块级 focusPause store（与 answerSound/judgeOffset 同范式），默认勾选。
+import { setFocusPauseEnabled, useFocusPause } from '../utils/focusPause';
 import { BG_THEMES, setBgTheme, useBgTheme } from '../themeStore';
 
 /** 自定义档位下的单项开关（抗锯齿 / Bloom / 粒子）。 */
@@ -133,6 +135,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const useAnswerSoundFlag = useAnswerSound();
   const judgeOffsetMs = useJudgeOffsetMs();
   const selectedThemeId = useBgTheme();
+  const focusPauseFlag = useFocusPause();
   /* 默认落在「游戏」页：这里放的是每次上手都要动的那几项（延迟调整 / 流速 /
      判定辅助）。玩家打开设置的第一需求通常不在图形页。 */
   const [tab, setTab] = useState<SettingsTab>('game');
@@ -461,6 +464,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </label>
         <p className="text-[11px] text-white/50 leading-relaxed">
           {t('settings.disableExtraContentHint')}
+        </p>
+      </section>
+
+      {/* 失焦后暂停：默认勾选；取消勾选后网页失焦（切后台 / 点外部区域）不再自动暂停游戏。 */}
+      <section className="space-y-1.5">
+        <label className="flex items-center gap-2 text-sm font-bold text-cyan-300 cursor-pointer select-none">
+          <input type="checkbox" checked={focusPauseFlag} onChange={(e) => setFocusPauseEnabled(e.target.checked)} className="w-4 h-4 rounded border-white/30 bg-white/10 focus:outline-none cursor-pointer" />
+          {t('settings.focusPause')}
+        </label>
+        <p className="text-[11px] text-white/50 leading-relaxed">
+          {t('settings.focusPauseHint')}
         </p>
       </section>
     </div>

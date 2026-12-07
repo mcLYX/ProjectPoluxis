@@ -45,7 +45,9 @@ function resolveScore(idOrTitle: string): ScoreFile | undefined {
     || normalizeKey(item.score.meta.title) === needle
     || normalizeKey(item.score.meta.theme) === needle);
   if (entry) return entry.score;
-  if (needle === 'tutorialtrance' || needle === 'poluxistutorialtrance') {
+  // 内置谱面目录里的教程曲 id 是 'tutorial'（embedded://tutorial），
+  // 而系统乐句 id 是 'tutorial-trance'；卡片预览必须识别这个别名，否则会回退。
+  if (needle === 'tutorial' || needle === 'tutorialtrance' || needle === 'poluxistutorialtrance') {
     return allScores['tutorial-trance'] as ScoreFile | undefined;
   }
   return undefined;
