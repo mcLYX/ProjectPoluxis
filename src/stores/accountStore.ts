@@ -11,8 +11,8 @@
  * 用户此前自定义的内容，而「已登录时禁止编辑」只需一个 `linked` 判定。
  */
 import { useSyncExternalStore } from 'react';
-import { safeStorage } from './utils/storage';
-import { deleteAvatarRef, isAvatarRef } from './utils/avatar';
+import { safeStorage } from '../utils/storage';
+import { deleteAvatarRef, isAvatarRef } from '../utils/avatar';
 
 const STORAGE_KEY = 'poluxis-account';
 

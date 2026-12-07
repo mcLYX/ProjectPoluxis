@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { editorLayoutStore, useEditorLayout } from '../editorLayoutStore';
+import { editorLayoutStore, useEditorLayout } from '../stores/editorLayoutStore';
 import { GlassDropdown } from './GlassDropdown';
 import { ChartData, NoteData, NoteType, SlideNodeData, NOTE_X_RANGE, NOTE_Y_RANGE, NoteTrigger, TriggerAction } from '../types/game';
 import { exportChartJson } from '../utils/chartParser';
@@ -31,8 +31,8 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { lintDsl } from '../utils/editorRules';
-import { useLiveDrag } from '../liveDragStore';
-import { playheadStore } from '../playheadStore';
+import { useLiveDrag } from '../stores/liveDragStore';
+import { playheadStore } from '../stores/playheadStore';
 import { EditorHeatScrubber } from './EditorHeatScrubber';
 import {
   SNAP_CHOICES,
@@ -78,33 +78,8 @@ import {
   ToolsSectionBody,
   ViewSectionBody,
 } from './editor/SidebarSections';
-
-export type EditorTool = 'select' | 'place-tap' | 'place-touch' | 'place-slide' | 'quick-create';
-
-export interface BatchSelection {
-  startBeat: number | null;
-  endBeat: number | null;
-}
-
-/** 2D 编辑器框选合并方式（仅多选模式下生效）。 */
-export type MarqueeMode = 'normal' | 'add' | 'subtract' | 'intersect';
-
-export type { BatchOp } from '../utils/batchOps';
-
-export interface QuickCreateDelta {
-  /** Tap to create (single note). */
-  taps?: Array<{ beat: number; x: number; y: number }>;
-  /** Touches to create (touch stream, one note per grid position). */
-  touches?: Array<{ beat: number; x: number; y: number }>;
-  /** Slide to create (one slide note, with beat-snapped head + nodes). */
-  slides?: Array<{
-    headBeat: number; headX: number; headY: number;
-    nodes: Array<{ beat: number; x: number; y: number }>;
-  }>;
-  /** When true, the caller should not select any newly-created notes nor pop
-   *  the floating edit panel (the user is mid-gesture / "playing through"). */
-  suppressSelection?: boolean;
-}
+import type { EditorTool, BatchSelection, MarqueeMode, QuickCreateDelta } from './editor/types';
+export type { EditorTool, BatchSelection, MarqueeMode, QuickCreateDelta, BatchOp };
 
 interface VisualChartEditorProps {
   chart: ChartData;

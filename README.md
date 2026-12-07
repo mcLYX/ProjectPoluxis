@@ -800,41 +800,34 @@ npm run preview   # 试听效果（需部署者已提供 /sounds 或依赖合成
 ```
 .
 ├── index.html              # 应用入口
-├── vite.config.ts          # 构建 / 部署配置（base、端口等）
+├── vite.config.ts          # 构建 / 部署配置（base、端口、排除私有内容等）
 ├── capacitor.config.ts     # 安卓打包配置
+├── scripts/                # Lite 单文件构建与打包辅助脚本（build-lite.mjs 等）
 ├── src/
-│   ├── App.tsx             # 顶层路由与状态
-│   ├── components/
-│   │   ├── GameCanvas.tsx      # 3D 游戏 / 快速制谱渲染
-│   │   ├── Editor2DCanvas.tsx  # 2D 编辑器画布
-│   │   ├── VisualChartEditor.tsx # 编辑器 UI 与手势
-│   │   ├── SongSelect.tsx      # 选歌界面
-│   │   ├── SettingsModal.tsx   # 设置（质量 / 皮肤 / 网络 / 语言 / 帮助）
-│   │   ├── SkinManager.tsx     # 皮肤导入 / 选择 / 删除
-│   │   ├── NetworkSettings.tsx # 在线谱面服务器管理
-│   │   ├── filemgr/            # 文件管理器（本地库 / ZIP 导入 / 服务器）
-│   │   └── ...
-│   ├── data/
-│   │   ├── demoCharts.ts       # 内置示范谱面（硬编码）
-│   │   ├── libraryStore.ts     # 本地谱面库（IndexedDB）读写 / 增删改 / 移动
-│   │   ├── zipImport.ts        # ZIP / 散文件谱面导入（fflate 解压）
-│   │   ├── onlineServers.ts    # 在线谱面服务器列表与切换
-│   │   ├── skinStore.ts        # 皮肤 ZIP 导入 / 贴图预加载
-│   │   └── beatmapLoader.ts    # 清单装配（内置+在线+本地）与谱面加载
-│   ├── utils/
-│   │   ├── chartParser.ts      # 谱面 JSON 解析 / 校验 / 导出
-│   │   └── editorRules.ts      # 编辑器“放置规则”DSL 解释器
-│   ├── lite/               # Lite 版模块化源（build:lite 拼成单文件 HTML，见上文「Lite 版与构建」）
-│   │   ├── components/*.js   # 按数字顺序拼接的共享作用域 IIFE
-│   │   ├── styles/          # base.css / ie9.css
-│   │   └── index.template.html
-│   └── audio/AudioManager.ts   # 音频与合成器音效
+│   ├── App.tsx             # 顶层路由与状态编排
+│   ├── stores/             # 跨组件状态（画质 / 主题 / Mod / 账号 / 选区 / 播放头等）
+│   ├── components/         # UI 与画布宿主（GameCanvas、Editor2DCanvas、SongSelect、editor/ 等）
+│   ├── renderers/          # 渲染层（three/ 3D 与 stageBg 舞台背景；canvas2d/ 2D 回退渲染）
+│   ├── systems/            # 纯判定、特效与快速制谱逻辑
+│   ├── hooks/              # 游玩会话、编辑器工程、判定与手势 Hooks
+│   ├── tutorial/           # 新手引导、音画校准、教学谱面与实时提示
+│   ├── formats/            # LC1 / LMS1 压缩谱面与编曲表达式编解码
+│   ├── shared/             # Full 版与 Lite 版共用的单源核心逻辑（ES5 兼容）
+│   ├── platform/           # 平台适配器与运行环境封装
+│   ├── audio/              # AudioManager、NeonSynth 合成器、BPM 检测与 Brainwave 自动写谱
+│   ├── data/               # 内置曲目（builtin/）、IndexedDB 本地库、ZIP 导入导出与清单加载
+│   ├── utils/              # 谱面解析（chartParser）、运行时调度与放置规则 DSL（editorRules）
+│   └── lite/               # Lite 版模块化源（build:lite 拼成单文件 HTML，见上文「Lite 版与构建」）
+│       ├── components/*.js # 按数字顺序拼接的共享作用域 IIFE
+│       ├── styles/         # base.css / ie9.css
+│       └── index.template.html
 ├── beatmaps/               # （可选）你的谱面 / 封面 / 音乐源目录，见上文
 ├── public/
-│   ├── beatmaps/           # update-beatmaps.mjs 生成的索引（构建时进 dist/）
-│   └── sounds/             # （可选）自定义 tap/touch/slide/ui.ogg 命中音效
+│   ├── beatmaps/           # （可选）update-beatmaps.mjs 生成的在线索引与外部谱面（不随 build 进 dist/，由部署者随服务器提供）
+│   ├── sounds/             # （可选）自定义 tap/touch/slide/ui 命中音效（同上，不进 dist/）
+│   └── lite/               # build:lite 生成的 Lite 单文件产物
 ├── update-beatmaps.mjs     # 扫描 beatmaps/ 生成 beatmaps.json 的脚本
-└── dist/                   # 构建产物（需自己build，部署用）
+└── dist/                   # 构建产物（需自己 build，部署用）
 ```
 
 > 运行所需的谱面、音频等「外部内容」为可选资源；缺失时由内置示范内容 / 合成器音效兜底。这些个人内容默认被 `.gitignore` 忽略，不会随仓库提交。

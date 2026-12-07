@@ -1,6 +1,6 @@
 import React from 'react';
 import { useI18n } from '../i18n';
-import type { CalibrationStep } from './CalibrationFlow';
+import type { CalibrationStep } from './types';
 import { CalibrationFooter } from './CalibrationFooter';
 
 interface CalibrationControlsProps {

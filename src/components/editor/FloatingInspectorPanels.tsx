@@ -1,7 +1,7 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { BoxSelect, Compass, Copy, Plus, RefreshCw, Trash2, X } from 'lucide-react';
-import { editorLayoutStore, useEditorLayout } from '../../editorLayoutStore';
+import { editorLayoutStore, useEditorLayout } from '../../stores/editorLayoutStore';
 import type {
   ChartData,
   LayerData,

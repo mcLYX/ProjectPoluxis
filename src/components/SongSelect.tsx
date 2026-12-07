@@ -7,7 +7,7 @@ import { AccountMenu } from './AccountMenu';
 import { ModsMenu } from './ModsMenu';
 import { ChartData, GameStats } from '../types/game';
 import type { ClearBadge } from '../utils/scoreStore';
-import type { ModsState } from '../modsStore';
+import type { ModsState } from '../stores/modsStore';
 import { getScoreKey } from '../utils/scoreStore';
 import {
   assembleManifest,
@@ -226,6 +226,15 @@ export const SongSelect: React.FC<SongSelectProps> = ({
   // Lightweight transient toast.
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
+  const previewVolRestoreRef = useRef<{ timer: number; baseVol: number } | null>(null);
+  const restorePreviewVolume = useCallback(() => {
+    const pending = previewVolRestoreRef.current;
+    if (!pending) return;
+    window.clearTimeout(pending.timer);
+    previewVolRestoreRef.current = null;
+    globalAudio.setMusicVolume(pending.baseVol);
+  }, []);
+  useEffect(() => restorePreviewVolume, [restorePreviewVolume]);
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
@@ -573,7 +582,7 @@ export const SongSelect: React.FC<SongSelectProps> = ({
           const embeddedId = chartFile?.startsWith('embedded://')
             ? chartFile.slice('embedded://'.length)
             : undefined;
-          globalAudio.setSynthesizedTrack(song.bpm || 140, embeddedId ?? song.title);
+          globalAudio.setSynthesizedTrack(song.bpm || 140, embeddedId);
           if (!cancelled) reportPhase(song.id, 'audio', 'ready');
         }
 
@@ -597,7 +606,9 @@ export const SongSelect: React.FC<SongSelectProps> = ({
         // 则直接复用，不重复下载。
         const diffIdx = selectedDifficultiesRef.current[song.id] ?? 0;
         const cachedChart = previewChartRef.current;
+        let loadedChart: ChartData | null = null;
         if (cachedChart && cachedChart.songId === song.id && cachedChart.diffIdx === diffIdx) {
+          loadedChart = cachedChart.chart;
           if (!cancelled) reportPhase(song.id, 'chart', 'ready');
         } else {
           const chart = await loadChartForDifficulty(
@@ -606,6 +617,7 @@ export const SongSelect: React.FC<SongSelectProps> = ({
             (loaded, total) => reportPhase(song.id, 'chart', 'download', loaded, total),
             abort.signal,
           );
+          loadedChart = chart;
           // 已切走：不覆盖新歌的预载结果，也不写状态。
           if (!cancelled) {
             reportPhase(song.id, 'chart', 'ready');
@@ -613,26 +625,38 @@ export const SongSelect: React.FC<SongSelectProps> = ({
           }
         }
 
+        if (!cancelled && !song.audio && loadedChart) {
+          const chartFile = song.difficulties[diffIdx]?.chartFile;
+          const embeddedId = chartFile?.startsWith('embedded://')
+            ? chartFile.slice('embedded://'.length)
+            : undefined;
+          globalAudio.setSynthesizedTrack(
+            loadedChart.metadata.bpm || song.bpm || 140,
+            loadedChart.metadata.synthScoreId ?? embeddedId,
+          );
+        }
+
         if (!cancelled && !isStartingGameRef.current) {
+          const startPreviewWithFade = (previewStart: number) => {
+            restorePreviewVolume();
+            const baseVol = globalAudio.getMusicVolume();
+            globalAudio.setMusicVolume(baseVol * 0.5);
+            globalAudio.play(previewStart);
+            const timer = window.setTimeout(() => {
+              previewVolRestoreRef.current = null;
+              globalAudio.setMusicVolume(baseVol);
+            }, 300);
+            previewVolRestoreRef.current = { timer, baseVol };
+          };
           // Preview play at low volume from ~10% in
           const buffer = globalAudio.getActiveBuffer?.();
           if (song.audio && buffer && buffer.duration > 0) {
             const previewStart = Math.min(5, buffer.duration * 0.1);
-            const prevVol = globalAudio.getMusicVolume();
-            globalAudio.setMusicVolume(prevVol * 0.5);
-            globalAudio.play(previewStart);
-            setTimeout(() => {
-              globalAudio.setMusicVolume(prevVol);
-            }, 300);
+            startPreviewWithFade(previewStart);
           } else if (!song.audio && globalAudio.hasNeonSynthScore?.()) {
             const synthDur = globalAudio.getNeonSynthDuration?.() ?? 0;
             const previewStart = synthDur > 0 ? Math.min(16, synthDur * 0.12) : 0;
-            const prevVol = globalAudio.getMusicVolume();
-            globalAudio.setMusicVolume(prevVol * 0.5);
-            globalAudio.play(previewStart);
-            setTimeout(() => {
-              globalAudio.setMusicVolume(prevVol);
-            }, 300);
+            startPreviewWithFade(previewStart);
           }
         }
       } catch (e) {
@@ -648,6 +672,7 @@ export const SongSelect: React.FC<SongSelectProps> = ({
       if (previewLoadRef.current?.songId === song.id) {
         previewLoadRef.current = null;
       }
+      restorePreviewVolume();
       if (!isStartingGameRef.current) {
         globalAudio.stop();
       }
@@ -679,7 +704,6 @@ export const SongSelect: React.FC<SongSelectProps> = ({
       setActiveBgLayer(next);
     }, BG_FADE_DELAY_MS);
     return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetBg]);
 
   const handleStartGame = useCallback(async (song: SongItem, diffIdx: number) => {
@@ -770,6 +794,7 @@ export const SongSelect: React.FC<SongSelectProps> = ({
       }
 
       // Stop preview
+      restorePreviewVolume();
       globalAudio.stop();
 
       // 音频：确认活动缓冲确为本曲；不是（预览失败 / 从未预载）则现场加载。
@@ -802,7 +827,7 @@ export const SongSelect: React.FC<SongSelectProps> = ({
     }
     // syncStartPhase / reportPhase 均以 t 为依赖（useCallback 链），切换语言时
     // 身份会更新，放入依赖是安全的。
-  }, [onStartGame, syncStartPhase, reportPhase, showToast, t]);
+  }, [onStartGame, currentAlbumId, syncStartPhase, reportPhase, restorePreviewVolume, showToast, t]);
 
   // Click outside to collapse (in result mode: exit result, keep card expanded)
   const handleContainerClick = useCallback((e: React.MouseEvent) => {

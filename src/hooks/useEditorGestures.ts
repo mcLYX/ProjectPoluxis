@@ -6,9 +6,9 @@ import {
 } from '../utils/editorCoords';
 import { globalAudio } from '../audio/AudioManager';
 import { applyJudgeOffset } from '../utils/judgeOffset';
-import { playheadStore } from '../playheadStore';
-import { selectionStore } from '../selectionStore';
-import { timePlaneStore } from '../timePlaneStore';
+import { playheadStore } from '../stores/playheadStore';
+import { selectionStore } from '../stores/selectionStore';
+import { timePlaneStore } from '../stores/timePlaneStore';
 // tap 命中检索 + 选中（方案二重叠合并）已下沉 shared/tapJudge，环境面在此注入。
 import { judgeTapCore, tapJudgeDeps } from '../systems/tapJudge';
 import type { JudgeSystemContext } from './judgeContext';

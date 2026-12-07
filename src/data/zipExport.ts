@@ -88,9 +88,12 @@ const MIME_BY_EXT: Record<string, string> = {
  * 保留 CJK —— 歌曲标题本来就可能是中文。
  */
 export function sanitizeZipName(name: string, fallback = 'song'): string {
-  const cleaned = (name ?? '')
-    // 控制字符 + Windows 非法字符 + 路径分隔符
-    .replace(/[\u0000-\u001f<>:"|?*\\/]+/g, ' ')
+  const withoutControl = Array.from(name ?? '', (ch) =>
+    ch.charCodeAt(0) <= 0x1f ? ' ' : ch,
+  ).join('');
+  const cleaned = withoutControl
+    // Windows 非法字符 + 路径分隔符
+    .replace(/[<>:"|?*\\/]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     // 结尾的点或空格在 Windows 上会被裁掉

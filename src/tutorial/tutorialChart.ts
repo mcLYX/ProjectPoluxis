@@ -1,11 +1,11 @@
 import type { ChartData, NoteData } from '../types/game';
-import { TUTORIAL_DEFINITION } from '../tutorial/tutorialDefinition';
+import { TUTORIAL_DEFINITION } from './tutorialDefinition';
 import type {
   TutorialCue,
   TutorialDefinition,
   TutorialNoteSpec,
   TutorialSection,
-} from '../tutorial/types';
+} from './types';
 
 export const TUTORIAL_SECTIONS = TUTORIAL_DEFINITION.sections;
 

@@ -1,4 +1,4 @@
-import { safeStorage } from './storage';
+import { safeStorage } from '../utils/storage';
 
 const ONBOARDING_STORAGE_KEY = 'poluxis_onboarding_v1';
 

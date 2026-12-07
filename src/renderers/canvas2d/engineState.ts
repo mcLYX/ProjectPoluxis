@@ -55,6 +55,7 @@ export interface EngineState2DDeps {
     autoPlay: boolean;
     isEditorMode?: boolean;
     isPlaying: boolean;
+    gameTime?: number;
     onJudgement: (fb: JudgementFeedback) => void;
   };
   renderState: { dirty: boolean };
@@ -284,6 +285,11 @@ export function createEngineState2D(deps: EngineState2DDeps) {
     if (_bm?.video) setBgMedia2D('video', _bm.video);
     else if (_bm?.image) setBgMedia2D('image', _bm.image);
     else setBgMedia2D(null);
+    const p = getProps();
+    const startSec =
+      !p.isEditorMode && typeof p.gameTime === 'number' && Number.isFinite(p.gameTime) && p.gameTime > 0
+        ? p.gameTime
+        : 0;
     game.totalNotes = rt.totalNotes;
     game.lastNoteTime = rt.lastNoteTime;
     game.maxSlideSpan = rt.maxSlideSpan;
@@ -295,11 +301,41 @@ export function createEngineState2D(deps: EngineState2DDeps) {
     game.counts = { 'S-Perfect': 0, Perfect: 0, Good: 0, Miss: 0 };
     game.bursts = [];
     game.songEnded = false;
-    game.curTime = 0;
+    game.curTime = startSec;
     game.pointers = {};
     game.slideStates = {};
     game.touchStates = {};
-    const p = getProps();
+    if (startSec > 0) {
+      for (const n of rt.notes) {
+        if (n.fake) continue;
+        if (n.type === 'slide') {
+          const count = 1 + (n.resolvedNodes?.length ?? 0);
+          let hasPrior = false;
+          for (let i = 0; i < count; i++) {
+            const t = i === 0 ? n.timeSec : (n.resolvedNodes?.[i - 1]?.timeSec ?? n.timeSec);
+            if (t < startSec) {
+              hasPrior = true;
+              break;
+            }
+          }
+          if (hasPrior) {
+            const sr = getSlideRt(n.id, count);
+            for (let i = 0; i < count; i++) {
+              const t = i === 0 ? n.timeSec : (n.resolvedNodes?.[i - 1]?.timeSec ?? n.timeSec);
+              if (t < startSec) {
+                game.judged[n.id + '#' + i] = true;
+                sr.nodes[i].judged = true;
+                game.judgedCount++;
+              }
+            }
+          }
+          if (n.timeSec < startSec) game.judged[n.id] = true;
+        } else if (n.timeSec < startSec) {
+          game.judged[n.id] = true;
+          game.judgedCount++;
+        }
+      }
+    }
     game.speedMul = p.speedMultiplier;
     game.renderDist = p.noteRenderDistance;
     game.sizeScale = p.noteSizeScale;

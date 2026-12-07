@@ -1,7 +1,7 @@
 import React from 'react';
 import { ArrowLeft, Pause, Play, RotateCcw } from 'lucide-react';
 import { useI18n } from '../i18n';
-import { useMods, getEffectiveMods } from '../modsStore';
+import { useMods, getEffectiveMods } from '../stores/modsStore';
 import type { ChartData } from '../types/game';
 import { adjustBrightness, FALLBACK_BG, withAlpha } from '../utils/appHelpers';
 import { hudAccentVars } from '../utils/style';

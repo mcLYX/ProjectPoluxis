@@ -1,5 +1,5 @@
 import type * as THREE from 'three';
-import type { BgThemeId } from '../../../themeStore';
+import type { BgThemeId } from '../../../stores/themeStore';
 
 export type BuiltinStoryTrackId =
   | 'neon-cyberspace'
@@ -190,6 +190,8 @@ export function resolveStageBgMode(opts: {
   selectedTheme: BgThemeId;
   synthScoreId?: string;
   songId?: string;
+  /** 存在自定义音频文件（本地/在线/编辑器上传）时，跳过内置 3D 剧情 BGA 以避免残余 synthScoreId 误绑。 */
+  hasCustomAudio?: boolean;
   /** 歌曲自带 story.js / bg.jpg / bga.mp4（禁用附加内容时不生效）。 */
   hasAuthoredBg?: boolean;
 }): StageBgMode {
@@ -199,7 +201,7 @@ export function resolveStageBgMode(opts: {
   if (opts.hasAuthoredBg && !opts.disableExtraContent) {
     return { kind: 'none' };
   }
-  const storyId = resolveBuiltinStoryTrackId(opts.synthScoreId, opts.songId);
+  const storyId = opts.hasCustomAudio ? null : resolveBuiltinStoryTrackId(opts.synthScoreId, opts.songId);
   if (storyId && !opts.disableExtraContent) {
     return { kind: 'story', trackId: storyId };
   }

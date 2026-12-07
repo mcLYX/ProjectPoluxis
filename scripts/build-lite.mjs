@@ -181,7 +181,7 @@ const jsString = function (s) { return JSON.stringify(s).replace(/</g, '\\u003c'
  * Evaluate the builder in Node once and inline plain JSON so Lite stays ES3-safe
  * and does not need to run modern JS (flatMap/spread/optional fields) at load. */
 const tutorialBuild = await build({
-  entryPoints: [path.join(root, 'src', 'utils', 'tutorialChart.ts')],
+  entryPoints: [path.join(root, 'src', 'tutorial', 'tutorialChart.ts')],
   bundle: true,
   write: false,
   format: 'cjs',

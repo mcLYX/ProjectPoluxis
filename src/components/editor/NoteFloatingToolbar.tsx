@@ -3,7 +3,7 @@ import { MoreHorizontal, Palette, Trash2 } from 'lucide-react';
 import type { EasingType } from '../../types/game';
 import { EASING_TYPES } from '../../utils/easing';
 import { useI18n } from '../../i18n';
-import { useNoteAnchor } from '../../noteAnchorStore';
+import { useNoteAnchor } from '../../stores/noteAnchorStore';
 import { NumField } from './EditorControls';
 
 const TB_ROW = 24;

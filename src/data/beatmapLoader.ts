@@ -156,11 +156,18 @@ export async function resolveCoverUrl(ref?: string): Promise<string> {
   return resolveBeatmapUrl(ref);
 }
 
+const BUILTIN_SONG_ID_MAP: Record<string, string> = {
+  'neon-cyberspace': 'neon',
+  'nebula-drift': 'nebula',
+  'cinder-to-crystal': 'cinder',
+  tutorial: 'tutorial',
+};
+
 export function buildBuiltinAlbum(): AlbumItem {
   const entries = Object.entries(DEMO_CHARTS);
   const bySong = new Map<string, { id: string; chart: ChartData }[]>();
   entries.forEach(([id, chart]) => {
-    const sid = id.includes('-') ? id.split('-')[0] : id;
+    const sid = BUILTIN_SONG_ID_MAP[id] ?? id;
     if (!bySong.has(sid)) bySong.set(sid, []);
     bySong.get(sid)!.push({ id, chart });
   });

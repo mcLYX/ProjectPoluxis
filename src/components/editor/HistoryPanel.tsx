@@ -1,7 +1,7 @@
 import { Undo2, Redo2, Trash2 } from 'lucide-react';
 import type { ChartData } from '../../types/game';
 import { useI18n } from '../../i18n';
-import { chartHistoryStore, useChartHistory } from '../../chartHistoryStore';
+import { chartHistoryStore, useChartHistory } from '../../stores/chartHistoryStore';
 
 export function HistoryPanel({ chart }: { chart: ChartData }) {
   const { t } = useI18n();

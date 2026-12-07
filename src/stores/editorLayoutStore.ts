@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { clampFloatingPos } from './utils/chartHistory';
+import { clampFloatingPos } from '../utils/chartHistory';
 
 /**
  * 编辑器侧栏模块的「停靠 / 悬浮」布局（模块级单例，**仅会话内有效**）。

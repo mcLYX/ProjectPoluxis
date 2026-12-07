@@ -2,8 +2,8 @@ import { useCallback } from 'react';
 import type React from 'react';
 import { globalAudio } from '../audio/AudioManager';
 import type { EditorTool, MarqueeMode, QuickCreateDelta } from '../components/VisualChartEditor';
-import { playheadStore } from '../playheadStore';
-import { selectionStore } from '../selectionStore';
+import { playheadStore } from '../stores/playheadStore';
+import { selectionStore } from '../stores/selectionStore';
 import type { ChartData, NoteData } from '../types/game';
 import { beatToSecondsMultiBpm } from '../utils/beatTime';
 import { firstSlideNodeLaterThan, normalizePlaceBeat, roundCoord, shiftSelectedChildIds } from '../utils/editorCoords';
@@ -72,13 +72,13 @@ export function useEditorActions(p: UseEditorActionsParams) {
     } else {
       globalAudio.setOffset(audioOffsetMs / 1000);
       if (!hasCustomAudio) {
-        const scoreKey = currentChart.metadata.synthScoreId ?? currentChart.metadata.title;
+        const scoreKey = currentChart.metadata.synthScoreId;
         globalAudio.setSynthesizedTrack(currentChart.metadata.bpm, scoreKey);
       }
       globalAudio.play(gameTime);
       setEditorPreviewPlaying(true);
     }
-  }, [editorPreviewPlaying, pauseEditorPreview, audioOffsetMs, hasCustomAudio, currentChart.metadata.bpm, currentChart.metadata.synthScoreId, currentChart.metadata.title, gameTime, setEditorPreviewPlaying]);
+  }, [editorPreviewPlaying, pauseEditorPreview, audioOffsetMs, hasCustomAudio, currentChart.metadata.bpm, currentChart.metadata.synthScoreId, gameTime, setEditorPreviewPlaying]);
 
   const handleSeekBeat = useCallback((beat: number, opts?: { snap?: boolean }) => {
     const snappedBeat = opts?.snap === false ? beat : Math.round(beat / snapSubdivision) * snapSubdivision;

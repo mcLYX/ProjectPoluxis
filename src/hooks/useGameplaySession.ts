@@ -9,7 +9,7 @@ import type { ChartData, GameStats, JudgementFeedback } from '../types/game';
 import { setProgressScale } from '../utils/appHelpers';
 import { calcBadgeFromStats, getAllHighScores, getHighScore, submitScore } from '../utils/scoreStore';
 import { calculateRank } from '../utils/scoring';
-import { getEffectiveMods, isGoalFailed, isModsRanked, modsStore } from '../modsStore';
+import { getEffectiveMods, isGoalFailed, isModsRanked, modsStore } from '../stores/modsStore';
 
 export interface UseGameplaySessionParams {
   gameState: 'menu' | 'playing' | 'paused' | 'editor';

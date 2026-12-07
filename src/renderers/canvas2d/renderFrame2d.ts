@@ -4,11 +4,11 @@ import { easingXY } from '../../utils/easing';
 import { layerDistAt, updateLayerCurDist, type ChartRuntime, type PreparedNote } from '../../utils/chartRuntime';
 import { layerColorAt, layerOffsetAtInto, applyLayerTransform, type LayerOffset, type LayerTree } from '../../utils/layers';
 import { beatPlaneColor, normalizePlaceBeat } from '../../utils/editorCoords';
-import { selectionStore } from '../../selectionStore';
-import { noteAnchorStore } from '../../noteAnchorStore';
-import { playheadStore } from '../../playheadStore';
-import { timePlaneStore } from '../../timePlaneStore';
-import { beatGuideStore } from '../../beatGuideStore';
+import { selectionStore } from '../../stores/selectionStore';
+import { noteAnchorStore } from '../../stores/noteAnchorStore';
+import { playheadStore } from '../../stores/playheadStore';
+import { timePlaneStore } from '../../stores/timePlaneStore';
+import { beatGuideStore } from '../../stores/beatGuideStore';
 import {
   FADE_ZONE,
   SLIDE_RED,

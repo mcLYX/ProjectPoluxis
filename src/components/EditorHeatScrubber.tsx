@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChartData } from '../types/game';
 import { buildChartDensity } from '../utils/chartDensity';
-import { usePlayhead } from '../playheadStore';
+import { usePlayhead } from '../stores/playheadStore';
 import { useI18n } from '../i18n';
 
 /**
@@ -213,7 +213,6 @@ export const EditorHeatScrubber: React.FC<EditorHeatScrubberProps> = ({
   // 播放头：每次渲染（beat 更新）重绘薄层。
   useEffect(() => {
     draw();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   });
 
   const beatFromClientX = (clientX: number): number => {

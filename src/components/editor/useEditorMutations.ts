@@ -12,7 +12,7 @@ import { roundCoord } from '../../utils/editorCoords';
 import { applyDslToNote } from '../../utils/editorRules';
 import { buildLayerTree, layerOffsetAt, applyLayerTransform, unapplyLayerTransform, noteLayerIdx } from '../../utils/layers';
 import { TEXT_SAFETY_SCENES } from '../../utils/textSafety';
-import { playheadStore } from '../../playheadStore';
+import { playheadStore } from '../../stores/playheadStore';
 import { safePrompt } from '../SafeTextInput';
 
 export interface EditorMutationsOpts {

@@ -7,7 +7,7 @@
  */
 import { FileCode, Sliders, Smartphone, User } from 'lucide-react';
 import { useI18n } from '../i18n';
-import { getDisplayAccount, useAccount } from '../accountStore';
+import { getDisplayAccount, useAccount } from '../stores/accountStore';
 import { useAvatarUrl } from '../hooks/useAvatarUrl';
 import { GlassDropdown } from './GlassDropdown';
 

@@ -1,4 +1,4 @@
-import { accountStore } from '../accountStore';
+import { accountStore } from '../stores/accountStore';
 import type { AlbumItem, BeatmapItem, SongItem } from '../types/beatmap';
 import type { SkinMeta } from '../types/game';
 import { clearEditorDraft } from './editorDraft';

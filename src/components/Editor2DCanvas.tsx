@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { globalAudio } from '../audio/AudioManager';
 import { usePropRefs } from '../hooks/usePropRefs';
-import { liveDragStore } from '../liveDragStore';
-import { playheadStore } from '../playheadStore';
+import { liveDragStore } from '../stores/liveDragStore';
+import { playheadStore } from '../stores/playheadStore';
 import type { ChartData } from '../types/game';
 import { beatToSecondsMultiBpm } from '../utils/beatTime';
 import { buildLayerTree, layerOffsetAt, type LayerOffset } from '../utils/layers';

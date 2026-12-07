@@ -3,6 +3,8 @@ import type { TranslationKey } from '../i18n/translations';
 
 export type TutorialPhase = 'idle' | 'intro' | 'calibration' | 'gameplay' | 'result';
 
+export type CalibrationStep = 'audio' | 'speed' | 'hit';
+
 export type TutorialHudTarget = 'song' | 'score' | 'progress';
 
 export type TutorialRank = 'EX+' | 'EX' | 'S' | 'A' | 'B' | 'C' | 'F';

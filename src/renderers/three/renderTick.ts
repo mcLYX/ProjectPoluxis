@@ -23,12 +23,12 @@ import { WORLD_UNITS_PER_SECOND } from '../../systems/judge';
 import { JUDGE_Z, TAP_SIZE } from '../../gameplayConstants';
 import type { TouchJudgeEnv, TouchJudgeState } from '../../systems/tapJudge';
 import type { SceneGroups } from '../../scenes/sceneGroups';
-import { selectionStore } from '../../selectionStore';
-import { noteAnchorStore } from '../../noteAnchorStore';
-import { playheadStore } from '../../playheadStore';
-import { timePlaneStore } from '../../timePlaneStore';
-import { beatGuideStore } from '../../beatGuideStore';
-import { liveDragStore } from '../../liveDragStore';
+import { selectionStore } from '../../stores/selectionStore';
+import { noteAnchorStore } from '../../stores/noteAnchorStore';
+import { playheadStore } from '../../stores/playheadStore';
+import { timePlaneStore } from '../../stores/timePlaneStore';
+import { beatGuideStore } from '../../stores/beatGuideStore';
+import { liveDragStore } from '../../stores/liveDragStore';
 import {
   DEFAULT_HUD_FONT_PX,
   DRAG_START_THRESHOLD,

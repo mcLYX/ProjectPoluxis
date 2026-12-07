@@ -20,7 +20,7 @@ import {
   qualityStore,
   useQuality,
   type QualityState,
-} from '../qualityStore';
+} from '../stores/qualityStore';
 import { setAnswerSoundEnabled, useAnswerSound } from '../utils/answerSound';
 import {
   MAX_JUDGE_OFFSET_MS,
@@ -112,12 +112,13 @@ export const VisualSettingsSidebar: React.FC<VisualSettingsSidebarProps> = (p) =
   const useAnswerSoundFlag = useAnswerSound();
   const judgeOffsetMs = useJudgeOffsetMs();
 
+  const { wizardStep, audioOffsetMs, onWizardClearDts } = p;
   // 手动或自动调整音频/判定偏移后清空旧采样，避免混合不同偏移下的误差数据。
   useEffect(() => {
-    if (p.wizardStep === 'hit') {
-      p.onWizardClearDts();
+    if (wizardStep === 'hit') {
+      onWizardClearDts();
     }
-  }, [p.wizardStep, p.audioOffsetMs, judgeOffsetMs, p.onWizardClearDts]);
+  }, [wizardStep, audioOffsetMs, judgeOffsetMs, onWizardClearDts]);
 
   const [isSidebarExpanded, setIsSidebarExpanded] = useState(true);
   const [sectionOpen, setSectionOpen] = useState<Record<SectionKey, boolean>>({

@@ -24,7 +24,7 @@ import { beatToSecondsMultiBpm } from '../../utils/beatTime';
 import { cssVars, hudAccentVars } from '../../utils/style';
 import { TEXT_SAFETY_SCENES } from '../../utils/textSafety';
 import { SafeTextArea, SafeTextInput } from '../SafeTextInput';
-import type { BatchSelection, EditorTool } from '../VisualChartEditor';
+import type { BatchSelection, EditorTool } from './types';
 import { LiveBeat, LiveBeatGate, NumField } from './EditorControls';
 import { EventRow } from './EventRow';
 import { BeatGuideToggle, TimePlaneToggle } from './TimePlaneWidgets';

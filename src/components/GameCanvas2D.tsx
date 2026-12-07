@@ -7,12 +7,12 @@ import type { ChartData, JudgementFeedback, SkinImageSet } from '../types/game';
 import { layerDistAt, type ChartRuntime, type PreparedNote } from '../utils/chartRuntime';
 import type { TimingMarker } from './timingBarShared';
 import { globalAudio } from '../audio/AudioManager';
-import { timePlaneStore } from '../timePlaneStore';
-import { beatGuideStore } from '../beatGuideStore';
-import { selectionStore } from '../selectionStore';
+import { timePlaneStore } from '../stores/timePlaneStore';
+import { beatGuideStore } from '../stores/beatGuideStore';
+import { selectionStore } from '../stores/selectionStore';
 import type { QuickCreateDelta } from '../systems/quickCreate';
 import { createFrameGate } from '../utils/frameLimiter';
-import { qualityStore } from '../qualityStore';
+import { qualityStore } from '../stores/qualityStore';
 import {
   fitCameraDistance2D,
   projectInto2D,
@@ -217,8 +217,6 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
     };
 
     let tpPointerWorld: { x: number; y: number } | null = null;
-    let engineRef: ReturnType<typeof createEngineState2D>;
-    let inputEditorRef: ReturnType<typeof createInputAndEditor2D>;
 
     const prims = createDrawPrimitives({
       ctx,
@@ -230,7 +228,7 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       landingOffOf2DInto: (n, out) => engineRef.landingOffOf2DInto(n, out),
     });
 
-    engineRef = createEngineState2D({
+    const engineRef: ReturnType<typeof createEngineState2D> = createEngineState2D({
       getProps: () => propsRef.current,
       renderState,
       firstFrameReportedRef,
@@ -241,7 +239,7 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
     });
     resetRef.current = engineRef.resetGame;
 
-    inputEditorRef = createInputAndEditor2D({
+    const inputEditorRef: ReturnType<typeof createInputAndEditor2D> = createInputAndEditor2D({
       getProps: () => propsRef.current,
       getChartAndNotes: () => ({ chart: engineRef.game.chart, notes: engineRef.game.notes }),
       noteById: engineRef.noteById,

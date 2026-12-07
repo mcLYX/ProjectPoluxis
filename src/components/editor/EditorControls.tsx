@@ -4,7 +4,7 @@ import { EASING_TYPES } from '../../utils/easing';
 import { SNAP_FREE_VALUE } from '../../utils/editorCoords';
 import { buildLayerTree, layerOffsetAt } from '../../utils/layers';
 import { useI18n } from '../../i18n';
-import { usePlayhead } from '../../playheadStore';
+import { usePlayhead } from '../../stores/playheadStore';
 import { GlassDropdown } from '../GlassDropdown';
 
 export function NumField({

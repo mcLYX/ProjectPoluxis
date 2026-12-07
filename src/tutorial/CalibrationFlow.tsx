@@ -4,8 +4,9 @@ import { useI18n } from '../i18n';
 import { TypewriterText } from './TypewriterText';
 import { TUTORIAL_DEFINITION } from './tutorialDefinition';
 import { CalibrationControls } from './CalibrationControls';
+import type { CalibrationStep } from './types';
 
-export type CalibrationStep = 'audio' | 'speed' | 'hit';
+export type { CalibrationStep };
 
 export interface CalibrationFlowProps {
   step: CalibrationStep;

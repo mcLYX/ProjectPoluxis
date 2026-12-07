@@ -7,7 +7,7 @@ import {
   editorLayoutStore,
   useEditorLayout,
   type EditorSectionKey,
-} from '../../editorLayoutStore';
+} from '../../stores/editorLayoutStore';
 import { clampFloatingPos } from '../../utils/chartHistory';
 
 const SECTION_TITLE_KEYS: Record<EditorSectionKey, string> = {

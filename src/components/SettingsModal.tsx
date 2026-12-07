@@ -10,9 +10,9 @@ import { StorageSettings } from './StorageSettings';
 import { DocContent } from './DocModal';
 import SkinManager from './SkinManager';
 // R4-6: quality 渲染设置改由模块级 qualityStore 承载（不再经 App props 传递）。
-import { qualityStore, useQuality, isQualityLockedLite, type QualityState, PRESET_VALUES } from '../qualityStore';
+import { qualityStore, useQuality, isQualityLockedLite, type QualityState, PRESET_VALUES } from '../stores/qualityStore';
 // 账号切片：模块级 accountStore（与 qualityStore 同范式），避免经 App props 透传。
-import { accountStore, getDisplayAccount, normalizeNickname, MAX_NICKNAME_LENGTH, useAccount } from '../accountStore';
+import { accountStore, getDisplayAccount, normalizeNickname, MAX_NICKNAME_LENGTH, useAccount } from '../stores/accountStore';
 import { storeAvatar, validateAvatarFile, type AvatarReject } from '../utils/avatar';
 import { useAvatarUrl } from '../hooks/useAvatarUrl';
 import { usePlatform } from '../platform/PlatformContext';
@@ -26,7 +26,7 @@ import {
 } from '../utils/judgeOffset';
 // 失焦后暂停开关：模块级 focusPause store（与 answerSound/judgeOffset 同范式），默认勾选。
 import { setFocusPauseEnabled, useFocusPause } from '../utils/focusPause';
-import { BG_THEMES, setBgTheme, useBgTheme } from '../themeStore';
+import { BG_THEMES, setBgTheme, useBgTheme } from '../stores/themeStore';
 
 /** 自定义档位下的单项开关（抗锯齿 / Bloom / 粒子）。 */
 const QualityToggle: React.FC<{ label: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }> = ({

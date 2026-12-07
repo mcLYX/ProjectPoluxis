@@ -7,11 +7,11 @@ import type { JudgeProjector, StoryboardPointerBridge } from '../../types/storyb
 import { BLOOM_LAYER, JUDGE_Z } from '../../gameplayConstants';
 import { createSceneGroups, disposeSceneGroups, type SceneGroups } from '../../scenes/sceneGroups';
 import { createFrameGate } from '../../utils/frameLimiter';
-import { qualityStore } from '../../qualityStore';
+import { qualityStore } from '../../stores/qualityStore';
 import { setCanvasCapturer } from '../../utils/canvasCapture';
 import { recycleShatter, disposeEffectPools } from '../../hooks/useNoteEffects';
-import { timePlaneStore } from '../../timePlaneStore';
-import { liveDragStore } from '../../liveDragStore';
+import { timePlaneStore } from '../../stores/timePlaneStore';
+import { liveDragStore } from '../../stores/liveDragStore';
 import { _tapOutlineGeo, disposeSoftShapeTexCache } from './softShapeTextures';
 import {
   CAMERA_AXIS_Y,
@@ -21,7 +21,7 @@ import {
   fitCameraDistance,
 } from './canvasHelpers';
 import { PLANE_HALF_X, PLANE_HALF_Y, TIME_PLANE_MAX_STEPS, TP_RECT_EDGES } from './timePlane';
-import type { BgThemeId } from '../../themeStore';
+import type { BgThemeId } from '../../stores/themeStore';
 import { createStageBgController } from './stageBg/StageBgController';
 import { resolveStageBgMode, type StageBgController } from './stageBg/types';
 
@@ -49,6 +49,8 @@ export interface SetupThreeSceneDeps {
   gameCanvasRef?: React.MutableRefObject<HTMLCanvasElement | null>;
   /** 当前歌曲自带 story.js / bg.jpg / bga.mp4；存在时 3D 背景让位。 */
   hasAuthoredBg?: boolean;
+  /** 存在自定义音频文件时跳过内置剧情 3D BGA，防止重命名副本/残留 synthScoreId 误触发。 */
+  hasCustomAudio?: boolean;
 
   sceneRef: React.MutableRefObject<THREE.Scene | null>;
   cameraRef: React.MutableRefObject<THREE.PerspectiveCamera | null>;
@@ -101,6 +103,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     storyboardBridge,
     gameCanvasRef,
     hasAuthoredBg = false,
+    hasCustomAudio = false,
     sceneRef,
     cameraRef,
     rendererRef,
@@ -434,6 +437,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     chartDynamicBackgroundToggle: toggles.dynamicBackground,
     disableExtraContent: disableExtraContentRef.current,
     hasAuthoredBg,
+    hasCustomAudio,
     selectedTheme: bgThemeRef.current,
     synthScoreId: chart.metadata.synthScoreId,
     songId: songIdRef.current,

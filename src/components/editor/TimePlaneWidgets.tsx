@@ -1,6 +1,6 @@
 import { useI18n } from '../../i18n';
-import { timePlaneStore, useTimePlane } from '../../timePlaneStore';
-import { beatGuideStore, useBeatGuide } from '../../beatGuideStore';
+import { timePlaneStore, useTimePlane } from '../../stores/timePlaneStore';
+import { beatGuideStore, useBeatGuide } from '../../stores/beatGuideStore';
 
 export function BeatGuideToggle() {
   const { t } = useI18n();

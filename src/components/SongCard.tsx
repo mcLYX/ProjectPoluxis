@@ -18,7 +18,7 @@ import { Play, ChevronRight, Loader2, Award, ArrowLeft, Save, Trash2, RotateCcw,
 import { DefaultCoverArt, type DefaultCoverVariant } from './DefaultCoverArt';
 import { BuiltinDynamicCover, resolveBuiltinDynamicCoverId } from './BuiltinDynamicCover';
 import { getHighScore, HighScoreEntry, ClearBadge } from '../utils/scoreStore';
-import { hasActiveMods, type ModsState } from '../modsStore';
+import { hasActiveMods, type ModsState } from '../stores/modsStore';
 import { GameStats } from '../types/game';
 import { useI18n } from '../i18n';
 

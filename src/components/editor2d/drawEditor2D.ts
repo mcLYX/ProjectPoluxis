@@ -1,6 +1,6 @@
 import { globalAudio } from '../../audio/AudioManager';
-import { noteAnchorStore } from '../../noteAnchorStore';
-import { selectionStore } from '../../selectionStore';
+import { noteAnchorStore } from '../../stores/noteAnchorStore';
+import { selectionStore } from '../../stores/selectionStore';
 import type { ChartData, EasingType, EventData, NoteData } from '../../types/game';
 import { beatToSecondsMultiBpm } from '../../utils/beatTime';
 import { easingXY } from '../../utils/easing';

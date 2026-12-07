@@ -1,7 +1,7 @@
 import type React from 'react';
 import type * as THREE from 'three';
 import type { StoryboardPointerBridge } from '../../types/storyboard';
-import { liveDragStore } from '../../liveDragStore';
+import { liveDragStore } from '../../stores/liveDragStore';
 
 export interface PointerMathCache {
   rc: THREE.Raycaster;

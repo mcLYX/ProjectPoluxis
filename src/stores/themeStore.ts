@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { safeStorage } from './utils/storage';
+import { safeStorage } from '../utils/storage';
 
 /**
  * 动态背景主题注册表与持久化 store（与 qualityStore / answerSound 同范式）。

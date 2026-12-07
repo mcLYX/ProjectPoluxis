@@ -5,8 +5,8 @@ import { calculateNoteScore } from '../utils/scoring';
 import { countPlayableNotes } from '../utils/beatTime';
 import { globalAudio } from '../audio/AudioManager';
 import { isAnswerSoundEnabled } from '../utils/answerSound';
-// 游戏常数统一收敛在 gameplayConstants（单一来源）；SlideRt 类型随 GameCanvas 定义。
-import type { SlideRt } from '../components/GameCanvas';
+// 游戏常数统一收敛在 gameplayConstants（单一来源）；SlideRt 类型在 three/canvasHelpers 定义。
+import type { SlideRt } from '../renderers/three/canvasHelpers';
 import type { JudgeSystemContext } from './judgeContext';
 import {
   processSlideCore,

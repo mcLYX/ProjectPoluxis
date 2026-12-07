@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { ChartData } from './types/game';
+import type { ChartData } from '../types/game';
 
 /**
  * 编辑器「谱面修改」的撤销/重做历史（模块级单例，会话内有效，不持久化）。

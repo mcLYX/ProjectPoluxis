@@ -15,8 +15,8 @@ import { dirOfUrl, isFetchableAssetBase, resolveAssetPath } from './utils/storyb
 import { SongSelect, SongSelectNavState, ResultInfo } from './components/SongSelect';
 import { OrientationHint } from './components/OrientationHint';
 import { ConfirmDialog } from './components/ConfirmDialog';
-import { OnboardingModal } from './components/OnboardingModal';
-import { createTutorialChart, TUTORIAL_SECTIONS } from './utils/tutorialChart';
+import { OnboardingModal } from './tutorial/OnboardingModal';
+import { createTutorialChart, TUTORIAL_SECTIONS } from './tutorial/tutorialChart';
 import { IntroCinematic } from './tutorial/IntroCinematic';
 import { CalibrationFlow } from './tutorial/CalibrationFlow';
 import { GameplayCoach } from './tutorial/GameplayCoach';
@@ -33,17 +33,17 @@ import {
   markOnboardingCompleted,
   resetOnboardingStatus,
   type OnboardingStep,
-} from './utils/onboarding';
+} from './tutorial/onboarding';
 import type { TimingBarHandle, TimingMarker } from './components/TimingBar';
 import { DEMO_CHARTS } from './data/demoCharts';
 import { clearEditorDraft } from './data/editorDraft';
-import { qualityStore, useQuality } from './qualityStore';
-import { playheadStore } from './playheadStore';
-import { selectionStore, useSelection } from './selectionStore';
+import { qualityStore, useQuality } from './stores/qualityStore';
+import { playheadStore } from './stores/playheadStore';
+import { selectionStore, useSelection } from './stores/selectionStore';
 import { ChartData, GameStats, JudgementFeedback } from './types/game';
 import type { ChartOrigin, EditorLaunchInfo, SongItem } from './types/beatmap';
 import { calculateNoteScore, calculateRank } from './utils/scoring';
-import { chartHistoryStore } from './chartHistoryStore';
+import { chartHistoryStore } from './stores/chartHistoryStore';
 import { inferChartEdit, filterValidSelectionIds } from './utils/chartHistory';
 import { createFrameGate } from './utils/frameLimiter';
 import { getChartDuration, secondsToBeatMultiBpm, beatToSecondsMultiBpm, countPlayableNotes, getFirstNoteTime } from './utils/beatTime';
@@ -51,14 +51,14 @@ import { exportChartJson } from './utils/chartParser';
 import { mergeCloudHighScores, type HighScoreMap } from './utils/scoreStore';
 import { getPlatform, hasPlatformIdentity } from './platform';
 import { usePlatform } from './platform/PlatformContext';
-import { accountStore } from './accountStore';
+import { accountStore } from './stores/accountStore';
 import { globalAudio } from './audio/AudioManager';
 import { AnswerSoundScheduler, isAnswerSoundEnabled, setAnswerSoundEnabled, useAnswerSound } from './utils/answerSound';
 import { getJudgeOffsetMs, setJudgeOffsetMs, useJudgeOffsetMs } from './utils/judgeOffset';
 // 失焦后暂停开关：模块级 focusPause store；App 仅读取 getter 判定是否自动暂停。
 import { isFocusPauseEnabled } from './utils/focusPause';
 import { setActiveJudgeMode } from './utils/scoring';
-import { applyFlipModToChart, getEffectiveMods, isModsRanked, modsStore, useMods } from './modsStore';
+import { applyFlipModToChart, getEffectiveMods, isModsRanked, modsStore, useMods } from './stores/modsStore';
 import { useI18n } from './i18n';
 import { loadEditorDsl, saveEditorDsl } from './utils/editorRules';
 import { TEXT_SAFETY_ERROR_EVENT } from './components/SafeTextInput';
@@ -918,7 +918,7 @@ export function App() {
       if (!useCustomAudio) {
         globalAudio.setSynthesizedTrack(
           chartData.metadata.bpm,
-          chartData.metadata.synthScoreId ?? chartData.metadata.title,
+          chartData.metadata.synthScoreId,
         );
       }
 
@@ -967,7 +967,7 @@ export function App() {
       }, 300);
       })();
     }, 200);
-  }, [currentChart, hasCustomAudio, audioOffsetMs, quality.qualityMode, ensureSkinAssets, resetComboBurst]);
+  }, [currentChart, hasCustomAudio, audioOffsetMs, quality.qualityMode, ensureSkinAssets, resetComboBurst, setCurrentChart, startPendingAudio]);
 
   /* Stable SongSelect callbacks: inline arrows here change identity on every
      App render (notably the songSelectState sync after a card expands), which
@@ -1032,7 +1032,7 @@ export function App() {
       if (!hasCustomAudio) {
         globalAudio.setSynthesizedTrack(
           currentChart.metadata.bpm,
-          currentChart.metadata.synthScoreId ?? currentChart.metadata.title,
+          currentChart.metadata.synthScoreId,
         );
       }
 
@@ -1171,7 +1171,7 @@ export function App() {
       setTransitionPhase('idle');
       setCalibrationReady(true);
     })();
-  }, [audioOffsetMs, quality.qualityMode, ensureSkinAssets, resetComboBurst]);
+  }, [audioOffsetMs, quality.qualityMode, ensureSkinAssets, resetComboBurst, setCurrentChart, startPendingAudio]);
 
   const handleExitVisualSettings = useCallback(() => {
     clearPendingAudioStart();
@@ -1440,7 +1440,7 @@ export function App() {
         transitionTimerRef.current = null;
       }, 300);
     }, 200);
-  }, []);
+  }, [clearPendingAudioStart]);
 
   const {
     handleLaunchChartEditor,
@@ -1917,7 +1917,7 @@ export function App() {
     return () => {
       if (gameTimerRef.current) cancelAnimationFrame(gameTimerRef.current);
     };
-  }, [gameState, editorPreviewPlaying, quality, compatMode, useAnswerSoundFlag]);
+  }, [gameState, editorPreviewPlaying, quality, compatMode, useAnswerSoundFlag, writeHudFromStats]);
 
 
 
@@ -1990,6 +1990,7 @@ export function App() {
         editorChart={stageChart}
         currentChartRef={currentChartRef}
         bgMedia={bgMedia}
+        hasCustomAudio={hasCustomAudio}
         disableExtraContent={disableExtraContent}
         songId={currentSongInfo?.songId}
         ambientBgRef={ambientBgRef}

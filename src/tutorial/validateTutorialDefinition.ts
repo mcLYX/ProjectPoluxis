@@ -1,7 +1,7 @@
 import { compileScore } from '../audio/neonsynth/reader/noteParser';
 import { getScoreByIdOrTitle } from '../audio/neonsynth/scoreCatalog';
 import type { NoteData } from '../types/game';
-import { createTutorialChart } from '../utils/tutorialChart';
+import { createTutorialChart } from './tutorialChart';
 import type { TutorialDefinition } from './types';
 
 const EPSILON = 0.01;

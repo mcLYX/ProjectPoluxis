@@ -35,7 +35,7 @@ import { exportChartJson, parseAndValidateChart } from '../utils/chartParser';
 import { decodeLc1Chart, importLms1Score, isLc1File, isLms1File } from '../utils/formatImport';
 import { clearHighScore, getScoreKey } from '../utils/scoreStore';
 
-type ChartSetOpts = { labelKey?: string; coalesceKey?: string; skipHistory?: boolean; reset?: boolean };
+type ChartSetOpts = { labelKey?: string; coalesceKey?: string; skipHistory?: boolean; infer?: boolean; reset?: boolean };
 
 export interface UseEditorProjectParams {
   t: (key: string, vars?: Record<string, string | number>) => string;
@@ -128,7 +128,7 @@ export function useEditorProject(p: UseEditorProjectParams) {
     return r.valid && r.chart ? r.chart : null;
   };
 
-  const loadEditorAudio = async (audio?: string): Promise<boolean> => {
+  const loadEditorAudio = useCallback(async (audio?: string): Promise<boolean> => {
     if (!audio) return false;
     try {
       const url = await resolveRefForUse(audio);
@@ -145,7 +145,9 @@ export function useEditorProject(p: UseEditorProjectParams) {
       setAppToast('编辑器音频加载失败，详见控制台');
       return false;
     }
-  };
+  }, [setAppToast]);
+
+  const promptAutoDetectBpmRef = useRef<(notesCount?: number) => Promise<void>>(async () => {});
 
   const originToInfo = useCallback((origin: ChartOrigin): EditorLaunchInfo => ({
     mode: origin.diffName ? 'edit' : 'new',
@@ -324,9 +326,9 @@ export function useEditorProject(p: UseEditorProjectParams) {
     chartOriginRef.current = activeOrigin;
     setGameState('editor');
     if (!restoring && !activeOrigin.chartFile && hasAudio && chart.notes.length === 0 && globalAudio.getBgmBuffer()) {
-      void promptAutoDetectBpmIfEligible(0);
+      void promptAutoDetectBpmRef.current(0);
     }
-  }, [askEditorDialog, setCurrentChart, showAppToast, t, originToInfo, loadChartAbortRef, editorResumeRef, editorBaselineJsonRef, editorLastDraftJsonRef, editorDirtyRef, editorActiveRef, currentChartRef, setBgMedia, setStoryUrl, editorMediaRef, currentAudioRefRef, customAudioFileRef, setHasCustomAudio, setEditorTarget, setEditorLayerId, chartOriginRef, setGameState]);
+  }, [askEditorDialog, loadEditorAudio, setCurrentChart, showAppToast, t, originToInfo, loadChartAbortRef, editorResumeRef, editorBaselineJsonRef, editorLastDraftJsonRef, editorDirtyRef, editorActiveRef, currentChartRef, setBgMedia, setStoryUrl, editorMediaRef, currentAudioRefRef, customAudioFileRef, setHasCustomAudio, setEditorTarget, setEditorLayerId, chartOriginRef, setGameState]);
 
   useEffect(() => {
     if (gameState !== 'editor') return;
@@ -369,7 +371,7 @@ export function useEditorProject(p: UseEditorProjectParams) {
         .finally(() => { autosavingRef.current = false; });
     }, AUTOSAVE_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [gameState, showAppToast, t]);
+  }, [gameState, showAppToast, t, autosavingRef, bgMediaRef, chartOriginRef, currentAudioRefRef, currentChartRef, editorActiveRef, editorDirtyRef, editorLastDraftJsonRef, editorMediaRef, editorTargetRef, storyUrlRef]);
 
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -379,7 +381,7 @@ export function useEditorProject(p: UseEditorProjectParams) {
     };
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, []);
+  }, [editorActiveRef, editorDirtyRef]);
 
   const handleLaunchChartEditor = useCallback(async (info: EditorLaunchInfo) => {
     await openEditorWithContext({
@@ -452,10 +454,10 @@ export function useEditorProject(p: UseEditorProjectParams) {
       const liveAudio = customAudioFileRef.current ?? (await readRefBlob(currentAudioRefRef.current ?? undefined));
       const spec = await specFromChart({
         chartJson,
-        title: target?.songTitle || chart?.metadata?.title || 'Untitled',
-        artist: target?.songArtist || chart?.metadata?.artist || '',
+        title: (chart?.metadata?.title ?? '').trim() || target?.songTitle || 'Untitled',
+        artist: chart?.metadata?.artist !== undefined ? chart.metadata.artist.trim() : (target?.songArtist || ''),
         bpm: chart?.metadata?.bpm || target?.bpm || 120,
-        accentColor: target?.accentColor,
+        accentColor: chart?.metadata?.bgScheme?.accentColor || chart?.metadata?.noteColor || target?.accentColor,
         diffName: origin?.diffName || target?.diffName || dmeta.name,
         diffLevel: dmeta.level,
         song: exportSong,
@@ -511,12 +513,20 @@ export function useEditorProject(p: UseEditorProjectParams) {
       showAppToast(t('editor.difficultyRequired'));
       return false;
     }
-    const json = exportChartJson(currentChart);
+    const origin = chartOriginRef.current;
+    const target = editorTarget;
+    const hasLiveCustomAudio = Boolean(customAudioFileRef.current || currentAudioRefRef.current || origin?.song?.audio || target?.song?.audio);
+    const chartForSave: ChartData =
+      hasLiveCustomAudio && currentChart.metadata.synthScoreId
+        ? (() => {
+            const { synthScoreId: _omitSynth, ...restMeta } = currentChart.metadata;
+            return { ...currentChart, metadata: restMeta };
+          })()
+        : currentChart;
+    const json = exportChartJson(chartForSave);
     const noteCount = countPlayableNotes(currentChart);
     const name = dmeta.name;
     const level = dmeta.level;
-    const origin = chartOriginRef.current;
-    const target = editorTarget;
     const source = origin?.source ?? target?.source ?? 'local';
     const originSong = origin?.song ?? target?.song;
     const lock = origin?.saveTarget;
@@ -538,8 +548,26 @@ export function useEditorProject(p: UseEditorProjectParams) {
         difficulties: [],
         source,
       };
+      const metaTitle = (currentChart.metadata.title ?? '').trim() || baseSong.title || 'Untitled';
+      const metaArtist =
+        currentChart.metadata.artist !== undefined ? currentChart.metadata.artist.trim() : baseSong.artist;
+      const metaBpm =
+        typeof currentChart.metadata.bpm === 'number' &&
+        Number.isFinite(currentChart.metadata.bpm) &&
+        currentChart.metadata.bpm > 0
+          ? currentChart.metadata.bpm
+          : baseSong.bpm;
+      const metaAccent =
+        currentChart.metadata.bgScheme?.accentColor ||
+        currentChart.metadata.noteColor ||
+        baseSong.accentColor;
+
       const mediaSong: SongItem = {
         ...baseSong,
+        title: metaTitle,
+        artist: metaArtist,
+        bpm: metaBpm,
+        accentColor: metaAccent,
         audio: currentAudioRefRef.current || baseSong.audio,
         cover: currentChart.metadata.jacket || baseSong.cover,
         bgImage: editorMediaRef.current.bgImage ?? baseSong.bgImage,
@@ -582,7 +610,12 @@ export function useEditorProject(p: UseEditorProjectParams) {
         materialized.difficulties[materialized.difficulties.length - 1];
       if (!liveEntry?.chartFile) throw new Error('当前难度谱面未能写入本地库');
 
-      const mediaPatch: Partial<SongItem> = {};
+      const mediaPatch: Partial<SongItem> = {
+        title: metaTitle,
+        artist: metaArtist,
+        bpm: metaBpm,
+        accentColor: metaAccent,
+      };
       if (materialized.audio) mediaPatch.audio = materialized.audio;
       if (materialized.cover) mediaPatch.cover = materialized.cover;
       if (materialized.bgImage) mediaPatch.bgImage = materialized.bgImage;
@@ -713,12 +746,17 @@ export function useEditorProject(p: UseEditorProjectParams) {
     await globalAudio.loadAudioFile(file);
     setHasCustomAudio(true);
     customAudioFileRef.current = file;
+    setCurrentChart((prev) => {
+      if (!prev.metadata.synthScoreId) return prev;
+      const { synthScoreId: _omit, ...rest } = prev.metadata;
+      return { ...prev, metadata: rest };
+    }, { infer: false });
     try {
       currentAudioRefRef.current = await storeFile(file);
     } catch (err) {
       console.error('保存音频失败', err);
     }
-  }, [setHasCustomAudio, customAudioFileRef, currentAudioRefRef]);
+  }, [setCurrentChart, setHasCustomAudio, customAudioFileRef, currentAudioRefRef]);
 
   const applyImportedChart = useCallback(async (
     chart: ChartData,
@@ -808,7 +846,7 @@ export function useEditorProject(p: UseEditorProjectParams) {
       },
     }), { labelKey: 'editor.historyBpmDetect' });
     showAppToast(t('editor.bpmDetectApplied'));
-  }, [askEditorDialog, setCurrentChart, showAppToast, t]);
+  }, [askEditorDialog, editorActiveRef, setCurrentChart, showAppToast, t]);
 
   const promptAutoDetectBpmIfEligible = useCallback(async (notesCount?: number) => {
     if ((notesCount ?? currentChartRef.current.notes.length) > 0 || !globalAudio.getBgmBuffer()) return;
@@ -822,6 +860,7 @@ export function useEditorProject(p: UseEditorProjectParams) {
     });
     if (choice === 'detect') await runAutoDetectBpm();
   }, [askEditorDialog, currentChartRef, runAutoDetectBpm, t]);
+  promptAutoDetectBpmRef.current = promptAutoDetectBpmIfEligible;
 
   const handleEditorImportFile = useCallback(async (file: File) => {
     const zip = await looksLikeZip(file);
@@ -896,7 +935,7 @@ export function useEditorProject(p: UseEditorProjectParams) {
     const res = parseAndValidateChart(await file.text());
     if (!res.valid || !res.chart) throw new Error(res.error || t('editor.fileParseError'));
     await applyImportedChart(res.chart);
-  }, [applyImportedChart, askEditorDialog, confirmUnsavedBeforeAction, loadEditorAudioFile, setCurrentChart, setHasCustomAudio, showAppToast, t]);
+  }, [applyImportedChart, askEditorDialog, confirmUnsavedBeforeAction, currentChartRef, loadEditorAudioFile, promptAutoDetectBpmIfEligible, setCurrentChart, setHasCustomAudio, showAppToast, t]);
 
   const handleGenerateBrainwave = useCallback(async (
     req: Omit<BrainwaveOptions, 'layerId'> & { replaceInRange: boolean },
@@ -1035,7 +1074,7 @@ export function useEditorProject(p: UseEditorProjectParams) {
       setGeneratingBrainwave(false);
       setBrainwaveProgress(null);
     }
-  }, [askEditorDialog, currentChartRef, runAutoDetectBpm, setCurrentChart, showAppToast, t]);
+  }, [askEditorDialog, currentChartRef, editorActiveRef, runAutoDetectBpm, setCurrentChart, showAppToast, t]);
 
   const requestExitEditor = useCallback(async () => {
     if (!(await confirmUnsavedBeforeAction('exit'))) return;

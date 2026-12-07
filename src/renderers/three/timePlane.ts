@@ -12,8 +12,8 @@ import {
   pickTimePlaneTarget,
   type TimePlaneCandidate,
 } from '../../utils/editorCoords';
-import { timePlaneStore } from '../../timePlaneStore';
-import { beatGuideStore } from '../../beatGuideStore';
+import { timePlaneStore } from '../../stores/timePlaneStore';
+import { beatGuideStore } from '../../stores/beatGuideStore';
 import { selGizmoGeoFor } from './canvasHelpers';
 
 export const PLANE_HALF_X = 3.8;

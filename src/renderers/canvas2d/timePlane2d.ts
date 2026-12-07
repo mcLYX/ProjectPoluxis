@@ -8,8 +8,8 @@ import {
   pickTimePlaneTarget,
   type TimePlaneCandidate,
 } from '../../utils/editorCoords';
-import { timePlaneStore } from '../../timePlaneStore';
-import { beatGuideStore } from '../../beatGuideStore';
+import { timePlaneStore } from '../../stores/timePlaneStore';
+import { beatGuideStore } from '../../stores/beatGuideStore';
 import {
   JUDGE_Z,
   PLANE_HALF_X,

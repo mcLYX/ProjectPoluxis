@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import type { ChartData, EventData, GameStats, NoteData } from './types/game';
-import { SCORE_BASE } from './shared/gameplaySpec';
+import type { ChartData, EventData, GameStats, NoteData } from '../types/game';
+import { SCORE_BASE } from '../shared/gameplaySpec';
 
 export type FlipMod = 'none' | 'x' | 'y' | 'xy';
 export type GoalMod = 'none' | 'hi' | 'fc' | 'ap' | 'ap+';

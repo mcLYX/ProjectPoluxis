@@ -45,7 +45,6 @@ export default function SkinManager({ selectedSkinId, onSelect }: SkinManagerPro
 
   useEffect(() => {
     refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleFile = async (file: File | undefined) => {

@@ -11,8 +11,8 @@ import type { SceneGroups } from '../scenes/sceneGroups';
 import type { RingPt } from '../systems/geometry';
 import type { PreparedNote } from '../utils/chartRuntime';
 import type { MultiDragUnit } from '../utils/editorCoords';
-// SlideRt 在 GameCanvas 中定义（与 slide 运行态绑定），此处仅作类型引用。
-import type { SlideRt } from '../components/GameCanvas';
+// SlideRt 在 three/canvasHelpers 中定义，避免与 GameCanvas 形成循环引用。
+import type { SlideRt } from '../renderers/three/canvasHelpers';
 
 /**
  * 音符触发器（§3.4）的分发回调：判定提交后由渲染器执行该音符触发的事件。

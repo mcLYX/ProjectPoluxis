@@ -1,6 +1,6 @@
 import React, { lazy, Suspense } from 'react';
-import type { useQuality } from '../qualityStore';
-import { useBgTheme } from '../themeStore';
+import type { useQuality } from '../stores/qualityStore';
+import { useBgTheme } from '../stores/themeStore';
 import type { ChartData, GameStats, JudgementFeedback, SkinImageSet, SkinTextureSet } from '../types/game';
 import { beatToSecondsMultiBpm } from '../utils/beatTime';
 import { buildLayerTree, layerOffsetAt } from '../utils/layers';
@@ -29,6 +29,7 @@ export interface GameStageViewportsProps {
   editorChart: ChartData;
   currentChartRef: React.RefObject<ChartData>;
   bgMedia: { image?: string; video?: string } | undefined;
+  hasCustomAudio?: boolean;
   disableExtraContent: boolean;
   songId?: string;
   ambientBgRef: React.RefObject<HTMLDivElement | null>;
@@ -116,6 +117,7 @@ export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
               ambientBgRef={p.ambientBgRef}
               bgMedia={extraBg}
               hasStoryboard={!p.disableExtraContent && Boolean(p.storyUrl)}
+              hasCustomAudio={Boolean(p.hasCustomAudio)}
               projectorRef={p.gameProjectorRef}
               gameCanvasRef={p.gameCanvasRef}
               storyboardBridge={p.storyboardPointerBridge}

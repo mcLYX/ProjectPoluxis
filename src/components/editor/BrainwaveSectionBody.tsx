@@ -3,7 +3,7 @@ import { Sparkles, AlertCircle } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import type { ChartData } from '../../types/game';
 import { getMaxBeat, secondsToBeatMultiBpm } from '../../utils/beatTime';
-import { playheadStore } from '../../playheadStore';
+import { playheadStore } from '../../stores/playheadStore';
 import type {
   BrainwaveNoteMix,
   BrainwaveOptions,

@@ -276,7 +276,7 @@ export default defineConfig({
         manualChunks(id) {
           if (id.includes("node_modules/three/")) return "three";
           if (
-            /[\\/]node_modules[\\/](react|react-dom|lucide-react|canvas-confetti|fflate|liquid-glass-react)[\\/]/.test(
+            /[\\/]node_modules[\\/](react|react-dom|lucide-react|fflate)[\\/]/.test(
               id,
             )
           ) {

@@ -1,7 +1,7 @@
 import type React from 'react';
 import { globalAudio } from '../../audio/AudioManager';
-import { liveDragStore } from '../../liveDragStore';
-import { selectionStore } from '../../selectionStore';
+import { liveDragStore } from '../../stores/liveDragStore';
+import { selectionStore } from '../../stores/selectionStore';
 import type { ChartData } from '../../types/game';
 import { beatToSecondsMultiBpm } from '../../utils/beatTime';
 import { clampPlaneX, clampPlaneY, roundCoord, snapLaneX } from '../../utils/editorCoords';

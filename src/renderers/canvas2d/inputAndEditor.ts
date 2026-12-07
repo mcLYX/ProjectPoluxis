@@ -14,10 +14,10 @@ import {
 } from '../../utils/editorCoords';
 import { shouldDeselectOnRightClick } from '../../utils/editorPointer';
 import { createQuickCreateController, type QCTrack, type QuickCreateDelta } from '../../systems/quickCreate';
-import { selectionStore } from '../../selectionStore';
-import { playheadStore } from '../../playheadStore';
-import { timePlaneStore } from '../../timePlaneStore';
-import { liveDragStore } from '../../liveDragStore';
+import { selectionStore } from '../../stores/selectionStore';
+import { playheadStore } from '../../stores/playheadStore';
+import { timePlaneStore } from '../../stores/timePlaneStore';
+import { liveDragStore } from '../../stores/liveDragStore';
 import { PLANE_HALF_X, PLANE_HALF_Y, type EditorToolKind } from './typesAndPools';
 
 export interface InputAndEditor2DDeps {

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import type { QualityMode } from './types/game';
-import { safeStorage } from './utils/storage';
+import type { QualityMode } from '../types/game';
+import { safeStorage } from '../utils/storage';
 
 /**
  * R4-6：quality 渲染设置切片（qualityMode + 5 个 custom*），从 App 根 state 下沉。

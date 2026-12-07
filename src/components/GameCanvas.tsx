@@ -18,9 +18,9 @@ import {
 } from '../systems/quickCreate';
 import { type SceneGroups } from '../scenes/sceneGroups';
 import { usePropRefs } from '../hooks/usePropRefs';
-import { selectionStore } from '../selectionStore';
-import { timePlaneStore } from '../timePlaneStore';
-import { DEFAULT_BG_THEME, type BgThemeId } from '../themeStore';
+import { selectionStore } from '../stores/selectionStore';
+import { timePlaneStore } from '../stores/timePlaneStore';
+import { DEFAULT_BG_THEME, type BgThemeId } from '../stores/themeStore';
 import type { StageBgController } from '../renderers/three/stageBg/types';
 import type { JudgeSystemContext } from '../hooks/judgeContext';
 import { useJudgeSystem } from '../hooks/useJudgeSystem';
@@ -163,6 +163,8 @@ interface GameCanvasProps {
   bgMedia?: { image?: string; video?: string };
   /** 当前歌曲有外部 story.js（附加内容可见时优先于 3D 主题）。 */
   hasStoryboard?: boolean;
+  /** 当前歌曲使用了自定义音频（非内置合成曲）时，不触发内置 3D 剧情 BGA。 */
+  hasCustomAudio?: boolean;
   /** 玩家在「设置 - 主题」选择的循环动态背景主题。 */
   bgTheme?: BgThemeId;
   /** 勾选「禁用附加内容」时跳过内置曲目 3D 故事 BGA，改用所选循环主题。 */
@@ -180,6 +182,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   chart,
   bgMedia,
   hasStoryboard = false,
+  hasCustomAudio = false,
   viewportActive = true,
   isPlaying,
   isPaused,
@@ -540,16 +543,17 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   /** Chart effect toggles mirror — when false, projection/gridLines are
    *  forcibly disabled regardless of `projectionLeadMs` / tunnel.visible.
    *  Default to all-true if the chart omits effectToggles (see chartParser). */
+  const chartEffectToggles = chart.metadata.effectToggles;
   const effectTogglesRef = useRef({
     bloom: true, dynamicBackground: true, projection: true, gridLines: true,
-    ...((chart.metadata.effectToggles || {}) as Partial<typeof chart.metadata.effectToggles>),
+    ...((chartEffectToggles || {}) as Partial<NonNullable<ChartData['metadata']['effectToggles']>>),
   });
   useEffect(() => {
     effectTogglesRef.current = {
       bloom: true, dynamicBackground: true, projection: true, gridLines: true,
-      ...((chart.metadata.effectToggles || {}) as Partial<typeof chart.metadata.effectToggles>),
+      ...((chartEffectToggles || {}) as Partial<NonNullable<ChartData['metadata']['effectToggles']>>),
     };
-  }, [chart.metadata.effectToggles]);
+  }, [chartEffectToggles]);
   const autoPlayRef = useRef(autoPlay);
   const isEditorModeRef = useRef(isEditorMode);
   const activeToolRef = useRef(activeEditorTool);
@@ -679,8 +683,10 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     eventByIdRef.current = m;
   }, [chart, chartRuntime]);
 
+  const resetPlayStateRef = useRef(resetPlayState);
+  resetPlayStateRef.current = resetPlayState;
   useEffect(() => {
-    resetPlayState();
+    resetPlayStateRef.current();
     firstFrameReportedRef.current = false; // 新的一局：重新等待首帧上报
   }, [playSession, chart]);
 
@@ -759,7 +765,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     if (!containerRef.current) return;
     return setupThreeScene({
       container: containerRef.current,
-      chart, projectorRef, storyboardBridge, gameCanvasRef, hasAuthoredBg,
+      chart, projectorRef, storyboardBridge, gameCanvasRef, hasAuthoredBg, hasCustomAudio,
       sceneRef, cameraRef, rendererRef, groupsRef, composerRef, bloomComposerRef,
       particleFieldRef, particleVelRef, particleSpriteRef, stageBgControllerRef, ultraWallsRef, ultraLightPoolRef,
       shatterSystemsRef, selectionGizmoRef, beatPlaneFillRef, timePlaneEdgeRef, timePlaneFillRef,
@@ -771,7 +777,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       tick, resetPlayState,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chart.metadata.bgScheme.accentColor, chart.metadata.bgScheme.gradientStart, chart.metadata.bgScheme.gradientEnd, chart.metadata.noteColor, chart.metadata.synthScoreId, chart.metadata.effectToggles?.bloom, chart.metadata.effectToggles?.dynamicBackground, chart.metadata.effectToggles?.gridLines, chart.metadata.effectToggles?.projection, antialias, renderScale, allowBloom, allowDynamicBackground, allowDynamicLighting, allowHitEffects, bgTheme, disableExtraContent, hasAuthoredBg, songId, vpKey]);
+  }, [chart.metadata.bgScheme.accentColor, chart.metadata.bgScheme.gradientStart, chart.metadata.bgScheme.gradientEnd, chart.metadata.noteColor, chart.metadata.synthScoreId, chart.metadata.effectToggles?.bloom, chart.metadata.effectToggles?.dynamicBackground, chart.metadata.effectToggles?.gridLines, chart.metadata.effectToggles?.projection, antialias, renderScale, allowBloom, allowDynamicBackground, allowDynamicLighting, allowHitEffects, bgTheme, disableExtraContent, hasAuthoredBg, hasCustomAudio, songId, vpKey]);
 
   // ====== Quick-Create time/beat helpers =========================================
   /** Chart-clock timestamp -> beat, via the shared inverse in beatTime.ts.
