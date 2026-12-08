@@ -8,7 +8,7 @@ import { BLOOM_LAYER, JUDGE_Z } from '../../gameplayConstants';
 import { createSceneGroups, disposeSceneGroups, type SceneGroups } from './sceneGroups';
 import { createFrameGate } from '../../utils/frameLimiter';
 import { qualityStore } from '../../stores/qualityStore';
-import { setCanvasCapturer } from '../../utils/canvasCapture';
+import { createThumbnailCanvas, drawThumbnailSource, getCachedGameplayThumbnail, setCanvasCapturer, setCanvasThumbnailCapturer } from '../../utils/canvasCapture';
 import { recycleShatter, disposeEffectPools } from '../../hooks/useNoteEffects';
 import { timePlaneStore } from '../../stores/timePlaneStore';
 import { liveDragStore } from '../../stores/liveDragStore';
@@ -205,6 +205,24 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     try {
       if (s && c) r.render(s, c);
       return r.domElement.toDataURL('image/png');
+    } catch {
+      return null;
+    }
+  });
+
+  setCanvasThumbnailCapturer((width, height) => {
+    const cached = getCachedGameplayThumbnail();
+    if (cached) return cached;
+    const r = rendererRef.current;
+    const s = sceneRef.current;
+    const c = cameraRef.current;
+    if (!r) return null;
+    try {
+      if (s && c) r.render(s, c);
+      const target = createThumbnailCanvas(width, height);
+      if (!target) return null;
+      drawThumbnailSource(target.ctx, r.domElement, target.canvas.width, target.canvas.height, '#080b12');
+      return target.canvas.toDataURL('image/png');
     } catch {
       return null;
     }
@@ -602,6 +620,8 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
 
   return () => {
     resizeDisposed = true;
+    setCanvasCapturer(null);
+    setCanvasThumbnailCapturer(null);
     resizeRendererRef.current = () => {};
     cancelAnimationFrame(animIdRef.current);
     clearInterval(watchdog);

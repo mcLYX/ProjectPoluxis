@@ -532,7 +532,7 @@ export const TimingSectionBody: React.FC<{
                   onCommit={(v) => onUpdateBpmPoint(idx, { beat: v ?? 0 })}
                   className="w-16 glass-input border border-white/12 rounded px-1.5 py-0.5 text-cyan-200 font-mono"
                 />
-                <span className="text-white/40">拍 →</span>
+                <span className="text-white/40">{t('editor.beatArrow')}</span>
                 <NumField
                   value={p.bpm}
                   placeholder="120"

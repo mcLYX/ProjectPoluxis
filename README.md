@@ -145,35 +145,34 @@ npm run preview
 
 ## 如何打包 ZIP 谱面包
 
-ZIP 导入与导出共用同一套 **`info.json`（单曲目录）+ `beatmaps.json`（专辑 / 多曲清单）** 规范，导出的单曲 / 专辑压缩包均可原样导回，且专辑压缩包解压到静态谱面服务器即可直接使用（无需重新跑索引脚本）。
+ZIP 谱面包用于快速分享整张专辑或一套曲目。**两种格式都支持，推荐方式一**：
 
-### 方式一：单曲打包 / 按文件夹结构自动识别（无需 beatmaps.json）
+### 方式一：按文件夹结构打包（无需清单）
 
-单曲目录可直接压进 ZIP（允许套一层歌曲目录，或直接平铺在压缩包根目录），导回根目录时直接成为独立曲目，导回专辑内时加入当前专辑：
+一个文件夹 = 一首歌，文件夹名即歌曲标题。整包解压后每个文件夹会自动成为一首歌曲（同名文件夹下的多个谱面文件 = 多个难度）：
 
 ```
-单曲包.zip
-└── 歌曲名/
-    ├── info.json         # 可选：标准歌曲描述（编辑器与「导出 zip」自动生成）
-    ├── 0.json / 1.json   # 谱面（优先 N.json / *.lc1；也兼容合法 .json / .chart）
-    ├── cover.jpg         # 可选：封面（支持 jpg / jpeg / png / webp）
-    ├── base.mp3          # 可选：音频（支持 mp3/ogg/wav/m4a/aac/flac/webm；无真音频时可回退 base.lms1）
-    ├── bg.jpg            # 可选：背景图片（jpg / jpeg / png / webp）
-    ├── bga.mp4           # 可选：背景视频（mp4 / webm，优先级高于图片）
-    └── story.js          # 可选：故事板（完整版 3D 专属，同目录额外 .json 作为外部资源）
+我的专辑.zip
+├── 歌曲A/
+│   ├── 1.json            # 难度谱面（任意命名，按 metadata.difficulty 识别难度）
+│   ├── 2.json
+│   ├── cover.png         # 可选：封面
+│   ├── audio.mp3         # 可选：背景音乐（mp3/ogg/wav/m4a/aac/flac/webm）
+│   ├── bg.jpg            # 可选：背景图片（见「扩展内容」章节）
+│   ├── bga.mp4           # 可选：背景视频（优先级高于图片）
+│   └── story.js          # 可选：故事板（完整版 3D 专属）
+└── 歌曲B/
+    ├── chart.json        # 文件名随意
+    └── song.ogg
 ```
 
-> 导出的 `.lc1` / 压缩包内包含的 `.lc1` 谱面导入时会自动转为标准 JSON；若同时存在真音频与 `.lms1` 合成乐谱，优先采用真音频。支持多层子目录专辑（如 `专辑/子专辑/曲目/`），系统会自动识别每首歌曲所在的叶目录并还原嵌套专辑结构，同时忽略 `__MACOSX/`、`._*`、`.DS_Store` 等系统垃圾条目。
+导入规则：每个包含谱面文件（`.json` / `.chart`）的文件夹生成一首歌；难度名取自谱面内 `metadata.difficulty`（如 `"Hard Lv.6"` → 名称 Hard、等级 6），未标注则回退为 `NORMAL`；音频 / 封面缺失时给出警告但照常导入（无音频仍可游玩，播放合成器音）。
 
-### 方式二：带 `beatmaps.json` 清单打包（推荐用于整张专辑与嵌套子专辑）
+### 方式二：带 beatmaps.json 清单打包
 
-在压缩包根目录放置 `beatmaps.json`（结构见[在线谱面服务器](#搭建在线谱面服务器)），其中 `cover` / `audio` / `chartFile` 等引用写**相对压缩包根的路径**，同时保留每个曲目目录内的 `info.json`：
+压缩包内放一个 `beatmaps.json`（结构见[在线谱面服务器](#搭建在线谱面服务器)），其中 `cover` / `audio` / `chartFile` 等引用写**包内相对路径**，导入时会按路径自动把文件写入本地库。适合精确控制专辑层级、嵌套专辑与排序。
 
-- 游戏内对本地**专辑**执行「导出 zip」即生成此结构（支持嵌套子专辑与空专辑，在根目录导入还原为根专辑，在专辑内导入原样嵌套为子专辑）；
-- 解压到静态谱面服务器可直接被在线清单读取；
-- 从服务器或已导出专辑中单独压缩某个子专辑目录（不带外层 `beatmaps.json`）也能被文件夹模式自动识别并还原。
-
-> 限制：单个压缩包上限 600MB；单次最多 200 首歌；空文件夹 / 无有效谱面的目录会被跳过并提示。
+> 限制：单个压缩包上限 600MB；单次最多 200 首歌；空文件夹 / 无谱面文件夹会被跳过并提示。
 
 ---
 
@@ -801,34 +800,41 @@ npm run preview   # 试听效果（需部署者已提供 /sounds 或依赖合成
 ```
 .
 ├── index.html              # 应用入口
-├── vite.config.ts          # 构建 / 部署配置（base、端口、排除私有内容等）
+├── vite.config.ts          # 构建 / 部署配置（base、端口等）
 ├── capacitor.config.ts     # 安卓打包配置
-├── scripts/                # Lite 单文件构建与打包辅助脚本（build-lite.mjs 等）
 ├── src/
-│   ├── App.tsx             # 顶层路由与状态编排
-│   ├── stores/             # 跨组件状态（画质 / 主题 / Mod / 账号 / 选区 / 播放头等）
-│   ├── components/         # UI 与画布宿主（GameCanvas、Editor2DCanvas、SongSelect、editor/ 等）
-│   ├── renderers/          # 渲染层（three/ 3D 与 stageBg 舞台背景；canvas2d/ 2D 回退渲染）
-│   ├── systems/            # 纯判定、特效与快速制谱逻辑
-│   ├── hooks/              # 游玩会话、编辑器工程、判定与手势 Hooks
-│   ├── tutorial/           # 新手引导、音画校准、教学谱面与实时提示
-│   ├── formats/            # LC1 / LMS1 压缩谱面与编曲表达式编解码
-│   ├── shared/             # Full 版与 Lite 版共用的单源核心逻辑（ES5 兼容）
-│   ├── platform/           # 平台适配器与运行环境封装
-│   ├── audio/              # AudioManager、NeonSynth 合成器、BPM 检测与 Brainwave 自动写谱
-│   ├── data/               # 内置曲目（builtin/）、IndexedDB 本地库、ZIP 导入导出与清单加载
-│   ├── utils/              # 谱面解析（chartParser）、运行时调度与放置规则 DSL（editorRules）
-│   └── lite/               # Lite 版模块化源（build:lite 拼成单文件 HTML，见上文「Lite 版与构建」）
-│       ├── components/*.js # 按数字顺序拼接的共享作用域 IIFE
-│       ├── styles/         # base.css / ie9.css
-│       └── index.template.html
+│   ├── App.tsx             # 顶层路由与状态
+│   ├── components/
+│   │   ├── GameCanvas.tsx      # 3D 游戏 / 快速制谱渲染
+│   │   ├── Editor2DCanvas.tsx  # 2D 编辑器画布
+│   │   ├── VisualChartEditor.tsx # 编辑器 UI 与手势
+│   │   ├── SongSelect.tsx      # 选歌界面
+│   │   ├── SettingsModal.tsx   # 设置（质量 / 皮肤 / 网络 / 语言 / 帮助）
+│   │   ├── SkinManager.tsx     # 皮肤导入 / 选择 / 删除
+│   │   ├── NetworkSettings.tsx # 在线谱面服务器管理
+│   │   ├── filemgr/            # 文件管理器（本地库 / ZIP 导入 / 服务器）
+│   │   └── ...
+│   ├── data/
+│   │   ├── demoCharts.ts       # 内置示范谱面（硬编码）
+│   │   ├── libraryStore.ts     # 本地谱面库（IndexedDB）读写 / 增删改 / 移动
+│   │   ├── zipImport.ts        # ZIP / 散文件谱面导入（fflate 解压）
+│   │   ├── onlineServers.ts    # 在线谱面服务器列表与切换
+│   │   ├── skinStore.ts        # 皮肤 ZIP 导入 / 贴图预加载
+│   │   └── beatmapLoader.ts    # 清单装配（内置+在线+本地）与谱面加载
+│   ├── utils/
+│   │   ├── chartParser.ts      # 谱面 JSON 解析 / 校验 / 导出
+│   │   └── editorRules.ts      # 编辑器“放置规则”DSL 解释器
+│   ├── lite/               # Lite 版模块化源（build:lite 拼成单文件 HTML，见上文「Lite 版与构建」）
+│   │   ├── components/*.js   # 按数字顺序拼接的共享作用域 IIFE
+│   │   ├── styles/          # base.css / ie9.css
+│   │   └── index.template.html
+│   └── audio/AudioManager.ts   # 音频与合成器音效
 ├── beatmaps/               # （可选）你的谱面 / 封面 / 音乐源目录，见上文
 ├── public/
-│   ├── beatmaps/           # （可选）update-beatmaps.mjs 生成的在线索引与外部谱面（不随 build 进 dist/，由部署者随服务器提供）
-│   ├── sounds/             # （可选）自定义 tap/touch/slide/ui 命中音效（同上，不进 dist/）
-│   └── lite/               # build:lite 生成的 Lite 单文件产物
+│   ├── beatmaps/           # update-beatmaps.mjs 生成的索引（构建时进 dist/）
+│   └── sounds/             # （可选）自定义 tap/touch/slide/ui.ogg 命中音效
 ├── update-beatmaps.mjs     # 扫描 beatmaps/ 生成 beatmaps.json 的脚本
-└── dist/                   # 构建产物（需自己 build，部署用）
+└── dist/                   # 构建产物（需自己build，部署用）
 ```
 
 > 运行所需的谱面、音频等「外部内容」为可选资源；缺失时由内置示范内容 / 合成器音效兜底。这些个人内容默认被 `.gitignore` 忽略，不会随仓库提交。

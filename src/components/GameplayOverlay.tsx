@@ -233,7 +233,7 @@ export const GameplayHud: React.FC<GameplayHudProps> = React.memo((p) => {
               <button
                 onClick={p.onExit}
                 className="glass-btn w-14 h-14 rounded-full text-white/85 hover:text-white flex items-center justify-center cursor-pointer group"
-                title={p.tutorialMode ? '退出教程（计为完成）' : p.isPlayTestMode ? t('hud.backToEditor') : t('hud.backToMenu')}
+                title={p.tutorialMode ? t('hud.exitTutorial') : p.isPlayTestMode ? t('hud.backToEditor') : t('hud.backToMenu')}
               >
                 <ArrowLeft size={22} className="group-hover:-translate-x-0.5 transition" />
               </button>
@@ -257,7 +257,7 @@ export const GameplayHud: React.FC<GameplayHudProps> = React.memo((p) => {
                 <button
                   onClick={p.onRetry}
                   className="w-14 h-14 rounded-full border flex items-center justify-center transition cursor-pointer group"
-                  title={p.tutorialMode ? '重开本节' : t('hud.retry')}
+                  title={p.tutorialMode ? t('hud.retrySection') : t('hud.retry')}
                   style={{
                     borderColor: pal.hudAccent40,
                     background: withAlpha(pal.accent, 0.1),

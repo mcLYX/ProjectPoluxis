@@ -1,7 +1,7 @@
 import React from 'react';
 import { ArrowRight, Check, RotateCcw } from 'lucide-react';
 import { useI18n } from '../i18n';
-import type { CalibrationStep } from './types';
+import type { CalibrationStep } from './CalibrationFlow';
 
 interface CalibrationFooterProps {
   step: CalibrationStep;

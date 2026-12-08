@@ -839,5 +839,6 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
       firstFrameReportedRef,
       onFirstFrameRef,
     });
+
   };
 }

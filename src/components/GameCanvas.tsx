@@ -671,9 +671,18 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
 
   // 返回菜单 / 结算（非 暂停、非编辑器）时保留最后一帧场景状态作为静态背景。
   // 不在这里 reset：新一局会在 playSession/chart 变化时清场。
+  // 渲染这一帧时必须临时按“暂停”处理：renderNotesFrame 的音符可见性依赖
+  // playing || paused || editor；若以 isPlaying=false 直接 tick，它会先隐藏
+  // 所有音符再画，菜单的全屏模糊就会从游戏帧闪成空场景。
   useEffect(() => {
     if (!isPlaying && !isPaused && !isEditorMode) {
-      renderOnceRef.current();
+      const wasPaused = isPausedRef.current;
+      isPausedRef.current = true;
+      try {
+        renderOnceRef.current();
+      } finally {
+        isPausedRef.current = wasPaused;
+      }
     }
   }, [isPlaying, isPaused, isEditorMode]);
 

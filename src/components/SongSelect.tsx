@@ -75,6 +75,7 @@ function dimAccentGradient(hex: string): string {
   return `linear-gradient(160deg, rgba(${r}, ${g}, ${b}, 0.45) 0%, rgba(10, 13, 18, 0.92) 100%)`;
 }
 
+
 /** Glowing dot used to separate the 内置 · 在线 · 本地 source segments. */
 function SegmentDivider() {
   return (
@@ -235,6 +236,8 @@ export const SongSelect: React.FC<SongSelectProps> = React.memo(({
   const [bgLayers, setBgLayers] = useState<{ a: string; b: string }>({ a: '', b: '' });
   const [activeBgLayer, setActiveBgLayer] = useState<'a' | 'b'>('a');
   const activeBgLayerRef = useRef<'a' | 'b'>('a');
+  /** 封面层显隐都延迟 500ms，再走 600ms 淡入/淡出。 */
+  const [bgRevealed, setBgRevealed] = useState(false);
 
   const notifyStateChange = useCallback(() => {
     onStateChange?.({
@@ -417,10 +420,8 @@ export const SongSelect: React.FC<SongSelectProps> = React.memo(({
     return stored !== undefined && stored < total ? stored : 0;
   }, [selectedDifficulties]);
 
-  // Dim, blurred cover background. Fades in when a card is expanded (any album
-  // or song) and cross-dissolves when switching cards. When a card has no cover
-  // we fall back to its (dimmed) accent color. All transitions are delayed 0.5s
-  // via CSS transition-delay on the layers below.
+  // 模糊背景改为"低分辨率烘焙 + 平滑放大"：
+  // 最早的全屏模糊方案：A/B 封面层保持原图，最后叠一层统一 backdrop blur。
   const activeBgCoverItemId = result ? result.songId : expandedId;
   const targetBg = (() => {
     if (!activeBgCoverItemId) return '';
@@ -431,9 +432,19 @@ export const SongSelect: React.FC<SongSelectProps> = React.memo(({
   })();
 
   useEffect(() => {
-    if (!targetBg) return; // collapsed: keep last layer so it can fade out
-    // Commit the new background exactly when the wrapper starts fading in, so
-    // decode + 48px blur do not touch the card's click-to-first-frame path.
+    let timer: number | undefined;
+    if (activeBgCoverItemId) {
+      if (!bgRevealed) timer = window.setTimeout(() => setBgRevealed(true), BG_FADE_DELAY_MS);
+    } else if (bgRevealed) {
+      timer = window.setTimeout(() => setBgRevealed(false), BG_FADE_DELAY_MS);
+    }
+    return () => {
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [activeBgCoverItemId, bgRevealed]);
+
+  useEffect(() => {
+    if (!targetBg) return;
     const timer = window.setTimeout(() => {
       const next: 'a' | 'b' = activeBgLayerRef.current === 'a' ? 'b' : 'a';
       setBgLayers((prev) => ({ ...prev, [next]: targetBg }));
@@ -1057,19 +1068,11 @@ export const SongSelect: React.FC<SongSelectProps> = React.memo(({
       onClick={handleContainerClick}
       className="absolute inset-0 z-20"
     >
-      {/* 压暗 + 背景模糊层：单独提成一层，不再挂在容器自身上。
-          带 backdrop-filter 的元素会成为其后代的 backdrop root —— 容器自己带
-          模糊时，左下头像、右下管理菜单以及所有玻璃面板只能采到本层内部的内容，
-          采不到容器之外的页面背景，表现就是"模糊没渲染出来、几乎透明"（安卓
-          WebView 上尤其明显）。改为兄弟层之后，面板的 backdrop 才是真正的页面
-          背景，磨砂玻璃才成立。 */}
-      {/* A/B: game backdrop dim (no blur), then unblurred cover layers, then a
-          single constant 48px backdrop blur over both. */}
       <div aria-hidden className="absolute inset-0 z-0 bg-black/45 pointer-events-none" />
       <div
         aria-hidden
         className="absolute inset-0 z-0 overflow-hidden pointer-events-none"
-        style={{ opacity: activeBgCoverItemId ? 1 : 0, transition: `opacity 600ms ease ${BG_FADE_DELAY_MS}ms` }}
+        style={{ opacity: bgRevealed ? 1 : 0, transition: 'opacity 600ms ease' }}
       >
         <div
           className="absolute inset-0 bg-cover bg-center"
@@ -1091,7 +1094,7 @@ export const SongSelect: React.FC<SongSelectProps> = React.memo(({
         />
         <div className="absolute inset-0 bg-black/70" />
       </div>
-      <div aria-hidden className="absolute inset-0 z-0 pointer-events-none" />
+      <div aria-hidden className="absolute inset-0 z-0 backdrop-blur-[48px] pointer-events-none" />
 
       {/* 全屏层：卡片轮播横向铺满整屏（滚动连续），上下栏另行固定在 2:1 安全区 */}
       <div className="absolute inset-0 flex flex-col">

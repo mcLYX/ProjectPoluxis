@@ -12,6 +12,7 @@ import { beatGuideStore } from '../stores/beatGuideStore';
 import { selectionStore } from '../stores/selectionStore';
 import type { QuickCreateDelta } from '../systems/quickCreate';
 import { createFrameGate } from '../utils/frameLimiter';
+import { createThumbnailCanvas, drawThumbnailSource, setCanvasThumbnailCapturer } from '../utils/canvasCapture';
 import { qualityStore } from '../stores/qualityStore';
 import {
   fitCameraDistance2D,
@@ -116,6 +117,17 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
     });
     if (!ctx) return;
     ctx.imageSmoothingEnabled = false;
+
+    setCanvasThumbnailCapturer((width, height) => {
+      const target = createThumbnailCanvas(width, height);
+      if (!target) return null;
+      try {
+        drawThumbnailSource(target.ctx, canvas, target.canvas.width, target.canvas.height, '#080b12');
+        return target.canvas.toDataURL('image/png');
+      } catch {
+        return null;
+      }
+    });
 
     const view = { w: 0, h: 0, aspect: 1, cd: 4.96, dpr: 1, pxPerUnit: 0 };
     const renderState = { dirty: true };
@@ -437,6 +449,7 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
 
     return () => {
       viewportDisposed = true;
+      setCanvasThumbnailCapturer(null);
       cancelAnimationFrame(raf);
       raf = 0;
       ensureLoopRef.current = null;

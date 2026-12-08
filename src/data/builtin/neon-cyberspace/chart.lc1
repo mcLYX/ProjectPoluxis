@@ -340,21 +340,21 @@ N|24200|195|110|h|3|-|-|-|-|0
 N|24400|195|-105|h|3|-|-|-|-|0
 N|24600|-195|-105|h|3|-|-|-|-|0
 N|24800|-200|-15|s|2|-|3|-|25000:0:65:-:3;25200:200:-15:-:2|0
-E|100|tx|01 · Boot Sequence|250|2800|3|-|-78
+# narrative @1.00: 01 · Boot Sequence
 E|3200|bg|10|11|150|3
-E|3200|tx|02 · Neon Grid|200|2800|2|-|-78
+# narrative @32.00: 02 · Neon Grid
 E|6400|bg|12|13|150|3
 E|6400|nc|14|120|3
-E|6400|tx|03 · Cyberspace Mainframe|220|2800|7|-|-78
+# narrative @64.00: 03 · Cyberspace Mainframe
 E|12800|bg|15|16|180|3
 E|12800|nc|3|150|3
 E|12800|sp|88|-|150|3
-E|12800|tx|04 · Hologram Rain|220|2800|3|-|-78
+# narrative @128.00: 04 · Hologram Rain
 E|15400|sp|100|-|150|3
 E|16000|bg|17|18|150|3
 E|16000|nc|5|100|3
-E|16000|tx|05 · Overdrive Horizon|220|3000|6|-|-78
+# narrative @160.00: 05 · Overdrive Horizon
 E|19200|nc|2|120|3
 E|22400|bg|0|19|200|3
 E|22400|nc|9|150|3
-E|22400|tx|06 · Signal Decay|250|2800|9|-|-78
+# narrative @224.00: 06 · Signal Decay

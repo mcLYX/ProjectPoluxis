@@ -143,7 +143,7 @@ export function useEditorProject(p: UseEditorProjectParams) {
       const url = await resolveRefForUse(audio);
       if (!url) {
         console.warn('[editor] 音频引用无法解析：', audio);
-        setAppToast('编辑器音频加载失败：音频引用不存在');
+        setAppToast(t('editor.audioMissingRef'));
         return false;
       }
       if (globalAudio.getActiveURL?.() === url) return true;
@@ -151,10 +151,10 @@ export function useEditorProject(p: UseEditorProjectParams) {
       return true;
     } catch (e) {
       console.error('加载编辑器音频失败', { audio }, e);
-      setAppToast('编辑器音频加载失败，详见控制台');
+      setAppToast(t('editor.audioLoadFailed'));
       return false;
     }
-  }, [setAppToast]);
+  }, [setAppToast, t]);
 
   const promptAutoDetectBpmRef = useRef<(notesCount?: number) => Promise<void>>(async () => {});
 
@@ -515,9 +515,9 @@ export function useEditorProject(p: UseEditorProjectParams) {
       }
     } catch (err) {
       console.error('卸载歌曲媒体失败', err);
-      setAppToast('卸载失败，详见控制台');
+      setAppToast(t('editor.unlinkFailed'));
     }
-  }, [editorTarget, setStoryUrl, setBgMedia, editorMediaRef, setAppToast]);
+  }, [editorTarget, setStoryUrl, setBgMedia, editorMediaRef, setAppToast, t]);
 
   const handleSaveChartToLocal = useCallback(async (): Promise<boolean> => {
     await waitForTextSafety();
@@ -623,7 +623,7 @@ export function useEditorProject(p: UseEditorProjectParams) {
         materialized.difficulties.find((d) => d.name === name) ??
         materialized.difficulties[liveIdx] ??
         materialized.difficulties[materialized.difficulties.length - 1];
-      if (!liveEntry?.chartFile) throw new Error('当前难度谱面未能写入本地库');
+      if (!liveEntry?.chartFile) throw new Error(t('editor.chartNotSavedToLibrary'));
 
       const mediaPatch: Partial<SongItem> = {
         title: metaTitle,

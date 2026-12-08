@@ -7,6 +7,7 @@ export interface OnlineServer {
   fixed?: boolean;
 }
 
+import { getTranslation } from '../i18n';
 import { safeStorage } from '../utils/storage';
 
 const KEY_USER_SERVERS = 'poluxis.userServers';
@@ -61,7 +62,7 @@ function currentServerBaseUrl(): string {
 export function makeCurrentServer(): OnlineServer {
   return {
     id: CURRENT_SERVER_ID,
-    label: location.host || '本机服务器',
+    label: location.host || getTranslation('servers.local'),
     baseUrl: currentServerBaseUrl(),
     fixed: true,
   };

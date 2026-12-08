@@ -1,4 +1,5 @@
 import type { AlbumItem, SongItem, DifficultyEntry, BeatmapItem } from '../types/beatmap';
+import { getTranslation } from '../i18n';
 import { generateId, getLibrary, saveLibrary, deleteFiles, storeFileDedup } from './idb';
 
 const listeners = new Set<() => void>();
@@ -83,7 +84,7 @@ export async function createAlbum(partial?: Partial<AlbumItem>): Promise<AlbumIt
   const album: AlbumItem = {
     type: 'album',
     id: partial?.id ?? generateId('album'),
-    title: partial?.title ?? '新专辑',
+    title: partial?.title ?? getTranslation('library.newAlbum'),
     artist: partial?.artist ?? '',
     cover: partial?.cover ?? '',
     accentColor: partial?.accentColor ?? '#22d3ee',
@@ -448,7 +449,7 @@ export async function moveAlbum(
 
 async function fetchAndStoreLocal(url: string): Promise<string> {
   const res = await fetch(url);
-  if (!res.ok) throw new Error(`下载失败: ${res.status}`);
+  if (!res.ok) throw new Error(getTranslation('library.downloadFailed', { status: String(res.status) }));
   const blob = await res.blob();
   return storeFileDedup(blob);
 }
