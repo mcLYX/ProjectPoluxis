@@ -47,6 +47,15 @@ let state: ModsState = { ...DEFAULT_MODS };
 const listeners = new Set<() => void>();
 
 function commit(next: ModsState): void {
+  if (
+    state.auto === next.auto &&
+    state.flip === next.flip &&
+    state.speed === next.speed &&
+    state.goal === next.goal &&
+    state.judge === next.judge
+  ) {
+    return;
+  }
   state = next;
   listeners.forEach((cb) => cb());
 }

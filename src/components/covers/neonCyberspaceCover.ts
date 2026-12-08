@@ -9,7 +9,7 @@ import {
   hash01,
   tracePoly,
   drawNeonTube,
-} from '../../utils/cover3d';
+} from './cover3d';
 import {
   ART_W,
   ART_H,

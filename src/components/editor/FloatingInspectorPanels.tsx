@@ -143,7 +143,7 @@ export const NoteChainPanel: React.FC<NoteChainPanelProps> = ({
         <div className="flex items-center gap-2">
           <div
             onPointerDown={onPanelPointerDown}
-            className="w-5 h-5 flex items-center justify-center text-cyan-400/50 hover:text-cyan-400 active:text-cyan-300 cursor-grab active:cursor-grabbing mr-1 select-none shrink-0 animate-pulse"
+            className="w-5 h-5 flex items-center justify-center text-cyan-400/50 hover:text-cyan-400 active:text-cyan-300 cursor-grab active:cursor-grabbing mr-1 select-none shrink-0"
             style={{ touchAction: 'none' }}
             title={t('editor.dragPanel')}
           >
@@ -675,7 +675,7 @@ export const BatchEditPanel: React.FC<BatchEditPanelProps> = ({
         <div className="flex items-center gap-2">
           <div
             onPointerDown={onPanelPointerDown}
-            className="w-5 h-5 flex items-center justify-center text-amber-400/50 hover:text-amber-400 active:text-amber-300 cursor-grab active:cursor-grabbing mr-1 select-none shrink-0 animate-pulse"
+            className="w-5 h-5 flex items-center justify-center text-amber-400/50 hover:text-amber-400 active:text-amber-300 cursor-grab active:cursor-grabbing mr-1 select-none shrink-0"
             style={{ touchAction: 'none' }}
             title={t('editor.dragPanel')}
           >

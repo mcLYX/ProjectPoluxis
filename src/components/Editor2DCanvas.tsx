@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { memo, useCallback, useEffect, useRef } from 'react';
 import { globalAudio } from '../audio/AudioManager';
 import { usePropRefs } from '../hooks/usePropRefs';
 import { liveDragStore } from '../stores/liveDragStore';
 import { playheadStore } from '../stores/playheadStore';
+import { qualityStore } from '../stores/qualityStore';
+import { selectionStore } from '../stores/selectionStore';
 import type { ChartData } from '../types/game';
 import { beatToSecondsMultiBpm } from '../utils/beatTime';
+import { createFrameGate } from '../utils/frameLimiter';
 import { buildLayerTree, layerOffsetAt, type LayerOffset } from '../utils/layers';
 import { drawEditor2DFrame } from './editor2d/drawEditor2D';
 import {
@@ -52,7 +55,7 @@ interface Editor2DCanvasProps {
   showWaveform?: boolean;
 }
 
-export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
+export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = memo(({
   chart,
   gameTime,
   isPlaying,
@@ -75,13 +78,21 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const wrapRectRef = useRef<DOMRect | null>(null);
+  const dirtyRef = useRef(true);
+  const markDirty = useCallback(() => { dirtyRef.current = true; }, []);
   const previewRef = useRef(preview);
 
   const chartRef = useRef(chart);
   const segsRef = useRef(buildSegments(chart));
   useEffect(() => {
     segsRef.current = buildSegments(chart);
+    dirtyRef.current = true;
   }, [chart]);
+
+  useEffect(() => {
+    dirtyRef.current = true;
+  }, [gameTime, isPlaying, snapSubdivision, activeTool, isMultiSelect, marqueeMode, vlineCount, pxPerBeat, preview, showWaveform]);
 
   const snapRef = useRef(snapSubdivision);
 
@@ -192,24 +203,39 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
     let raf = 0;
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
 
+    const updateWrapRect = () => {
+      wrapRectRef.current = wrap.getBoundingClientRect();
+    };
     const resize = () => {
       const r = wrap.getBoundingClientRect();
+      wrapRectRef.current = r;
       dpr = Math.min(window.devicePixelRatio || 1, 2);
       canvas.width = Math.max(1, Math.floor(r.width * dpr));
       canvas.height = Math.max(1, Math.floor(r.height * dpr));
       canvas.style.width = `${r.width}px`;
       canvas.style.height = `${r.height}px`;
+      dirtyRef.current = true;
     };
     resize();
     const ro = new ResizeObserver(resize);
     ro.observe(wrap);
+    window.addEventListener('scroll', updateWrapRect, { passive: true, capture: true });
 
     const caches: DrawCaches = {
       orderCache: null,
       multiSetCache: { ids: [], set: null },
     };
+    const frameGate = createFrameGate();
+    const unsubSel = selectionStore.subscribe(() => {
+      dirtyRef.current = true;
+    });
 
-    const draw = () => {
+    const draw = (nowMs: number) => {
+      raf = requestAnimationFrame(draw);
+      const active = isPlayingRef.current || dragRef.current != null;
+      if (!active && !dirtyRef.current) return;
+      if (!frameGate(nowMs, qualityStore.getSnapshot().maxFps)) return;
+      dirtyRef.current = false;
       const curTime = isPlayingRef.current ? globalAudio.getCurrentTime() : gameTimeRef.current;
       drawEditor2DFrame({
         ctx,
@@ -233,19 +259,22 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
         worldToPixel,
         offAt,
       });
-      raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
 
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
+      unsubSel();
+      window.removeEventListener('scroll', updateWrapRect, { capture: true });
       liveDragStore.clear();
     };
   }, [worldToPixel, offAt]);
 
   const { onPointerDown, onPointerMove, onPointerUp } = useEditor2DPointer({
     wrapRef,
+    wrapRectRef,
+    markDirty,
     chartRef,
     segsRef,
     snapRef,
@@ -286,11 +315,12 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
   }, []);
 
   useEffect(() => playheadStore.subscribe(() => {
+    dirtyRef.current = true;
     const a = marqueeAnchorRef.current;
     const pt = marqueePointerRef.current;
     const wrap = wrapRef.current;
     if (!a || !pt || !wrap) return;
-    const r = wrap.getBoundingClientRect();
+    const r = wrapRectRef.current ?? wrap.getBoundingClientRect();
     const curTime = isPlayingRef.current ? globalAudio.getCurrentTime() : gameTimeRef.current;
     const p0 = worldToPixel(a.t0, a.x0, r.width, r.height, curTime);
     marqueeRectRef.current = { x0: p0.px, y0: p0.py, x1: pt.px, y1: pt.py };
@@ -310,4 +340,4 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
       />
     </div>
   );
-};
+});

@@ -84,7 +84,8 @@ export const EditorHeatScrubber: React.FC<EditorHeatScrubberProps> = React.memo(
 
   const density = useMemo(
     () => buildChartDensity(chart, maxBeat, bucketCount),
-    [chart, maxBeat, bucketCount]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [chart.notes, maxBeat, bucketCount]
   );
 
   const dpr = Math.min(2, typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1);

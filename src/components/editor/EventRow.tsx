@@ -19,7 +19,7 @@ export interface EventRowProps {
   onDelete: () => void;
 }
 
-export const EventRow: React.FC<EventRowProps> = ({ event, bpm = 140, offset = 0, bpmlist, onSeek, onUpdate, onDelete }) => {
+export const EventRow: React.FC<EventRowProps> = React.memo(({ event, bpm = 140, offset = 0, bpmlist, onSeek, onUpdate, onDelete }) => {
   const [expanded, setExpanded] = useState(false);
   const { t } = useI18n();
 
@@ -347,4 +347,4 @@ export const EventRow: React.FC<EventRowProps> = ({ event, bpm = 140, offset = 0
       )}
     </div>
   );
-};
+});

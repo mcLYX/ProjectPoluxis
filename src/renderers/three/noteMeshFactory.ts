@@ -2,7 +2,7 @@ import type React from 'react';
 import * as THREE from 'three';
 import type { NoteType, SkinTextureSet } from '../../types/game';
 import type { PreparedNote } from '../../utils/chartRuntime';
-import type { SceneGroups } from '../../scenes/sceneGroups';
+import type { SceneGroups } from './sceneGroups';
 import { expandRing, type RingPt } from '../../systems/geometry';
 import {
   BLOOM_LAYER,
@@ -20,6 +20,7 @@ import {
   _touchOutlineGeo,
   _touchSkinGeo,
   _slideOutlineGeo,
+  _slideSkinGeo,
   _unitGeo,
   isSharedGeo,
   makeRingMesh,
@@ -187,9 +188,9 @@ export function createNoteMeshFactory(deps: NoteMeshFactoryDeps) {
     const g = new THREE.Group();
     const projTex = pickProj(type);
     if (projTex) {
-      const size = projSize(type);
+      const geo = type === 'tap' ? _tapSkinGeo : type === 'touch' ? _touchSkinGeo : _slideSkinGeo;
       const mesh = new THREE.Mesh(
-        new THREE.PlaneGeometry(size, size),
+        geo,
         new THREE.MeshBasicMaterial({
           color: new THREE.Color(c),
           transparent: true,

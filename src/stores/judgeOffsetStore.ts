@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { safeStorage } from './storage';
+import { safeStorage } from '../utils/storage';
 
 const STORAGE_KEY = 'poluxis_judge_offset_ms';
 export const MIN_JUDGE_OFFSET_MS = -160;
@@ -25,16 +25,15 @@ export function setJudgeOffsetMs(ms: number): void {
   listeners.forEach((cb) => cb());
 }
 
+const subscribeJudgeOffset = (cb: () => void): (() => void) => {
+  listeners.add(cb);
+  return () => {
+    listeners.delete(cb);
+  };
+};
+
 export function useJudgeOffsetMs(): number {
-  return useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => {
-        listeners.delete(cb);
-      };
-    },
-    () => judgeOffsetMs,
-  );
+  return useSyncExternalStore(subscribeJudgeOffset, getJudgeOffsetMs);
 }
 
 /**

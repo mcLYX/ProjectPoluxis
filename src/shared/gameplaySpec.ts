@@ -32,6 +32,26 @@ export var TAP_HIT_HALF = 1.2;
 export var TOUCH_HIT_HALF = 1.0;
 export var SLIDE_HIT_HALF = 1.2;
 export var HIT_WINDOW_MS = 160;
+export var NOTE_X_RANGE = 2.4;
+export var NOTE_Y_RANGE = 1.5;
+
+/* ---- Camera / Tunnel / Time-Plane spec ---- */
+export var CAMERA_VFOV = 52;
+export var FIT_HALF = 2.42;
+export var CAMERA_AXIS_Y = 0;
+export var TAN_HALF_FOV = Math.tan((CAMERA_VFOV * Math.PI) / 180 / 2);
+export var PLANE_HALF_X = 3.8;
+export var PLANE_HALF_Y = 2.5;
+export var TIME_PLANE_MIN_SCALE = 1 / 16;
+export var TIME_PLANE_MAX_STEPS = 512;
+export var WORLD_UNITS_PER_SECOND = 36;
+export var FADE_ZONE = 12;
+
+export function fitCameraDistance(aspect: number): number {
+  var dV = FIT_HALF / TAN_HALF_FOV;
+  var dH = FIT_HALF / (TAN_HALF_FOV * Math.max(aspect, 0.2));
+  return Math.max(dV, dH, 4.4);
+}
 
 /* ---- Chart spec ----
  * NOTE: EASING_TYPES is the single source of truth in src/shared/chartSchema.ts

@@ -241,6 +241,20 @@ export function getBpmAtBeat(tempoMap: CompiledTempoSegment[], beat: number): nu
   return tempoMap[lo].bpm;
 }
 
+const compiledScoreCache = new WeakMap<ScoreFile, CompiledScore>();
+
+/**
+ * 按 ScoreFile 引用缓存编译结果，避免预览/查时长/播放时对同一份乐谱多次重复编译。
+ */
+export function getCompiledScore(score: ScoreFile): CompiledScore {
+  let compiled = compiledScoreCache.get(score);
+  if (!compiled) {
+    compiled = compileScore(score);
+    compiledScoreCache.set(score, compiled);
+  }
+  return compiled;
+}
+
 export function compileScore(score: ScoreFile): CompiledScore {
   const beatsPerBar = getBeatsPerBar(score.meta.timeSignature);
   const totalBars = Math.max(1, score.meta.totalBars);

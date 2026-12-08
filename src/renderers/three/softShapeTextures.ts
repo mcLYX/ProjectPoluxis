@@ -3,6 +3,7 @@ import type { RingPt } from '../../systems/geometry';
 import {
   TAP_SIZE,
   TOUCH_SIZE,
+  SLIDE_SIZE,
   BLOOM_LAYER,
   TAP_RING_OUTER,
   TOUCH_RING_OUTER,
@@ -36,6 +37,7 @@ export const _unitGeo = markShared(new THREE.PlaneGeometry(1, 1));
 // material.color * map, so a plain opaque quad sized to the note bbox is enough.
 export const _tapSkinGeo = markShared(new THREE.PlaneGeometry(TAP_SIZE, TAP_SIZE));
 export const _touchSkinGeo = markShared(new THREE.PlaneGeometry(TOUCH_SIZE, TOUCH_SIZE));
+export const _slideSkinGeo = markShared(new THREE.PlaneGeometry(SLIDE_SIZE, SLIDE_SIZE));
 
 export interface SoftShapeTex {
   texture: THREE.CanvasTexture;

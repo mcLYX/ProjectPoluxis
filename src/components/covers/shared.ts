@@ -5,7 +5,7 @@ import {
   rgbaStr,
   normalize3,
   hash01,
-} from '../../utils/cover3d';
+} from './cover3d';
 
 export const ART_W = 420;
 export const ART_H = 560;

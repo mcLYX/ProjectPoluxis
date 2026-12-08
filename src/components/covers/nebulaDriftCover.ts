@@ -11,7 +11,7 @@ import {
   dot3,
   hash01,
   tracePoly,
-} from '../../utils/cover3d';
+} from './cover3d';
 import {
   ART_W,
   ART_H,

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useMemo, useState } from 'react';
+import React, { useEffect, useRef, useMemo } from 'react';
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -8,6 +8,7 @@ import { getScrollDistance, secondsToBeatMultiBpm } from '../utils/beatTime';
 import { getChartRuntime, layerDistAt, type PreparedNote } from '../utils/chartRuntime';
 import { buildLayerTree, layerOffsetAt, layerOffsetAtInto, applyLayerTransform, layerColorAt, noteLayerIdx, type LayerTree, type LayerOffset } from '../utils/layers';
 import { WORLD_UNITS_PER_SECOND } from '../systems/judge';
+import { isDepthInPickRange } from '../systems/editorViewportLogic';
 import { JUDGE_Z } from '../gameplayConstants';
 import { type TouchJudgeEnv, type TouchJudgeState } from '../systems/tapJudge';
 // 快速制谱手势引擎：渲染器无关，3D 与 2D(GameCanvas2D / Lite 画质) 共用同一份实现。
@@ -16,12 +17,12 @@ import {
   type QuickCreateDelta,
   type QuickCreateController,
 } from '../systems/quickCreate';
-import { type SceneGroups } from '../scenes/sceneGroups';
+import { type SceneGroups } from '../renderers/three/sceneGroups';
 import { usePropRefs } from '../hooks/usePropRefs';
 import { selectionStore } from '../stores/selectionStore';
 import { timePlaneStore } from '../stores/timePlaneStore';
 import { DEFAULT_BG_THEME, type BgThemeId } from '../stores/themeStore';
-import type { StageBgController } from '../renderers/three/stageBg/types';
+import { resolveStageBgMode, type StageBgController } from '../renderers/three/stageBg/types';
 import type { JudgeSystemContext } from '../hooks/judgeContext';
 import { useJudgeSystem } from '../hooks/useJudgeSystem';
 import { useNoteEffects } from '../hooks/useNoteEffects';
@@ -49,7 +50,6 @@ import {
   type SlideMeshSet,
 } from '../renderers/three/canvasHelpers';
 import {
-  TIME_PLANE_MIN_SCALE,
   computeTimePlaneFrame as computeTimePlaneFrameHelper,
   updateBeatGuide as updateBeatGuideHelper,
   updateTimePlanePreview as updateTimePlanePreviewHelper,
@@ -66,7 +66,11 @@ import {
   createNoteMeshFactory,
 } from '../renderers/three/noteMeshFactory';
 import { createRenderTick } from '../renderers/three/renderTick';
-import { createPlayStateController } from '../renderers/three/playStateEvents';
+import {
+  disposeNoteMeshEntry,
+  disposeSlideMeshSet,
+  createPlayStateController,
+} from '../renderers/three/playStateEvents';
 import { createCanvasPointerController } from '../renderers/three/pointerBridge';
 export type { SlideRt };
 export { _unitGeo, makeSoftRingTexture };
@@ -604,48 +608,16 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   });
 
   useEffect(() => {
-    const prev = skinTexturesRef.current;
     skinTexturesRef.current = skinTextures ?? null;
-    // 释放上一套皮肤贴图，避免 GPU 资源泄漏。
-    if (prev) {
-      (Object.values(prev) as (THREE.Texture | undefined)[]).forEach((t) => t?.dispose?.());
-    }
-    // 贴图变更时移除并销毁已构建的 note / slide 网格，使其在下帧用新贴图重建。
-    noteMeshesRef.current.forEach((entry) => {
-      entry.group?.traverse((o) => {
-        const mat = (o as THREE.Mesh).material as THREE.Material | undefined;
-        mat?.dispose?.();
-      });
-      entry.group?.removeFromParent();
-      // BUGFIX: 之前漏掉 tap/touch 的投影组（slide 分支有 nd.proj.removeFromParent，
-      // 这里没有）。贴图变更（每次进游戏皮肤引用都会重载）时旧投影变成场景中的
-      // 孤儿对象：它不在任何 ref 里，渲染循环不再更新它，会以最后一次游戏帧的
-      // visible 状态 + 皮肤投影材质透明度(0.5) 残留在屏幕上——所以只有自定义皮肤
-      // 时可见，且退出/重试都清不掉。
-      entry.projectionGroup?.traverse((o) => {
-        const mat = (o as THREE.Mesh).material as THREE.Material | undefined;
-        mat?.dispose?.();
-      });
-      entry.projectionGroup?.removeFromParent();
-    });
+    // 贴图变更时移除并销毁已构建的 note / slide 网格，使其在下帧用新贴图重建；
+    // 旧贴图纹理本身的释放由加载方（useAppSettings）统一管理。
+    noteMeshesRef.current.forEach(disposeNoteMeshEntry);
     noteMeshesRef.current.clear();
-    slideMeshesRef.current.forEach((sm) => {
-      sm.nodes.forEach((nd) => {
-        nd.group.removeFromParent();
-        if (nd.proj) {
-          nd.proj.traverse((o) => {
-            const mat = (o as THREE.Mesh).material as THREE.Material | undefined;
-            mat?.dispose?.();
-          });
-          nd.proj.removeFromParent();
-        }
-      });
-      sm.pipes.forEach((p) => p.mesh.removeFromParent());
-    });
+    slideMeshesRef.current.forEach(disposeSlideMeshSet);
     slideMeshesRef.current.clear();
   }, [skinTextures]);
-  // 默认皮肤自定义项：变更时同步到 ref（新建 note 时读取），并重建已存在的
-  // 默认外观网格，使线框粗细/颜色即时生效。
+
+  // 默认皮肤自定义项：同步到 ref（颜色/透明度/开关每帧实时读取，不销毁网格）。
   useEffect(() => {
     defaultSkinInnerEnabledRef.current = defaultSkinInnerEnabled;
     defaultSkinOuterEnabledRef.current = defaultSkinOuterEnabled;
@@ -653,25 +625,17 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     defaultSkinOuterColorRef.current = defaultSkinOuterColor;
     defaultSkinOuterAlphaRef.current = defaultSkinOuterAlpha;
     defaultSkinJudgeWidthRef.current = defaultSkinJudgeWidth;
+  }, [defaultSkinInnerEnabled, defaultSkinOuterEnabled, defaultSkinOuterWidth, defaultSkinOuterColor, defaultSkinOuterAlpha, defaultSkinJudgeWidth]);
+
+  // 仅几何/贴图烘培宽度变化且使用默认皮肤时才重建网格。
+  useEffect(() => {
     if (!skinTexturesRef.current) {
-      noteMeshesRef.current.forEach((entry) => {
-        entry.group?.traverse((o) => {
-          const mat = (o as THREE.Mesh).material as THREE.Material | undefined;
-          mat?.dispose?.();
-        });
-        entry.group?.removeFromParent();
-      });
+      noteMeshesRef.current.forEach(disposeNoteMeshEntry);
       noteMeshesRef.current.clear();
-      slideMeshesRef.current.forEach((sm) => {
-        sm.nodes.forEach((nd) => {
-          nd.group.removeFromParent();
-          if (nd.proj) nd.proj.removeFromParent();
-        });
-        sm.pipes.forEach((p) => p.mesh.removeFromParent());
-      });
+      slideMeshesRef.current.forEach(disposeSlideMeshSet);
       slideMeshesRef.current.clear();
     }
-  }, [defaultSkinInnerEnabled, defaultSkinOuterEnabled, defaultSkinOuterWidth, defaultSkinOuterColor, defaultSkinOuterAlpha, defaultSkinJudgeWidth, skinTextures]);
+  }, [defaultSkinOuterWidth, defaultSkinJudgeWidth]);
   useEffect(() => {
     const m = new Map<string, ResolvedEvent>();
     const push = (list?: ResolvedEvent[]) => {
@@ -735,15 +699,6 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     if (isPlaying) startLoopRef.current();
   }, [isPlaying]);
 
-  // `vpKey` is bumped when the 3D viewport becomes visible again (see the
-  // ResizeObserver below) so the heavy setup effect re-runs with correct
-  // dimensions and the metadata edited while hidden.
-  const [vpKey, setVpKey] = useState(0);
-
-  // A plain window 'resize' listener does NOT fire when a container transitions
-  // display:none → block (e.g. switching the editor from 2D back to 3D), so the
-  // WebGL canvas never gets re-sized / re-built and stays blank. Watch the
-  // container with a ResizeObserver and bump `vpKey` on the hidden→visible edge.
   // 容器 rect 缓存：触摸事件处理器用此缓存代替每次 getBoundingClientRect()。
   // 原实现每次 touch/pointer 事件都强制同步 layout —— App 侧 HUD 每帧写 style 使
   // layout 树持续脏，点击时该调用触发完整 layout 计算（HarmonyOS 弱设备上数十 ms
@@ -755,7 +710,6 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    let wasVisible = el.clientWidth > 0 && el.clientHeight > 0;
     let scheduled = false;
     const ro = new ResizeObserver(() => {
       if (scheduled) return;
@@ -763,24 +717,45 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       // 合并高频 RO 回调到每帧一次，避免持续 resize 时反复读取 layout（P2-10）。
       requestAnimationFrame(() => {
         scheduled = false;
-        const visible = el.clientWidth > 0 && el.clientHeight > 0;
         containerRectRef.current = el.getBoundingClientRect();
-        /* 尺寸变化也要重测（旋屏/宿主容器变化不一定是 hidden→visible 边沿）；
-         * 0 尺寸时由 resizeRenderer 自己 guard，不会把 canvas 钉成小块。 */
         resizeRendererRef.current();
-        if (visible && !wasVisible) setVpKey((k) => k + 1);
-        wasVisible = visible;
       });
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
 
+  const stageBgModeKey = useMemo(
+    () =>
+      JSON.stringify(
+        resolveStageBgMode({
+          allowDynamicBackground,
+          chartDynamicBackgroundToggle: chart.metadata.effectToggles?.dynamicBackground !== false,
+          disableExtraContent,
+          hasAuthoredBg,
+          hasCustomAudio,
+          selectedTheme: bgTheme,
+          synthScoreId: chart.metadata.synthScoreId,
+          songId,
+        }),
+      ),
+    [
+      allowDynamicBackground,
+      chart.metadata.effectToggles?.dynamicBackground,
+      disableExtraContent,
+      hasAuthoredBg,
+      hasCustomAudio,
+      bgTheme,
+      chart.metadata.synthScoreId,
+      songId,
+    ],
+  );
+
   useEffect(() => {
     if (!containerRef.current) return;
     return setupThreeScene({
       container: containerRef.current,
-      chart, projectorRef, storyboardBridge, gameCanvasRef, hasAuthoredBg, hasCustomAudio,
+      chart, projectorRef, storyboardBridge, gameCanvasRef, hasAuthoredBg, hasStoryboard, hasCustomAudio,
       sceneRef, cameraRef, rendererRef, groupsRef, composerRef, bloomComposerRef,
       particleFieldRef, particleVelRef, particleSpriteRef, stageBgControllerRef, ultraWallsRef, ultraLightPoolRef,
       shatterSystemsRef, selectionGizmoRef, beatPlaneFillRef, timePlaneEdgeRef, timePlaneFillRef,
@@ -792,7 +767,20 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       tick, resetPlayState,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chart.metadata.synthScoreId, chart.metadata.effectToggles?.bloom, chart.metadata.effectToggles?.dynamicBackground, chart.metadata.effectToggles?.gridLines, chart.metadata.effectToggles?.projection, antialias, renderScale, allowBloom, allowDynamicBackground, allowDynamicLighting, allowHitEffects, bgTheme, disableExtraContent, hasAuthoredBg, hasCustomAudio, songId, vpKey]);
+  }, [antialias, allowBloom, chart.metadata.effectToggles?.bloom, allowDynamicLighting, stageBgModeKey]);
+
+  // 渲染倍率热更新：直接复用 applyViewportSize，不重建 WebGL 上下文。
+  useEffect(() => {
+    renderScaleRef.current = renderScale;
+    resizeRendererRef.current();
+  }, [renderScale]);
+
+  // 隧道网格线开关热更新：直接切换可见性，不重建场景。
+  const gridLinesEnabled = chart.metadata.effectToggles?.gridLines !== false;
+  useEffect(() => {
+    const tunnel = groupsRef.current?.gameplay.getObjectByName('tunnel-grid');
+    if (tunnel) tunnel.visible = gridLinesEnabled;
+  }, [gridLinesEnabled, antialias, allowBloom, chart.metadata.effectToggles?.bloom, allowDynamicLighting, stageBgModeKey]);
 
   // 配色热更新（accentColor / gradientStart / gradientEnd / noteColor）：
   // 不重建 WebGL 场景，仅原地更新隧道线框、粒子颜色、StageBg 调色板与环境背景。
@@ -1008,11 +996,8 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     getEffectivePos: effectivePos,
     pointerAtDepth,
     noteDepthAt,
-    isDepthInPickRange: (z: number) => {
-      const camZ = cameraRef.current?.position.z ?? 0;
-      const depth = camZ - z;
-      return depth > 0.05 && camZ / depth >= TIME_PLANE_MIN_SCALE;
-    },
+    isDepthInPickRange: (z: number) =>
+      isDepthInPickRange(z, cameraRef.current?.position.z ?? 0),
     dispatchNoteTrigger,
     getLandingPos: (n: PreparedNote, childIdx?: number) => {
       // PreparedNote 本体不会被嵌入偏移（嵌入只发生在 getAllNodes 的缓存副本里），

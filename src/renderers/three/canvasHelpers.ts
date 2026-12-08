@@ -14,21 +14,18 @@ export const EMPTY_POINTERS: ReadonlyMap<number, StoryboardRawPointer> = new Map
 /** 桥的默认"立即脱手"实现（无桥时的空操作）。 */
 export const noopReleaseBindings = (): void => undefined;
 
-export const CAMERA_VFOV = 52;
+import {
+  CAMERA_VFOV,
+  FIT_HALF,
+  CAMERA_AXIS_Y,
+  fitCameraDistance,
+} from '../../shared/gameplaySpec';
+export { CAMERA_VFOV, FIT_HALF, CAMERA_AXIS_Y, fitCameraDistance };
 export const DEFAULT_HUD_FONT_PX = 36;
 export const HUD_ANCHOR_PERCENT = 50;
 export const HUD_SPREAD_PERCENT = 40;
 export const DRAG_START_THRESHOLD = 0.05;
 export const PARTICLE_DUST_SIZE = 0.12;
-export const FIT_HALF = 2.42;
-export const CAMERA_AXIS_Y = 0;
-
-export function fitCameraDistance(aspect: number): number {
-  const tanHalf = Math.tan(THREE.MathUtils.degToRad(CAMERA_VFOV / 2));
-  const dVertical = FIT_HALF / tanHalf;
-  const dHorizontal = FIT_HALF / (tanHalf * Math.max(aspect, 0.2));
-  return Math.max(dVertical, dHorizontal, 4.4);
-}
 
 // Module-level scratch vectors — single-threaded sequential render loop reuse.
 export const _vNaturalA = new THREE.Vector3();

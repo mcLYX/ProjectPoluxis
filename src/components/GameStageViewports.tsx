@@ -266,6 +266,7 @@ export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
           playSession={p.playSession}
           playing={gameState === 'playing'}
           paused={gameState === 'paused'}
+          viewportActive={gameState !== 'menu'}
         />
       )}
     </>

@@ -9,8 +9,6 @@ import { buildLayerTree, layerOffsetAt, applyLayerTransform, unapplyLayerTransfo
 import { isFreeSnap, roundCoord } from '../utils/editorCoords';
 import { runBatchOp, resolveSelectedUnits, type BatchOp, type SelectedUnit } from '../utils/batchOps';
 import {
-  ChevronLeft,
-  ChevronRight,
   Play,
   Pause,
   Move,
@@ -42,6 +40,7 @@ import {
   LayerWatermark,
 } from './editor/EditorControls';
 import { EditorSectionHost } from './editor/FloatingSectionHost';
+import { CollapsibleGlassSidebar } from './CollapsibleGlassSidebar';
 import { HistoryPanel } from './editor/HistoryPanel';
 import { TimePlaneOverlay } from './editor/TimePlaneWidgets';
 import { NoteFloatingToolbar } from './editor/NoteFloatingToolbar';
@@ -187,7 +186,7 @@ interface VisualChartEditorProps {
  *  ⚠️ 0 是合法值，不是「缺省」：只有 undefined/null 才显示 placeholder。
  *  旧实现把 `value === 0` 也当空值，导致坐标/角度为 0 时显示成「—」。 */
 // 子组件已迁至 ./editor/*
-export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
+export const VisualChartEditor: React.FC<VisualChartEditorProps> = React.memo(({
   chart,
   isPlaying,
   activeTool,
@@ -846,39 +845,16 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
         </div>
       )}
       {/* 1. Collapsible Left Sidebar */}
-      <div
-        className={`absolute top-0 bottom-0 left-0 transition-all duration-300 pointer-events-auto flex flex-col bg-white/[0.05] editor-sidebar-glass border-r border-white/12 text-white shadow-2xl z-30 overflow-hidden ${
-          isSidebarExpanded ? 'w-80' : 'w-12'
-        }`}
-        style={{ boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.14)' }}
-      >
-        {/* 标题绝对定位 + 不换行：宽度动画期间不重排；折叠按钮在流内 ml-auto，
-         *  展开时随容器变宽滑向右侧（原始设计的正常行为）。 */}
-        <div className="relative flex items-center h-12 py-3 px-[11px] border-b border-white/10 bg-white/[0.03] shrink-0">
-          <div
-            className={`absolute left-3 top-1/2 -translate-y-1/2 flex items-center gap-2 whitespace-nowrap transition-opacity duration-200 ${
-              isSidebarExpanded ? 'opacity-100' : 'opacity-0 pointer-events-none'
-            }`}
-          >
-            <div className="w-6 h-6 rounded bg-cyan-500/20 text-cyan-300 flex items-center justify-center font-bold text-xs border border-cyan-400/40">
-              ED
-            </div>
-            <span className="font-bold font-orbitron text-sm tracking-wider text-white/90">
-              {t('editor.editorTitle')}
-            </span>
-          </div>
-          <button
-            onClick={() => setIsSidebarExpanded(!isSidebarExpanded)}
-            className="ml-auto p-1 rounded-lg hover:bg-white/10 text-cyan-300 transition cursor-pointer"
-            title={isSidebarExpanded ? t('editor.collapseSidebar') : t('editor.expandSidebar')}
-          >
-            {isSidebarExpanded ? <ChevronLeft size={18} /> : <ChevronRight size={18} />}
-          </button>
-        </div>
-
-        {/* 主体区：收起态工具栏与展开态滚动区叠放并用透明度/visibility过渡，避免收回时内容瞬间消失 */}
-        <div className="relative flex-1 min-h-0">
-          {/* Vertical Tool Selector when collapsed */}
+      <CollapsibleGlassSidebar
+        expanded={isSidebarExpanded}
+        onToggle={() => setIsSidebarExpanded(!isSidebarExpanded)}
+        expandedWidthClass="w-80"
+        keepChildrenMounted
+        icon={<span className="font-bold text-xs">ED</span>}
+        title={t('editor.editorTitle')}
+        collapseTitle={t('editor.collapseSidebar')}
+        expandTitle={t('editor.expandSidebar')}
+        collapsedContent={
           <div
             className={`absolute inset-0 flex flex-col items-center py-4 gap-4 transition-opacity duration-200 ${
               isSidebarExpanded ? 'opacity-0 pointer-events-none invisible' : 'opacity-100 delay-100'
@@ -891,6 +867,8 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
               collapsedToolIcon(t as EditorTool)
             )}
           </div>
+        }
+      >
 
           {/* 滚动区始终挂载、收起时保持 w-80 随外层 overflow-hidden 平滑裁切并淡出 */}
           <div
@@ -1164,8 +1142,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
             </button>
             </EditorSectionHost>
           </div>
-        </div>
-      </div>
+      </CollapsibleGlassSidebar>
 
       {/* 2. 单选：默认只在音符周围显示贴身 8 控件（不弹窗，尽量少占画布）。
           点「更多」进入链编辑模式并保持（切换音符也不退出），点浮窗 x 才回到
@@ -1201,7 +1178,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
       <FloatingSnappingPortal snappingPos={snappingPos}>
         <div
           onPointerDown={onSnapPointerDown}
-          className="w-full h-3 flex items-center justify-center text-cyan-400/40 hover:text-cyan-400 active:text-cyan-300 cursor-grab active:cursor-grabbing border-b border-white/10 pb-1 select-none animate-pulse shrink-0"
+          className="w-full h-3 flex items-center justify-center text-cyan-400/40 hover:text-cyan-400 active:text-cyan-300 cursor-grab active:cursor-grabbing border-b border-white/10 pb-1 select-none shrink-0"
           style={{ touchAction: 'none' }}
           title={t('editor.snapFine')}
         >
@@ -1238,7 +1215,6 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
         </div>
 
         <div className="text-[9px] text-white/40 font-mono leading-none mt-0.5">{t('editor.tune')}</div>
-        <LiveBeatGate>{(beat) => (<>
         <button
           onClick={() => onStepBeat(-1)}
           className="w-10 h-10 rounded-xl glass-btn border-cyan-500/30 text-cyan-300 hover:text-cyan-200 flex items-center justify-center font-bold text-sm transition cursor-pointer"
@@ -1248,7 +1224,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
         </button>
 
         <div className="text-xs font-mono font-bold text-amber-300 py-0.5">
-          {beat.toFixed(2)}
+          <LiveBeatGate>{(beat) => beat.toFixed(2)}</LiveBeatGate>
         </div>
 
         <button
@@ -1258,7 +1234,6 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
         >
           ▼ +
         </button>
-        </>)}</LiveBeatGate>
       </FloatingSnappingPortal>
 
       {/* 4. Bottom Timeline Scrub Bar (Adjusts left offset based on expanded sidebar state to avoid overlap) */}
@@ -1288,7 +1263,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
       </div>
     </div>
   );
-};
+});
 
 const NoteToolbarHost: React.FC<{
   chart: ChartData;

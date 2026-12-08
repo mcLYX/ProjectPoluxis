@@ -172,6 +172,13 @@ html, body {
   border: 1px solid var(--glass-border-strong);
   box-shadow: var(--glass-shadow), var(--glass-rim);
 }
+/* Nested modal card inside an already-blurred backdrop: avoids double backdrop-filter pass */
+.glass-panel-modal {
+  background-color: var(--glass-fill-strong);
+  background-image: linear-gradient(var(--surface-2), var(--surface-2));
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--glass-shadow), var(--glass-rim);
+}
 /* 拖出的侧栏模块：section 外衣被展平，标题栏是面板的第一个子元素。
  * 1) hover 高亮块裁成与面板一致的圆角顶边，避免出现方形内框；
  * 2) 标题栏整条显示 grab 光标（整栏可拖）；

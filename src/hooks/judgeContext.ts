@@ -7,7 +7,7 @@ import type {
   JudgementType,
   NoteType,
 } from '../types/game';
-import type { SceneGroups } from '../scenes/sceneGroups';
+import type { SceneGroups } from '../renderers/three/sceneGroups';
 import type { RingPt } from '../systems/geometry';
 import type { PreparedNote } from '../utils/chartRuntime';
 import type { MultiDragUnit } from '../utils/editorCoords';

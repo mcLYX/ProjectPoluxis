@@ -228,15 +228,11 @@ export async function resolveSongBgMedia(
   song: Pick<SongItem, 'bgImage' | 'bgVideo'>,
 ): Promise<{ image?: string; video?: string } | undefined> {
   if (!song.bgImage && !song.bgVideo) return undefined;
-  const [image, video] = await Promise.all([
-    song.bgImage ? resolveCoverUrl(song.bgImage) : Promise.resolve(''),
-    song.bgVideo ? resolveCoverUrl(song.bgVideo) : Promise.resolve(''),
-  ]);
-  const out: { image?: string; video?: string } = {};
-  if (video) out.video = video;
-  else if (image) out.image = image;
-  if (!out.video && !out.image) return undefined;
-  return out;
+  const video = song.bgVideo ? await resolveCoverUrl(song.bgVideo) : '';
+  if (video) return { video };
+  const image = song.bgImage ? await resolveCoverUrl(song.bgImage) : '';
+  if (image) return { image };
+  return undefined;
 }
 
 /**
@@ -416,7 +412,7 @@ function resolveRef(url?: string): string {
   if (!url) return '';
   if (url.startsWith('idb://')) {
     const id = url.slice('idb://'.length);
-    return getCachedIdbUrl(id) || '';
+    return getCachedIdbUrl(id) || url;
   }
   return url;
 }
@@ -451,23 +447,12 @@ function stampSource(nodes: BeatmapItem[], source: BeatmapItem['source']): Beatm
   );
 }
 
-function collectLocalRefs(albums: AlbumItem[]): string[] {
+function collectLocalCoverRefs(albums: AlbumItem[]): string[] {
   const refs: string[] = [];
   const walk = (n: BeatmapItem) => {
     if (n.cover?.startsWith('idb://')) refs.push(n.cover);
     if (n.type === 'album') {
       n.songs.forEach(walk);
-    } else {
-      if (n.audio?.startsWith('idb://')) refs.push(n.audio);
-      if (n.bgImage?.startsWith('idb://')) refs.push(n.bgImage);
-      if (n.bgVideo?.startsWith('idb://')) refs.push(n.bgVideo);
-      if (n.storyboard?.startsWith('idb://')) refs.push(n.storyboard);
-      Object.values(n.assets ?? {}).forEach((ref) => {
-        if (ref?.startsWith('idb://')) refs.push(ref);
-      });
-      n.difficulties.forEach((d) => {
-        if (d.chartFile?.startsWith('idb://')) refs.push(d.chartFile);
-      });
     }
   };
   albums.forEach(walk);
@@ -512,14 +497,21 @@ export function findItemById(nodes: BeatmapItem[], id: string): BeatmapItem | nu
 }
 
 let manifestCache: { key: string; value: BeatmapsManifest } | null = null;
+let localManifestCache: { version: number; value: BeatmapsManifest } | null = null;
 
 // 在线清单会话级缓存：避免每次从游戏/编辑器返回选曲界面时都重新 fetch 在线谱面
 // （服务器连不上时还会白等一个超时周期）。仅刷新网页（模块重载）或切换服务器
 // （id 变化）才会重新同步；invalidateManifestCache 亦清空它。
 let onlineManifestCache: { key: string; items: BeatmapItem[] } | null = null;
 
+export function invalidateLocalManifestCache() {
+  manifestCache = null;
+  localManifestCache = null;
+}
+
 export function invalidateManifestCache() {
   manifestCache = null;
+  localManifestCache = null;
   onlineManifestCache = null;
 }
 
@@ -533,15 +525,21 @@ export function hasOnlineManifestCache(serverId: string | null | undefined): boo
  * 让游戏进入不被"加载在线谱面"阻塞；在线段随后异步合并（见 assembleOnlineManifest）。
  */
 export async function assembleLocalManifest(): Promise<BeatmapsManifest> {
+  const version = getLibraryVersion();
+  if (localManifestCache && localManifestCache.version === version) {
+    return localManifestCache.value;
+  }
   const builtin = buildBuiltinAlbum();
   const builtinItems: BeatmapItem[] = stampSource([{ ...builtin }], 'builtin');
 
   const localRaw = (await getLibrary()) as AlbumItem[];
-  const refs = collectLocalRefs(localRaw);
+  const refs = collectLocalCoverRefs(localRaw);
   await preloadIdbUrls(refs);
   const localItems: BeatmapItem[] = localRaw.map((a) => stampSource([resolveAlbum(a)], 'local')[0]);
 
-  return { version: 1, items: [...builtinItems, ...localItems] };
+  const value: BeatmapsManifest = { version: 1, items: [...builtinItems, ...localItems] };
+  localManifestCache = { version, value };
+  return value;
 }
 
 /**

@@ -128,6 +128,8 @@ export interface RenderFrame2DDeps {
 }
 
 export function createRenderFrame2D(deps: RenderFrame2DDeps): () => void {
+  let cachedSelIds: readonly string[] | null = null;
+  let cachedSelSet: Set<string> | null = null;
   const {
     ctx,
     view,
@@ -489,7 +491,11 @@ export function createRenderFrame2D(deps: RenderFrame2DDeps): () => void {
     if (pr2d.isEditorMode && pr2d.isMultiSelect) {
       const selIds = selSnap.ids;
       if (selIds && selIds.length > 0) {
-        const selSet = new Set(selIds);
+        if (cachedSelIds !== selIds || !cachedSelSet) {
+          cachedSelIds = selIds;
+          cachedSelSet = new Set(selIds);
+        }
+        const selSet = cachedSelSet;
         for (const item of toDraw) {
           if (item.id === selFocus) continue;
           if (selSet.has(item.id)) drawEditorSelection(item.p, item.kind, vScale, item.angle);

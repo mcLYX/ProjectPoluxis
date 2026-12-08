@@ -117,6 +117,8 @@ export interface ChartRuntime {
   primaryFlowLayerIdx: number;
   /** 谱面是否含**非正**速度（负/零；原窗口逻辑据此退化为全谱遍历）。 */
   hasNegativeSpeed: boolean;
+  /** 谱面或任意图层是否包含变速点（无变速点时可跳过中段变速检测）。 */
+  hasSpeedChanges: boolean;
   /** min(1, 所有变速点速度)。 */
   minSpeed: number;
   /**
@@ -381,6 +383,10 @@ export function buildChartRuntime(chart: ChartData): ChartRuntime {
     }
   }
 
+  const hasSpeedChanges =
+    speedPoints.length > 0 ||
+    layerDist.some((ld) => Boolean(ld.points && ld.points.length > 0));
+
   return {
     notes,
     events,
@@ -390,6 +396,7 @@ export function buildChartRuntime(chart: ChartData): ChartRuntime {
     layerCurDist: new Float64Array(layerDist.length),
     primaryFlowLayerIdx,
     hasNegativeSpeed,
+    hasSpeedChanges,
     minSpeed,
     totalNotes,
     lastNoteTime,

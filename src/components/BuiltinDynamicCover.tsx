@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import type { BeatmapItem } from '../types/beatmap';
-import { type Rgb, hexToRgb, smoothstep } from '../utils/cover3d';
+import { type Rgb, hexToRgb, smoothstep } from './covers/cover3d';
 import { ART_W, ART_H, COVER_DPR_MAX, COVER_FRAME_MS } from './covers/shared';
 import { type NeonSceneCache, buildNeonSceneCache, renderNeonCyberspaceScene } from './covers/neonCyberspaceCover';
 import { type NebulaSceneCache, buildNebulaSceneCache, renderNebulaDriftScene } from './covers/nebulaDriftCover';

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { ChartData } from '../../../types/game';
-import type { SceneGroups } from '../../../scenes/sceneGroups';
+import type { SceneGroups } from '../sceneGroups';
 import { CAMERA_AXIS_Y } from '../canvasHelpers';
 import { DEFAULT_STAGE_BG_DEBUG, stageBgDebugStore } from './debugStore';
 import { createSkyBackdropMaterial } from './materials';

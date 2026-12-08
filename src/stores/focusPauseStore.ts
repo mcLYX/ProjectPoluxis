@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { safeStorage } from './storage';
+import { safeStorage } from '../utils/storage';
 
 const STORAGE_KEY = 'poluxis_focus_pause';
 
@@ -19,14 +19,13 @@ export function setFocusPauseEnabled(enabled: boolean): void {
   listeners.forEach((cb) => cb());
 }
 
+const subscribeFocusPause = (cb: () => void): (() => void) => {
+  listeners.add(cb);
+  return () => {
+    listeners.delete(cb);
+  };
+};
+
 export function useFocusPause(): boolean {
-  return useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => {
-        listeners.delete(cb);
-      };
-    },
-    () => focusPauseEnabled,
-  );
+  return useSyncExternalStore(subscribeFocusPause, isFocusPauseEnabled);
 }

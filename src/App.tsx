@@ -6,7 +6,7 @@ const VisualChartEditor = lazy(() => import('./components/VisualChartEditor').th
 const VisualSettingsSidebar = lazy(() => import('./components/VisualSettingsSidebar').then(m => ({ default: m.VisualSettingsSidebar })));
 const SettingsModal = lazy(() => import('./components/SettingsModal').then(m => ({ default: m.SettingsModal })));
 import { createVisualSettingsChart } from './utils/visualSettingsChart';
-import type { EditorTool, BatchSelection, MarqueeMode } from './components/VisualChartEditor';
+import type { BatchSelection } from './components/VisualChartEditor';
 import { GameStageViewports, loadRenderer2D, loadRenderer3D } from './components/GameStageViewports';
 import { GameplayHud, ClearBannerOverlay, WaitingEndButton } from './components/GameplayOverlay';
 import type { StoryboardHostHandle } from './components/StoryboardHost';
@@ -15,6 +15,7 @@ import { dirOfUrl, isFetchableAssetBase, resolveAssetPath } from './utils/storyb
 import { SongSelect, SongSelectNavState, ResultInfo } from './components/SongSelect';
 import { OrientationHint } from './components/OrientationHint';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { resolveConfirmDialog, useConfirmDialog } from './stores/confirmStore';
 import { OnboardingModal } from './tutorial/OnboardingModal';
 import { createTutorialChart, TUTORIAL_SECTIONS } from './tutorial/tutorialChart';
 import { IntroCinematic } from './tutorial/IntroCinematic';
@@ -54,9 +55,9 @@ import { usePlatform } from './platform/PlatformContext';
 import { accountStore } from './stores/accountStore';
 import { globalAudio } from './audio/AudioManager';
 import { AnswerSoundScheduler, isAnswerSoundEnabled, setAnswerSoundEnabled, useAnswerSound } from './utils/answerSound';
-import { getJudgeOffsetMs, setJudgeOffsetMs, useJudgeOffsetMs } from './utils/judgeOffset';
+import { getJudgeOffsetMs, setJudgeOffsetMs } from './stores/judgeOffsetStore';
 // 失焦后暂停开关：模块级 focusPause store；App 仅读取 getter 判定是否自动暂停。
-import { isFocusPauseEnabled } from './utils/focusPause';
+import { isFocusPauseEnabled } from './stores/focusPauseStore';
 import { setActiveJudgeMode } from './utils/scoring';
 import { applyFlipModToChart, getEffectiveMods, isModsRanked, modsStore, useMods } from './stores/modsStore';
 import { useI18n } from './i18n';
@@ -71,7 +72,21 @@ import {
 import { useAppSettings } from './hooks/useAppSettings';
 import { useEditorActions } from './hooks/useEditorActions';
 import { useEditorProject } from './hooks/useEditorProject';
+import { useEditorShortcuts } from './hooks/useEditorShortcuts';
 import { useGameplaySession } from './hooks/useGameplaySession';
+
+function GlobalConfirmHost() {
+  const req = useConfirmDialog();
+  if (!req) return null;
+  return (
+    <ConfirmDialog
+      title={req.title}
+      message={req.message}
+      actions={req.actions}
+      onChoose={resolveConfirmDialog}
+    />
+  );
+}
 
 export function App() {
   const { t } = useI18n();
@@ -220,7 +235,6 @@ export function App() {
   const tutorialHandoffPreparedRef = useRef(false);
   tutorialHandoffOpenRef.current = tutorialHandoffOpen;
   const [wizardDts, setWizardDts] = useState<number[]>([]);
-  const judgeOffsetMs = useJudgeOffsetMs();
   const [tutorialSectionIndex, setTutorialSectionIndex] = useState(0);
   const tutorialSectionIndexRef = useRef(0);
   const [tutorialHits, setTutorialHits] = useState<TutorialJudgementStats>({ tap: 0, touch: 0, slide: 0 });
@@ -290,40 +304,19 @@ export function App() {
   const countdownTimerRef = useRef<number | null>(null);
 
   // Editor State
-  const [editorTool, setEditorTool] = useState<EditorTool>('select');
-  // ref 镜像当前工具：R 键等事件闭包中读取最新值。
-  const editorToolRef = useRef<EditorTool>('select');
-  useEffect(() => { editorToolRef.current = editorTool; }, [editorTool]);
   const [batchSelection, setBatchSelection] = useState<BatchSelection>({ startBeat: null, endBeat: null });
-  // 多选模式：双击“选择/移动”工具、双击 R 键、或按住 Ctrl 临时进入。
-  const [isMultiSelect, setIsMultiSelect] = useState(false);
   // —— 编辑选中态：单一真相源是模块级 selectionStore（App 只是订阅方）——
-  // 原实现为「集合 state + 单选焦点 state + ref 镜像 + 散落各处的双写清空」，
-  // 三者一致性只靠注释维持（新增写入点必须记得同步，漏一处就分叉）。
-  // 现收口到 store：集合与焦点同处一个快照，写入只有 setIds / setFocus / clear
-  // 三个入口，清空不再需要「记得同时清两处」。
   // 订阅后仍把值原样以 props 下发给画布，故 3D / 2D / 编辑器的 props 契约与
   // React.memo 特性零改动 —— 收口只改变「谁拥有这个状态」，不波及下游渲染链路。
   const selection = useSelection();
   const selectedNoteIds = selection.ids;
   const selectedNoteId = selection.focus;
-  // 2D 框选合并方式（仅多选 + 2D 生效）。
-  const [marqueeMode, setMarqueeMode] = useState<MarqueeMode>('normal');
-  // Ctrl 临时切换：按住时生效，松开恢复。用 state 而非 ref，以在按住/松开时
-  // 触发 re-render，让子组件及时感知多选状态。
-  const [ctrlHeld, setCtrlHeld] = useState(false);
-  /** 当前是否处于多选模式（含 Ctrl 临时切换）。供子组件判断交互分支。
-   *  规则：Ctrl 按住时对持久多选状态取反——
-   *    - 非多选（含其他工具）下按 Ctrl → 临时多选；
-   *    - 多选模式下按 Ctrl → 临时变回单选；
-   *  松开 Ctrl 恢复持久状态（isMultiSelect）。 */
-  const effectiveMultiSelect = ctrlHeld ? !isMultiSelect : isMultiSelect;
-
-  /** 实际生效的工具：任何工具下按 Ctrl → 临时变为多选工具（select）。
-   *  多选模式下按 Ctrl（effectiveMultiSelect=false）时工具仍为 select，
-   *  无需切换；其余情况沿用当前工具。 */
-  const effectiveEditorTool: EditorTool =
-    ctrlHeld && !isMultiSelect ? 'select' : editorTool;
+  const {
+    editorTool, setEditorTool, editorToolRef,
+    setIsMultiSelect,
+    marqueeMode, setMarqueeMode,
+    effectiveMultiSelect, effectiveEditorTool,
+  } = useEditorShortcuts(gameState, selectedNoteIds);
   const [snapSubdivision, setSnapSubdivision] = useState<number>(0.25);
   const [editorPreviewPlaying, setEditorPreviewPlaying] = useState(false);
   const [editorPlaybackRate, setEditorPlaybackRate] = useState<number>(1);
@@ -419,7 +412,9 @@ export function App() {
 
   const markEditorDirty = useCallback(() => {
     if (!editorActiveRef.current || !editorBaselineJsonRef.current) return;
-    editorDirtyRef.current = exportChartJson(currentChartRef.current) !== editorBaselineJsonRef.current;
+    // 改谱时只做 O(1) 置脏，避免每次落音/拖动都对整份大谱面做 JSON.stringify；
+    // 精确基线比对延迟到退出确认与自动暂存周期中执行。
+    editorDirtyRef.current = true;
   }, []);
   /** 手动保存/导出成功后调用：重置脏标记与自动暂存基线，并删除暂存文件。 */
   const markChartPersisted = useCallback((json?: string) => {
@@ -845,7 +840,7 @@ export function App() {
     return resolveAssetPath(relPath, base);
   }, [songAssetBase, storyUrl]);
 
-  const handleStartGame = useCallback((chartData: ChartData = currentChart, useCustomAudio = hasCustomAudio, songId?: string, scoreKey?: string, diffName?: string, bgMedia?: { image?: string; video?: string }, storyboardUrl?: string, assetBase?: string, assets?: Record<string, string>, origin?: ChartOrigin) => {
+  const handleStartGame = useCallback((chartData: ChartData = currentChartRef.current, useCustomAudio = hasCustomAudioRef.current, songId?: string, scoreKey?: string, diffName?: string, bgMedia?: { image?: string; video?: string }, storyboardUrl?: string, assetBase?: string, assets?: Record<string, string>, origin?: ChartOrigin) => {
     tutorialSongEndHoldRef.current = false;
     tutorialOutroStartedRef.current = false;
     setTutorialOutroOpen(false);
@@ -967,16 +962,17 @@ export function App() {
       }, 300);
       })();
     }, 200);
-  }, [currentChart, hasCustomAudio, audioOffsetMs, quality.qualityMode, ensureSkinAssets, resetComboBurst, setCurrentChart, startPendingAudio]);
+  }, [audioOffsetMs, quality.qualityMode, ensureSkinAssets, resetComboBurst, setCurrentChart, startPendingAudio]);
 
   /* Stable SongSelect callbacks: inline arrows here change identity on every
      App render (notably the songSelectState sync after a card expands), which
      invalidates SongSelect's useCallback chain and every memoized SongCard. */
   const handleSongSelectClearResult = useCallback(() => setResultInfo(null), []);
   const handleSongSelectRetryCustom = useCallback(() => {
-    handleStartGame(currentChart, hasCustomAudio);
-  }, [handleStartGame, currentChart, hasCustomAudio]);
+    handleStartGame(currentChartRef.current, hasCustomAudioRef.current);
+  }, [handleStartGame]);
   const handleSongSelectOpenSettings = useCallback(() => setShowSettings(true), []);
+  const handleCloseSettings = useCallback(() => setShowSettings(false), []);
   const handleSongSelectSwitchLite = useCallback(() => {
     window.location.href = 'lite/index.html';
   }, []);
@@ -1739,95 +1735,16 @@ export function App() {
     editorDslRef,
   });
 
-  // 编辑器放置工具快捷键：q=tap, w=touch, e=slide, r=select(移动)
-  useEffect(() => {
-    if (gameState !== 'editor') return;
-    let lastRTime = 0;
-    const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement | null;
-      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
-
-      // Ctrl 临时多选：按住 Control 时进入多选，松开恢复。
-      // 无条件 set 以规避 effect 闭包中 ctrlHeld 的过期值（React 对相同值会跳过重渲染）。
-      if (e.key === 'Control') {
-        setCtrlHeld(true);
-        return;
-      }
-
-      // 撤销 / 重做：只作用于谱面修改历史（输入框内保留浏览器原生文本撤销）。
-      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-        const k = e.key.toLowerCase();
-        if (k === 'z') {
-          e.preventDefault();
-          if (e.shiftKey) chartHistoryStore.redo();
-          else chartHistoryStore.undo();
-          return;
-        }
-        if (k === 'y') {
-          e.preventDefault();
-          chartHistoryStore.redo();
-          return;
-        }
-      }
-
-      let next: EditorTool | null = null;
-      switch (e.key.toLowerCase()) {
-        case 'q': next = 'place-tap'; break;
-        case 'w': next = 'place-touch'; break;
-        case 'e': next = 'place-slide'; break;
-        case 'r': {
-          // 双击 R 切换多选 / 单选模式。单击 R 仍切到 select 工具。
-          const now = performance.now();
-          if (now - lastRTime < 300) {
-            // 双击：切换多选模式。
-            lastRTime = 0;
-            setIsMultiSelect((v) => !v);
-            setEditorTool('select');
-            e.preventDefault();
-            return;
-          }
-          lastRTime = now;
-          // 单击 R 从放置工具切回 select → 退出多选（双击 R 才保留多选）。
-          if (editorToolRef.current !== 'select') setIsMultiSelect(false);
-          next = 'select';
-          break;
-        }
-        default: return;
-      }
-      e.preventDefault();
-      setEditorTool(next);
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === 'Control') {
-        setCtrlHeld(false);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('keyup', onKeyUp);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      window.removeEventListener('keyup', onKeyUp);
-    };
-  }, [gameState]);
-
-  // 不满足批量编辑条件时，框选方式重置为“正常”（默认）。
-  // 批量编辑条件：多选模式下选中 ≥1；或非多选模式下选中 ≥2（回到单选不清除已选）。
-  useEffect(() => {
-    const batchActive = effectiveMultiSelect
-      ? selectedNoteIds.length >= 1
-      : selectedNoteIds.length >= 2;
-    if (!batchActive) setMarqueeMode('normal');
-  }, [effectiveMultiSelect, selectedNoteIds]);
-
   const answerSoundRef = useRef(new AnswerSoundScheduler());
   const useAnswerSoundFlag = useAnswerSound();
 
   useEffect(() => {
+    if (!useAnswerSoundFlag) return;
     const curAudioTime = globalAudio.isRunning()
       ? globalAudio.toAudioTime(globalAudio.getCurrentTime())
       : undefined;
     answerSoundRef.current.setChart(currentChart, curAudioTime);
-  }, [currentChart, playSession]);
+  }, [currentChart, playSession, useAnswerSoundFlag]);
 
   useEffect(() => {
     if (gameState === 'playing' || (gameState === 'editor' && editorPreviewPlaying)) {
@@ -2298,7 +2215,6 @@ export function App() {
         <CalibrationFlow
           step={wizardStep}
           audioOffsetMs={audioOffsetMs}
-          judgeOffsetMs={judgeOffsetMs}
           setAudioOffsetMs={setAudioOffsetMs}
           speedMultiplier={speedMultiplier}
           setSpeedMultiplier={setSpeedMultiplier}
@@ -2322,9 +2238,10 @@ export function App() {
         />
       )}
 
+      {showSettings && (
       <SettingsModal
         isOpen={showSettings}
-        onClose={() => setShowSettings(false)}
+        onClose={handleCloseSettings}
         onReplayOnboarding={handleReplayOnboardingFromSettings}
         speedMultiplier={speedMultiplier}
         setSpeedMultiplier={setSpeedMultiplier}
@@ -2362,6 +2279,7 @@ export function App() {
         setDefaultSkinJudgeWidth={setDefaultSkinJudgeWidth}
         onOpenVisualSettings={handleStartVisualSettings}
       />
+      )}
       </Suspense>
       <ClearBannerOverlay
         clearBanner={clearBanner}
@@ -2384,6 +2302,7 @@ export function App() {
           onChoose={chooseEditorDialog}
         />
       )}
+      <GlobalConfirmHost />
 
       {/* 轻量 Toast（谱面保存反馈等） */}
       {appToast && (

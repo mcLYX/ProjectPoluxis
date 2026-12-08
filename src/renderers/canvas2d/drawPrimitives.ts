@@ -94,7 +94,15 @@ export function createDrawPrimitives(deps: DrawPrimitivesDeps) {
       tintCache.set(src, byColor);
     }
     const hit = byColor.get(color);
-    if (hit) return hit;
+    if (hit) {
+      byColor.delete(color);
+      byColor.set(color, hit);
+      return hit;
+    }
+    if (byColor.size >= 64) {
+      const oldest = byColor.keys().next().value;
+      if (oldest !== undefined) byColor.delete(oldest);
+    }
     const size = 128;
     const cv = document.createElement('canvas');
     cv.width = size;

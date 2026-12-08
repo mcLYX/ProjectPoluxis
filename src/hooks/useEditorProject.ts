@@ -344,6 +344,10 @@ export function useEditorProject(p: UseEditorProjectParams) {
     const timer = window.setInterval(() => {
       if (!editorActiveRef.current || !editorDirtyRef.current || autosavingRef.current) return;
       const json = exportChartJson(currentChartRef.current);
+      if (json === editorBaselineJsonRef.current) {
+        editorDirtyRef.current = false;
+        return;
+      }
       if (json === editorLastDraftJsonRef.current) return;
       autosavingRef.current = true;
       const target = editorTargetRef.current;
@@ -719,6 +723,10 @@ export function useEditorProject(p: UseEditorProjectParams) {
 
   const confirmUnsavedBeforeAction = useCallback(async (kind: 'import' | 'exit'): Promise<boolean> => {
     if (!editorActiveRef.current || !editorDirtyRef.current) return true;
+    if (exportChartJson(currentChartRef.current) === editorBaselineJsonRef.current) {
+      editorDirtyRef.current = false;
+      return true;
+    }
     const leaveAction: ConfirmAction = kind === 'exit'
       ? { value: 'resume', label: t('editor.unsavedKeepInMemory'), tone: 'danger' }
       : { value: 'discard', label: t('editor.unsavedDiscard'), tone: 'danger' };
@@ -751,7 +759,7 @@ export function useEditorProject(p: UseEditorProjectParams) {
     await clearEditorDraft().catch((err) => console.warn('清除自动暂存失败', err));
     editorDirtyRef.current = false;
     return true;
-  }, [askEditorDialog, t, handleSaveChartToLocal, handleExportEditorJson, handleExportEditorZip, showAppToast, editorActiveRef, editorDirtyRef, currentChartRef]);
+  }, [askEditorDialog, t, handleSaveChartToLocal, handleExportEditorJson, handleExportEditorZip, showAppToast, editorActiveRef, editorBaselineJsonRef, editorDirtyRef, currentChartRef]);
 
   const loadEditorAudioFile = useCallback(async (file: File) => {
     await globalAudio.loadAudioFile(file);

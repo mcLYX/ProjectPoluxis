@@ -898,10 +898,14 @@ export function createNeonWorld(
     }
 
     // ---- 6. Holo Rain: one volume, falling / lifting, ground respawn ----
-    // Keep the draw alive with opacity 0 so the ShaderMaterial and instance
-    // buffers warm up before the story's first rain frame.
-    rainInst.visible = true;
-    layoutRainLayer(rainInst, rainDrops, 0.14, rainDir, travel, ctx.dt, t);
+    // Warm up once on the first frame, then skip updates when rain is invisible.
+    if (!rainWarmed || rainVis > 0.01) {
+      rainInst.visible = true;
+      layoutRainLayer(rainInst, rainDrops, 0.14, rainDir, travel, ctx.dt, t);
+      rainWarmed = true;
+    } else {
+      rainInst.visible = false;
+    }
 
     // ---- 7. Minimal Origami Clouds ----
     cloudInst.visible = cloudVis > 0.01;
@@ -966,6 +970,8 @@ export function createNeonWorld(
     rainMat.dispose();
     for (const rm of rippleMats) rm.dispose();
   }
+
+  let rainWarmed = false;
 
   return { update, dispose };
 }

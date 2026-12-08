@@ -205,8 +205,10 @@ export const useNoteEffects = (ctx: JudgeSystemContext) => {
       sMat.color.set(res.colorHex);
       sMat.opacity = 1.0;
       sMat.size = 0.16;
-      sMat.map = ctx.particleSpriteRef.current;
-      sMat.needsUpdate = true;
+      if (sMat.map !== ctx.particleSpriteRef.current) {
+        sMat.map = ctx.particleSpriteRef.current;
+        sMat.needsUpdate = true;
+      }
       fx.add(pts);
       ctx.shatterSystemsRef.current.push({
         points: pts,

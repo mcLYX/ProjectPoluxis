@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Sliders, Volume2, Focus, Eye, Maximize2, X, Zap, Languages, Globe, Info, Palette, Brush,
+  Sliders, Volume2, Focus, Eye, X, Zap, Languages, Globe, Info, Palette,
   User, Upload, Trash2, LogIn, LogOut, Gauge, Gamepad2, Monitor, HardDrive, Sparkles,
 } from 'lucide-react';
 import type { QualityMode } from '../types/game';
@@ -23,10 +23,16 @@ import {
   MIN_JUDGE_OFFSET_MS,
   setJudgeOffsetMs,
   useJudgeOffsetMs,
-} from '../utils/judgeOffset';
+} from '../stores/judgeOffsetStore';
 // 失焦后暂停开关：模块级 focusPause store（与 answerSound/judgeOffset 同范式），默认勾选。
-import { setFocusPauseEnabled, useFocusPause } from '../utils/focusPause';
+import { setFocusPauseEnabled, useFocusPause } from '../stores/focusPauseStore';
 import { ThemePickerContent } from './ThemePickerContent';
+import {
+  AudioOffsetSection,
+  DefaultSkinSection,
+  SpeedRenderSection,
+  VolumeControlSection,
+} from './settings/SettingsSections';
 
 /** 自定义档位下的单项开关（抗锯齿 / Bloom / 粒子）。 */
 const QualityToggle: React.FC<{ label: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }> = ({
@@ -230,7 +236,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const isLitePreset = quality.qualityMode === 'lite';
   const customOptDisabled = isLitePreset || qualityLocked;
 
-  const graphicsContent = (
+  const renderGraphicsContent = () => (
     <div className="space-y-5">
       <section className="space-y-1.5">
         <div className="flex justify-between">
@@ -331,106 +337,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
      刻意做成**同一份 JSX 复用同一个 state**（而不是各自派生一份）：两边读写的是
      AudioManager/App 里那一个值，天然双向同步，不存在"一边改了另一边还是旧的"。 */
   const audioOffsetSection = (
-    <section className="space-y-1.5">
-      <div className="flex justify-between"><label className="flex items-center gap-2 text-sm font-bold text-cyan-300"><Focus size={16} /> {t('settings.audioOffset')}</label><span className={valueClass}>{audioOffsetMs > 0 ? '+' : ''}{audioOffsetMs}ms</span></div>
-      <input type="range" min="-600" max="400" step="5" value={audioOffsetMs} onChange={(e) => setAudioOffsetMs(Number(e.target.value))} className={sliderClass} />
-      <div className="flex justify-between text-[11px] text-white/40 font-mono"><span>-600ms</span><span>+400ms</span></div>
-      <p className="text-[11px] text-white/50 leading-relaxed">
-        {t('settings.audioOffsetHint')}
-      </p>
-    </section>
+    <AudioOffsetSection
+      audioOffsetMs={audioOffsetMs}
+      setAudioOffsetMs={setAudioOffsetMs}
+      t={t}
+      sliderClass={sliderClass}
+      valueClass={valueClass}
+    />
   );
 
-  const gameContent = (
+  const renderGameContent = () => (
     <div className="space-y-5">
       {audioOffsetSection}
 
-      <section className="space-y-1.5">
-        <div className="flex items-center justify-between gap-3">
-          <label className="flex items-center gap-2 text-sm font-bold text-cyan-300">
-            <Sliders size={16} /> {t('settings.noteSpeed')}
-          </label>
-          <span className={valueClass}>{speedMultiplier.toFixed(1)}x</span>
-        </div>
-        <input
-          type="range"
-          min="0.5"
-          max="4"
-          step="0.1"
-          value={speedMultiplier}
-          onChange={(e) => setSpeedMultiplier(Number(e.target.value))}
-          className={sliderClass}
-        />
-        <div className="flex justify-between text-[11px] text-white/40 font-mono">
-          <span>0.5x</span><span>4.0x</span>
-        </div>
-        <p className="text-[11px] text-white/50 leading-relaxed">
-          {t('settings.noteSpeedHint')}
-        </p>
-      </section>
-
-      <section className="space-y-1.5">
-        <div className="flex items-center justify-between gap-3">
-          <label className="flex items-center gap-2 text-sm font-bold text-cyan-300">
-            <Eye size={16} /> {t('settings.renderDist')}
-          </label>
-          <span className={valueClass}>{noteRenderDistance} 深度</span>
-        </div>
-        <input
-          type="range"
-          min="20"
-          max="120"
-          step="5"
-          value={noteRenderDistance}
-          onChange={(e) => setNoteRenderDistance(Number(e.target.value))}
-          className={sliderClass}
-        />
-        <p className="text-[11px] text-white/50 leading-relaxed">
-          {t('settings.renderDistHint')}
-        </p>
-      </section>
-
-      <section className="space-y-1.5">
-        <div className="flex items-center justify-between gap-3">
-          <label className="flex items-center gap-2 text-sm font-bold text-cyan-300">
-            <Maximize2 size={16} /> {t('settings.noteSize')}
-          </label>
-          <span className={valueClass}>{(noteSizeScale * 100).toFixed(0)}% ({noteSizeScale.toFixed(2)})</span>
-        </div>
-        <input
-          type="range"
-          min="0.6"
-          max="1.0"
-          step="0.05"
-          value={noteSizeScale}
-          onChange={(e) => setNoteSizeScale(Number(e.target.value))}
-          className={sliderClass}
-        />
-        <p className="text-[11px] text-white/50 leading-relaxed">
-          {t('settings.noteSizeHint')}
-        </p>
-      </section>
-
-      <section className="space-y-1.5">
-        <div className="flex items-center justify-between gap-3">
-          <label className="flex items-center gap-2 text-sm font-bold text-cyan-300">
-            <Focus size={16} /> {t('settings.projLead')}
-          </label>
-          <span className={valueClass}>{projectionLeadMs}ms</span>
-        </div>
-        <input
-          type="range"
-          min="0"
-          max="2000"
-          step="20"
-          value={projectionLeadMs}
-          onChange={(e) => setProjectionLeadMs(Number(e.target.value))}
-          className={sliderClass}
-        />
-        <p className="text-[11px] text-white/50 leading-relaxed">
-          {t('settings.projLeadHint')}
-        </p>
-      </section>
+      <SpeedRenderSection
+        speedMultiplier={speedMultiplier}
+        setSpeedMultiplier={setSpeedMultiplier}
+        noteRenderDistance={noteRenderDistance}
+        setNoteRenderDistance={setNoteRenderDistance}
+        noteSizeScale={noteSizeScale}
+        setNoteSizeScale={setNoteSizeScale}
+        projectionLeadMs={projectionLeadMs}
+        setProjectionLeadMs={setProjectionLeadMs}
+        t={t}
+        sliderClass={sliderClass}
+        valueClass={valueClass}
+      />
 
       <section className="space-y-1.5">
         <div className="flex items-center justify-between gap-3">
@@ -479,9 +411,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     </div>
   );
 
-  const themeContent = <ThemePickerContent />;
-
-  const skinContent = (
+  const renderSkinContent = () => (
     <div className="space-y-5">
       <section className="space-y-1.5">
         <div className="flex items-center gap-2 text-sm font-bold text-cyan-300">
@@ -493,108 +423,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
       {/* 默认皮肤自定义面板：仅当未选择皮肤包（即正在使用默认皮肤）时显示。 */}
       {!selectedSkinId && (
-        <section className="space-y-1.5">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-sm font-bold text-cyan-300">
-              <Brush size={16} /> {t('settings.defaultSkin.title')}
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setDefaultSkinInnerEnabled(true);
-                setDefaultSkinOuterEnabled(false);
-                setDefaultSkinOuterWidth(0.05);
-                setDefaultSkinOuterColor('#22d3ee');
-                setDefaultSkinOuterAlpha(1);
-                setDefaultSkinJudgeWidth(0.01);
-              }}
-              className="px-3 py-1.5 rounded-lg text-xs font-bold bg-white/5 text-white/60 border border-white/10 hover:bg-white/10 hover:text-white/80 transition cursor-pointer"
-            >
-              {t('settings.defaultSkin.reset')}
-            </button>
-          </div>
-
-          {/* 内框：颜色恒等于音符色，1px 描边，仅可开关 */}
-          <QualityToggle
-            label={t('settings.defaultSkin.innerEnabled')}
-            checked={defaultSkinInnerEnabled}
-            onChange={setDefaultSkinInnerEnabled}
-          />
-          <p className="text-[11px] text-white/50 leading-relaxed -mt-1">{t('settings.defaultSkin.innerEnabledHint')}</p>
-
-          {/* 外框：软边纹理描边，可自定义颜色/粗细/透明度，由开关启用 */}
-          <QualityToggle
-            label={t('settings.defaultSkin.outerEnabled')}
-            checked={defaultSkinOuterEnabled}
-            onChange={setDefaultSkinOuterEnabled}
-          />
-          <p className="text-[11px] text-white/50 leading-relaxed -mt-1">{t('settings.defaultSkin.outerEnabledHint')}</p>
-
-          <div className={`space-y-1.5 transition-opacity ${defaultSkinOuterEnabled ? 'opacity-100' : 'opacity-40 pointer-events-none'}`}>
-            <div className="flex items-center justify-between gap-3">
-              <label className="text-sm font-medium text-white/80">{t('settings.defaultSkin.outerWidth')}</label>
-              <span className={valueClass}>{(defaultSkinOuterWidth * 100).toFixed(1)}%</span>
-            </div>
-            <input
-              type="range"
-              min="0.01"
-              max="0.20"
-              step="0.005"
-              value={defaultSkinOuterWidth}
-              onChange={(e) => setDefaultSkinOuterWidth(Number(e.target.value))}
-              className={sliderClass}
-              disabled={!defaultSkinOuterEnabled}
-            />
-            <p className="text-[11px] text-white/50 leading-relaxed">{t('settings.defaultSkin.outerWidthHint')}</p>
-          </div>
-
-          <div className={`flex items-center justify-between gap-3 transition-opacity ${defaultSkinOuterEnabled ? 'opacity-100' : 'opacity-40 pointer-events-none'}`}>
-            <label className="text-sm font-medium text-white/80">{t('settings.defaultSkin.outerColor')}</label>
-            <input
-              type="color"
-              value={defaultSkinOuterColor}
-              onChange={(e) => setDefaultSkinOuterColor(e.target.value)}
-              className="h-9 w-14 rounded-lg bg-transparent border border-white/15 cursor-pointer"
-              disabled={!defaultSkinOuterEnabled}
-            />
-          </div>
-
-          <div className={`space-y-1.5 transition-opacity ${defaultSkinOuterEnabled ? 'opacity-100' : 'opacity-40 pointer-events-none'}`}>
-            <div className="flex items-center justify-between gap-3">
-              <label className="text-sm font-medium text-white/80">{t('settings.defaultSkin.outerAlpha')}</label>
-              <span className={valueClass}>{(defaultSkinOuterAlpha * 100).toFixed(0)}%</span>
-            </div>
-            <input
-              type="range"
-              min="0"
-              max="1"
-              step="0.05"
-              value={defaultSkinOuterAlpha}
-              onChange={(e) => setDefaultSkinOuterAlpha(Number(e.target.value))}
-              className={sliderClass}
-              disabled={!defaultSkinOuterEnabled}
-            />
-          </div>
-
-          {/* 判定框：颜色恒等于音符色，仅可调粗细 */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-3">
-              <label className="text-sm font-medium text-white/80">{t('settings.defaultSkin.judgeWidth')}</label>
-              <span className={valueClass}>{(defaultSkinJudgeWidth * 100).toFixed(1)}%</span>
-            </div>
-            <input
-              type="range"
-              min="0.005"
-              max="0.20"
-              step="0.005"
-              value={defaultSkinJudgeWidth}
-              onChange={(e) => setDefaultSkinJudgeWidth(Number(e.target.value))}
-              className={sliderClass}
-            />
-            <p className="text-[11px] text-white/50 leading-relaxed">{t('settings.defaultSkin.judgeWidthHint')}</p>
-          </div>
-          <p className="text-[11px] text-white/50 leading-relaxed">{t('settings.defaultSkin.desc')}</p>
-        </section>
+        <DefaultSkinSection
+          defaultSkinInnerEnabled={defaultSkinInnerEnabled}
+          setDefaultSkinInnerEnabled={setDefaultSkinInnerEnabled}
+          defaultSkinOuterEnabled={defaultSkinOuterEnabled}
+          setDefaultSkinOuterEnabled={setDefaultSkinOuterEnabled}
+          defaultSkinOuterWidth={defaultSkinOuterWidth}
+          setDefaultSkinOuterWidth={setDefaultSkinOuterWidth}
+          defaultSkinOuterColor={defaultSkinOuterColor}
+          setDefaultSkinOuterColor={setDefaultSkinOuterColor}
+          defaultSkinOuterAlpha={defaultSkinOuterAlpha}
+          setDefaultSkinOuterAlpha={setDefaultSkinOuterAlpha}
+          defaultSkinJudgeWidth={defaultSkinJudgeWidth}
+          setDefaultSkinJudgeWidth={setDefaultSkinJudgeWidth}
+          renderToggle={(label, checked, onChange) => (
+            <QualityToggle label={label} checked={checked} onChange={onChange} />
+          )}
+          t={t}
+          sliderClass={sliderClass}
+          valueClass={valueClass}
+        />
       )}
     </div>
   );
@@ -671,7 +519,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         : t('settings.account.err.generic')
     : null;
 
-  const accountContent = (
+  const renderAccountContent = () => (
     <div className="space-y-5">
       <section className="space-y-1.5">
         <div className="flex items-center gap-2 text-sm font-bold text-cyan-300">
@@ -795,22 +643,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       </section>
     </div>
   );
-  const soundContent = (
+  const renderSoundContent = () => (
     <div className="space-y-6">
-      <section className="space-y-1.5">
-        <div className="flex justify-between"><label className="flex items-center gap-2 text-sm font-bold text-cyan-300"><Volume2 size={16} /> {t('settings.musicVol')}</label><span className={valueClass}>{Math.round(musicVolume * 100)}%</span></div>
-        <input type="range" min="0" max="1" step="0.01" value={musicVolume} onChange={(e) => setMusicVolume(Number(e.target.value))} className={sliderClass} />
-        <p className="text-[11px] text-white/50 leading-relaxed">
-          {t('settings.musicVolHint')}
-        </p>
-      </section>
-      <section className="space-y-1.5">
-        <div className="flex justify-between"><label className="flex items-center gap-2 text-sm font-bold text-cyan-300"><Volume2 size={16} /> {t('settings.sfxVol')}</label><span className={valueClass}>{Math.round(effectVolume * 100)}%</span></div>
-        <input type="range" min="0" max="1" step="0.01" value={effectVolume} onChange={(e) => setEffectVolume(Number(e.target.value))} className={sliderClass} />
-        <p className="text-[11px] text-white/50 leading-relaxed">
-          {t('settings.sfxVolHint')}
-        </p>
-      </section>
+      <VolumeControlSection
+        musicVolume={musicVolume}
+        setMusicVolume={setMusicVolume}
+        effectVolume={effectVolume}
+        setEffectVolume={setEffectVolume}
+        t={t}
+        sliderClass={sliderClass}
+        valueClass={valueClass}
+      />
       {/* 延迟调整：与「游戏」页复用同一份 state，两边天然同步（见 audioOffsetSection）。
           排在两个音量之后、兼容模式之前：音量 → 时序 → 同步引擎，层级顺。 */}
       {audioOffsetSection}
@@ -851,7 +694,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     </div>
   );
 
-  const languageContent = (
+  const renderLanguageContent = () => (
     <div className="space-y-5">
       <section className="space-y-1.5">
         <div className="flex items-center gap-2 text-sm font-bold text-cyan-300">
@@ -882,7 +725,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       {/* 压暗 + 模糊单独成层（同 SongSelect）：容器自身带 backdrop-filter 会成为
           后代的 backdrop root，让里面的 glass-panel-strong 采不到真正的页面背景。 */}
       <div aria-hidden className="absolute inset-0 bg-black/70 backdrop-blur-md" />
-      <div className="glass-panel-strong settings-modal relative w-full max-w-3xl rounded-2xl border border-white/15 overflow-hidden flex flex-col text-white font-rajdhani">
+      <div className="glass-panel-modal settings-modal relative w-full max-w-3xl rounded-2xl border border-white/15 overflow-hidden flex flex-col text-white font-rajdhani">
 
         {/* 顶部栏：标题 + 右上角固定关闭按钮（收窄高度，为矮横屏留出更多内容空间） */}
         <div className="shrink-0 flex items-center justify-between gap-2.5 px-4 py-3 border-b border-white/10 bg-white/[0.03]">
@@ -940,15 +783,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* 右侧内容区（独立滚动，X 固定不随内容滚动） */}
           <div ref={contentRef} className="flex-1 min-w-0 min-h-0 overflow-y-auto p-4 sm:p-5">
-            {tab === 'game' && gameContent}
-            {tab === 'graphics' && graphicsContent}
-            {tab === 'theme' && themeContent}
-            {tab === 'skin' && skinContent}
-            {tab === 'account' && accountContent}
-            {tab === 'sound' && soundContent}
+            {tab === 'game' && renderGameContent()}
+            {tab === 'graphics' && renderGraphicsContent()}
+            {tab === 'theme' && <ThemePickerContent />}
+            {tab === 'skin' && renderSkinContent()}
+            {tab === 'account' && renderAccountContent()}
+            {tab === 'sound' && renderSoundContent()}
             {tab === 'storage' && <StorageSettings selectedSkinId={selectedSkinId} onSelectSkin={setSelectedSkinId} />}
             {tab === 'network' && !canLink && <NetworkSettings />}
-            {tab === 'language' && languageContent}
+            {tab === 'language' && renderLanguageContent()}
             {tab === 'about' && <DocContent onReplayOnboarding={onReplayOnboarding} />}
           </div>
         </div>

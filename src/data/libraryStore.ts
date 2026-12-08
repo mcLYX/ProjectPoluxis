@@ -1,5 +1,5 @@
 import type { AlbumItem, SongItem, DifficultyEntry, BeatmapItem } from '../types/beatmap';
-import { generateId, getLibrary, saveLibrary, deleteFile, storeFileDedup } from './idb';
+import { generateId, getLibrary, saveLibrary, deleteFiles, storeFileDedup } from './idb';
 
 const listeners = new Set<() => void>();
 let libraryVersion = 0;
@@ -255,7 +255,7 @@ export async function deleteDifficulty(albumId: string, songId: string, index: n
     // 仅当库内再无其它引用时才删除。
     const usage = countRefUsage(albums, songId);
     if ((usage.get(diff.chartFile) || 0) === 0) {
-      await deleteFile(diff.chartFile.replace(/^idb:\/\//, ''));
+      await deleteFiles([diff.chartFile.replace(/^idb:\/\//, '')]);
     }
   }
   await mutateLibrary((al) =>
@@ -459,18 +459,20 @@ export async function downloadSongToLibrary(song: SongItem): Promise<void> {
   const bgImageUrl = song.onlineUrls?.bgImage ?? song.bgImage;
   const bgVideoUrl = song.onlineUrls?.bgVideo ?? song.bgVideo;
   const storyboardUrl = song.onlineUrls?.storyboard ?? song.storyboard;
-  const audioRef = audioUrl ? await fetchAndStoreLocal(audioUrl) : '';
-  const coverRef = coverUrl ? await fetchAndStoreLocal(coverUrl) : '';
-  const bgImageRef = bgImageUrl ? await fetchAndStoreLocal(bgImageUrl) : '';
-  const bgVideoRef = bgVideoUrl ? await fetchAndStoreLocal(bgVideoUrl) : '';
-  const storyboardRef = storyboardUrl ? await fetchAndStoreLocal(storyboardUrl) : '';
-  const difficulties: DifficultyEntry[] = [];
-  for (let i = 0; i < song.difficulties.length; i++) {
-    const d = song.difficulties[i];
-    const chartUrl = song.onlineUrls?.charts?.[i] ?? d.chartFile;
-    const chartRef = chartUrl ? await fetchAndStoreLocal(chartUrl) : '';
-    difficulties.push({ ...d, chartFile: chartRef });
-  }
+  const [audioRef, coverRef, bgImageRef, bgVideoRef, storyboardRef, difficulties] = await Promise.all([
+    audioUrl ? fetchAndStoreLocal(audioUrl) : Promise.resolve(''),
+    coverUrl ? fetchAndStoreLocal(coverUrl) : Promise.resolve(''),
+    bgImageUrl ? fetchAndStoreLocal(bgImageUrl) : Promise.resolve(''),
+    bgVideoUrl ? fetchAndStoreLocal(bgVideoUrl) : Promise.resolve(''),
+    storyboardUrl ? fetchAndStoreLocal(storyboardUrl) : Promise.resolve(''),
+    Promise.all(
+      song.difficulties.map(async (d, i) => {
+        const chartUrl = song.onlineUrls?.charts?.[i] ?? d.chartFile;
+        const chartRef = chartUrl ? await fetchAndStoreLocal(chartUrl) : '';
+        return { ...d, chartFile: chartRef };
+      }),
+    ),
+  ]);
   // 记录在线来源，便于“重新下载”与去重。
   const onlineId = song.onlineId ?? song.id;
   const local: SongItem = {
@@ -570,7 +572,8 @@ async function deleteRefsSafely(
 ): Promise<void> {
   if (!refs.length) return;
   const usage = countRefUsage(albums, exceptSongId, exceptAlbumIds);
-  await Promise.all(
-    Array.from(new Set(refs)).filter((r) => (usage.get(r) || 0) === 0).map((r) => deleteFile(r)),
-  );
+  const unused = Array.from(new Set(refs)).filter((r) => (usage.get(r) || 0) === 0);
+  if (unused.length > 0) {
+    await deleteFiles(unused);
+  }
 }

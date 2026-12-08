@@ -18,7 +18,12 @@ import { selectionStore } from '../../stores/selectionStore';
 import { playheadStore } from '../../stores/playheadStore';
 import { timePlaneStore } from '../../stores/timePlaneStore';
 import { liveDragStore } from '../../stores/liveDragStore';
-import { PLANE_HALF_X, PLANE_HALF_Y, type EditorToolKind } from './typesAndPools';
+import {
+  isDepthInPickRange,
+  pickPerspectiveNote,
+  resolveEditorViewportTarget,
+} from '../../systems/editorViewportLogic';
+import type { EditorToolKind } from './typesAndPools';
 
 export interface InputAndEditor2DDeps {
   getProps: () => {
@@ -43,6 +48,7 @@ export interface InputAndEditor2DDeps {
 
   screenToWorld: (sx: number, sy: number) => { x: number; y: number };
   worldAtDepth: (wx: number, wy: number, nz: number) => { x: number; y: number };
+  getCameraZ: () => number;
   noteDepth2D: (n: PreparedNote, timeSec: number) => number;
   layerIdxOf2D: (n: object) => number;
   offOf2D: (n: object) => LayerOffset;
@@ -130,57 +136,31 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
     },
   });
 
-  function hitTestEditorNote(wx: number, wy: number, placeBeat?: number | null): string | null {
+  function hitTestEditorNote(wx: number, wy: number, placeBeat: number | null = null): string | null {
     const { chart, notes } = getChartAndNotes();
     if (!chart) return null;
     const md = chart.metadata;
     const curBeat = secondsToBeatMultiBpm(editorCurTime(), md.bpm, md.offset || 0, md.bpmlist);
-    let bestId: string | null = null;
-    let bestDist = Infinity;
-    for (const n of notes) {
-      const off = offOf2D(n);
-      const scr = { x: 0, y: 0 };
-      applyLayerTransform(n.x, n.y, off, scr);
-      const cands =
-        n.type === 'slide'
-          ? [
-              { id: n.id, x: scr.x, y: scr.y, beat: n.beat, timeSec: n.timeSec, r: 0.7 },
-              ...(n.resolvedNodes ?? []).map((sn, i) => {
-                const sScr = { x: 0, y: 0 };
-                applyLayerTransform(sn.x, sn.y, off, sScr);
-                return {
-                  id: `${n.id}#${i + 1}`,
-                  x: sScr.x,
-                  y: sScr.y,
-                  beat: sn.beat,
-                  timeSec: sn.timeSec,
-                  r: 0.7,
-                };
-              }),
-            ]
-          : [
-              {
-                id: n.id,
-                x: scr.x,
-                y: scr.y,
-                beat: n.beat,
-                timeSec: n.timeSec,
-                r: n.type === 'tap' ? 0.85 : 0.65,
-              },
-            ];
-      for (const c of cands) {
-        if (placeBeat != null) {
-          if (Math.abs(normalizePlaceBeat(c.beat) - placeBeat) > 1e-9) continue;
-        } else if (c.beat < curBeat - 0.1 || c.beat > curBeat + 0.5) continue;
-        const at = worldAtDepth(wx, wy, noteDepth2D(n, c.timeSec));
-        const d = Math.hypot(at.x - c.x, at.y - c.y);
-        if (d < c.r && d < bestDist) {
-          bestId = c.id;
-          bestDist = d;
-        }
-      }
-    }
-    return bestId;
+    const camZ = deps.getCameraZ();
+    const tmpPos = { x: 0, y: 0 };
+    return pickPerspectiveNote({
+      notes,
+      curBeat,
+      px: wx,
+      py: wy,
+      placeBeat,
+      getEffectivePos: (n) => {
+        applyLayerTransform(n.x, n.y, offOf2D(n), tmpPos);
+        return { x: tmpPos.x, y: tmpPos.y };
+      },
+      getChildEffectivePos: (n, sx, sy) => {
+        applyLayerTransform(sx, sy, offOf2D(n), tmpPos);
+        return { x: tmpPos.x, y: tmpPos.y };
+      },
+      noteDepthAt: noteDepth2D,
+      pointerAtDepth: (px, py, planeZ) => worldAtDepth(px, py, planeZ),
+      isDepthInRange: (planeZ) => isDepthInPickRange(planeZ, camZ),
+    });
   }
 
   function handleEditorDown(sx: number, sy: number, pid: string): void {
@@ -193,28 +173,23 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
     }
     const placing = tool === 'place-tap' || tool === 'place-touch' || tool === 'place-slide';
     const tp = timePlaneStore.getSnapshot();
-    const tpActive = tp.enabled;
-    if (tpActive && tp.beat === null) {
+    const playheadBeat = normalizePlaceBeat(playheadStore.getSnapshot().beat);
+    const { shouldClearSelectionOnly, inPlane, targetBeat, placeBeat } =
+      resolveEditorViewportTarget({
+        tpEnabled: tp.enabled,
+        tpBeat: tp.beat,
+        tpPlaneZ: tp.planeZ,
+        tool,
+        playheadBeat,
+        pointerAtPlane: (z) => worldAtDepth(w.x, w.y, z),
+      });
+    if (shouldClearSelectionOnly) {
       editorMultiDragUnits = null;
       editorMultiDragGrabId = null;
       editorMultiDragPositions = null;
       editorDragging = false;
       return;
     }
-    const playheadBeat = normalizePlaceBeat(playheadStore.getSnapshot().beat);
-    let inPlane = false;
-    if (tpActive && tp.beat !== null) {
-      const expired = normalizePlaceBeat(tp.beat) < playheadBeat - 1e-6;
-      const at = expired ? { x: NaN, y: NaN } : worldAtDepth(w.x, w.y, tp.planeZ);
-      inPlane =
-        Number.isFinite(at.x) &&
-        Number.isFinite(at.y) &&
-        Math.abs(at.x) <= PLANE_HALF_X &&
-        Math.abs(at.y) <= PLANE_HALF_Y;
-    }
-    const planeBeat = tp.beat !== null ? normalizePlaceBeat(tp.beat) : null;
-    const targetBeat = inPlane && planeBeat !== null ? Math.max(planeBeat, playheadBeat) : playheadBeat;
-    const placeBeat = placing ? targetBeat : inPlane ? planeBeat : null;
     let id = hitTestEditorNote(w.x, w.y, placeBeat);
     if (!id && !placing && inPlane) id = hitTestEditorNote(w.x, w.y, null);
     const selIds = selectionStore.getSnapshot().ids;

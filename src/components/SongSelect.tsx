@@ -14,6 +14,7 @@ import {
   assembleLocalManifest,
   assembleOnlineManifest,
   hasOnlineManifestCache,
+  invalidateLocalManifestCache,
   invalidateManifestCache,
   loadChartForDifficulty,
   getFallbackChart,
@@ -52,6 +53,7 @@ import { specFromSong, downloadSongZip, specFromAlbum, downloadAlbumZip } from '
 import { onServersChanged } from '../data/onlineServers';
 import { globalAudio } from '../audio/AudioManager';
 import { useI18n } from '../i18n';
+import { idleStage, useSongPreview } from '../hooks/useSongPreview';
 import { ArrowLeft, Home, ClipboardPaste, Loader2, X } from 'lucide-react';
 
 /** Default accent color used when a beatmap item defines none. */
@@ -98,55 +100,6 @@ export interface ResultInfo {
   mods?: ModsState;
 }
 
-/* ============================ 开始加载状态模型 ============================
- * 开始一首谱面需要两份资源：音频（按曲共享、跨难度不变）与谱面（按难度）。
- * 展开卡片即后台预载（音频 → 谱面顺序）；点击开始若预载未完则等待并展示真实进度。
- * 所有加载方（预览预载与开始补载）都把事件写入同一份 loadStateRef"地面真相"，
- * 按钮文案由 loadStageLabel 纯函数推导 —— 状态只有一份，展示不会各说各话。
- * 关键点：音频"就绪"必须可验证（AudioManager.getActiveURL() === 本曲 URL），
- * 缓存命中时 loadAudioURL 不发任何进度事件，所以不能依赖事件流推断就绪。 */
-type StagePhase = 'idle' | 'download' | 'decode' | 'ready';
-interface StageState {
-  phase: StagePhase;
-  /** 已接收 / 总字节（仅 download 阶段有意义；total 0 = 服务器未返回 Content-Length）。 */
-  loaded: number;
-  total: number;
-}
-interface LoadState {
-  songId: string;
-  audio: StageState;
-  chart: StageState;
-}
-const idleStage = (): StageState => ({ phase: 'idle', loaded: 0, total: 0 });
-
-/** 由加载状态推导按钮文案；全部就绪返回 null（无需任何加载展示）。
- *  展示优先级 = 加载管线顺序：音频下载 → 解码 → 谱面下载 → 全部就绪。 */
-function loadStageLabel(st: LoadState, t: (key: string) => string): string | null {
-  const pctOf = (s: StageState): string =>
-    s.total > 0 ? `${Math.min(100, Math.round((s.loaded / s.total) * 100))}%` : '';
-  if (st.audio.phase === 'download') {
-    const pct = pctOf(st.audio);
-    return pct ? `${t('songcard.loadingAudio')} ${pct}` : t('songcard.loadingAudio');
-  }
-  if (st.audio.phase === 'decode') return t('songcard.decoding');
-  if (st.audio.phase === 'ready') {
-    if (st.chart.phase === 'download') {
-      const pct = pctOf(st.chart);
-      return pct ? `${t('songcard.loadingChart')} ${pct}` : t('songcard.loadingChart');
-    }
-    if (st.chart.phase === 'ready') return null;
-    // 音频已就绪、谱面尚未开跑（预览仍在音频阶段，或谱面将由开始流程现场加载）。
-    return `${t('songcard.loadingAudio')} 100%`;
-  }
-  // 音频 idle：合成器曲目（无音频文件），展示由谱面驱动。
-  if (st.chart.phase === 'download') {
-    const pct = pctOf(st.chart);
-    return pct ? `${t('songcard.loadingChart')} ${pct}` : t('songcard.loadingChart');
-  }
-  if (st.chart.phase === 'ready') return null;
-  return t('songcard.loading');
-}
-
 interface SongSelectProps {
   initialState?: SongSelectNavState;
   /** When set, render in result mode: bars hidden, played song's card enlarged with stats. */
@@ -179,7 +132,7 @@ export interface SongSelectNavState {
   selectedDifficulties: Record<string, number>;
 }
 
-export const SongSelect: React.FC<SongSelectProps> = ({
+export const SongSelect: React.FC<SongSelectProps> = React.memo(({
   initialState,
   result = null,
   onClearResult,
@@ -229,75 +182,11 @@ export const SongSelect: React.FC<SongSelectProps> = ({
   // Lightweight transient toast.
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
-  const previewVolRestoreRef = useRef<{ timer: number; baseVol: number } | null>(null);
-  const restorePreviewVolume = useCallback(() => {
-    const pending = previewVolRestoreRef.current;
-    if (!pending) return;
-    window.clearTimeout(pending.timer);
-    previewVolRestoreRef.current = null;
-    globalAudio.setMusicVolume(pending.baseVol);
-  }, []);
-  useEffect(() => restorePreviewVolume, [restorePreviewVolume]);
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToastMsg(null), 2600);
   }, []);
-  const [loadingSongId, setLoadingSongId] = useState<string | null>(null);
-  // 加载阶段文案（「谱面 42%」/「音频 87%」/「解码中」）。与 loadingSongId 同生命周期。
-  const [startPhase, setStartPhase] = useState<string | null>(null);
-  /* 开局会话令牌：每次点击开始自增。异步加载期间玩家又点了别的歌时，旧会话在各
-   * await 之后检查令牌并静默退出（不回调 onStartGame、不复位闸门），保证
-   * "最后点击的那首"才是真正进入的谱面。 */
-  const startSessionRef = useRef(0);
-  const isStartingGameRef = useRef(false);
-  /* 当前正在"开始"的那首曲目。isStartingGameRef 成功开局后不会复位（它还要阻止
-   * 预览的清理逻辑停掉游戏音频），所以仅凭它做闸门的话，玩过一局之后再浏览卡片，
-   * 后台预载的进度回调会持续写状态、引起无谓重渲染。加上这个 id 精确限定。 */
-  const startingSongIdRef = useRef<string | null>(null);
-  /* 统一的加载阶段上报：不论下载是"展开卡片时的预览预载"发起的，还是"点击开始"
-   * 发起的，都走这里 —— 玩家按下开始后若预载仍在进行，就能立刻看到真实阶段与
-   * 百分比，而不是干等一个笼统的「加载中」。
-   * 只在"这一首正在开始"时写入状态。百分比只在整数变化时更新（字节回调上百次）。 */
-  /* 开始加载的"地面真相"（模型见文件顶部 LoadState）：预览预载与开始补载都写这里，
-   * 且无论是否处于"开始"闸门 —— 只有这样，点击开始时才能立刻把按钮对齐到真实阶段
-   * （缓存命中不发事件、解码是单次事件不再重发，这些坑都靠"状态常驻"绕开）。 */
-  const loadStateRef = useRef<LoadState>({ songId: '', audio: idleStage(), chart: idleStage() });
-  /* 唯一的 UI 写入口：把地面真相推导成文案并同步到按钮。仅在"这一首正在开始"时生效。 */
-  const syncStartPhase = useCallback((): void => {
-    if (!isStartingGameRef.current) return;
-    const startingId = startingSongIdRef.current;
-    if (!startingId || startingId !== loadStateRef.current.songId) return;
-    setStartPhase(loadStageLabel(loadStateRef.current, t));
-  }, [t]);
-  /* 各加载方的统一上报口。非当前歌曲的迟到事件直接忽略（如切卡后旧下载的进度回调）。 */
-  const reportPhase = useCallback(
-    (
-      songId: string,
-      kind: 'audio' | 'chart',
-      phase: StagePhase,
-      loaded?: number,
-      total?: number,
-    ): void => {
-      const st = loadStateRef.current;
-      if (st.songId !== songId) return;
-      st[kind] = {
-        phase,
-        loaded: phase === 'download' ? loaded ?? 0 : 0,
-        total: phase === 'download' ? total ?? 0 : 0,
-      };
-      syncStartPhase();
-    },
-    [syncStartPhase],
-  );
-  // In-flight preview preload (audio + chart) per expanded song. The Start
-  // button stays enabled during preload; if the player hits Start before it
-  // finishes, handleStartGame awaits this promise (showing the loading state)
-  // to avoid racing the audio buffer swap.
-  const previewLoadRef = useRef<{ songId: string; promise: Promise<void> } | null>(null);
-  /* 预览预载已完成的谱面（含所属难度）。点击开始时若难度未变则直接复用，避免
-   * 重复 fetch 同一份谱面文件（原先在 await 预览后还会无条件再 loadChartForDifficulty 一次）。 */
-  const previewChartRef = useRef<{ songId: string; diffIdx: number; chart: ChartData } | null>(null);
   // Album transition animation state
   const [albumAnimPhase, setAlbumAnimPhase] = useState<'idle' | 'exit' | 'enter-start' | 'enter'>('idle');
   const [albumAnimDir, setAlbumAnimDir] = useState<'in' | 'out'>('in'); // 'in' = going into album, 'out' = going back
@@ -337,7 +226,6 @@ export const SongSelect: React.FC<SongSelectProps> = ({
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
-  const audioInitializedRef = useRef(false);
   // When set (briefly) after leaving result mode, sibling cards animate in.
   const [justExitedResult, setJustExitedResult] = useState(false);
   // Blurred cover background shown behind the carousel while a card is expanded.
@@ -409,8 +297,9 @@ export const SongSelect: React.FC<SongSelectProps> = ({
   // Refresh the manifest whenever the local library or the active online
   // server changes (FileManager edits, downloads, server switch, ...).
   useEffect(() => {
-    const reload = async () => {
-      invalidateManifestCache();
+    const reload = async (invalidateAll: boolean) => {
+      if (invalidateAll) invalidateManifestCache();
+      else invalidateLocalManifestCache();
       try {
         const m = await assembleManifest();
         setManifest(m);
@@ -418,8 +307,8 @@ export const SongSelect: React.FC<SongSelectProps> = ({
         console.error('刷新谱面清单失败', e);
       }
     };
-    const unsubLib = onLibraryChanged(reload);
-    const unsubSrv = onServersChanged(reload);
+    const unsubLib = onLibraryChanged(() => { void reload(false); });
+    const unsubSrv = onServersChanged(() => { void reload(true); });
     return () => {
       unsubLib();
       unsubSrv();
@@ -435,17 +324,27 @@ export const SongSelect: React.FC<SongSelectProps> = ({
     return manifest.items;
   }, [manifest, viewDepth, currentAlbumId]);
 
+  const selectedDifficultiesRef = useRef(selectedDifficulties);
+  useEffect(() => { selectedDifficultiesRef.current = selectedDifficulties; }, [selectedDifficulties]);
+
+  const {
+    loadingSongId, setLoadingSongId,
+    startPhase, setStartPhase,
+    startSessionRef, isStartingGameRef, startingSongIdRef,
+    loadStateRef, previewLoadRef, previewChartRef,
+    restorePreviewVolume, syncStartPhase, reportPhase,
+    resetStartSession,
+  } = useSongPreview({ expandedId, manifest, getCurrentItems, selectedDifficultiesRef, t });
+
   // Exit result mode: clear the result, then briefly flag the siblings so they
   // slide/fade back into view on the song-select carousel.
   const exitResultMode = useCallback(() => {
-    // 一局真正结束：复位"开始"闸门，使下一首歌的加载流程与首首一致
-    // （否则 isStartingGameRef 会残留为 true，跨歌曲持久化造成状态错乱）。
-    isStartingGameRef.current = false;
-    startingSongIdRef.current = null;
+    // 一局真正结束：复位"开始"闸门，使下一首歌的加载流程与首首一致。
+    resetStartSession();
     setJustExitedResult(true);
     window.setTimeout(() => setJustExitedResult(false), 600);
     onClearResult?.();
-  }, [onClearResult]);
+  }, [onClearResult, resetStartSession]);
 
   const handleExpand = useCallback((id: string) => {
     // 创建/修改信息时禁止切换或关闭卡片。
@@ -513,175 +412,10 @@ export const SongSelect: React.FC<SongSelectProps> = ({
     setSelectedDifficulties((prev) => ({ ...prev, [song.id]: idx }));
   }, []);
 
-  // Use refs for values that are needed inside async effects but shouldn't
-  // trigger re-runs of the effect when they change.
-  const selectedDifficultiesRef = useRef(selectedDifficulties);
-  useEffect(() => { selectedDifficultiesRef.current = selectedDifficulties; }, [selectedDifficulties]);
-
   const getDiffIdx = useCallback((songId: string, total: number): number => {
     const stored = selectedDifficulties[songId];
     return stored !== undefined && stored < total ? stored : 0;
   }, [selectedDifficulties]);
-
-  // Load audio when a song card is first expanded.
-  // Does NOT re-run on difficulty changes — audio stays the same across difficulties.
-  useEffect(() => {
-    if (!expandedId || !manifest) return;
-    const items = getCurrentItems();
-    const song = items.find((i) => i.type === 'song' && i.id === expandedId) as SongItem | undefined;
-    if (!song) return;
-    if (song.difficulties.length === 0) return;
-
-    let cancelled = false;
-    // 切走卡片（expandedId 变化）时中止本曲仍在途的下载，不浪费带宽/CPU。
-    const abort = new AbortController();
-    // NOTE: do NOT set loadingSongId here — the Start button should be
-    // immediately usable. handleStartGame awaits previewLoadRef if needed.
-    // 新的一首：重置地面真相，本曲的所有加载事件都归到它名下（旧歌的迟到回调
-    // 会因 songId 不符被 reportPhase 丢弃）。
-    loadStateRef.current = { songId: song.id, audio: idleStage(), chart: idleStage() };
-
-    // Resume inside the click's user-gesture turn, but defer awaiting it and all
-    // heavy decode work until after the browser has painted the first card frame.
-    const resumePromise = audioInitializedRef.current
-      ? Promise.resolve()
-      : globalAudio.resume()
-          .then(() => { audioInitializedRef.current = true; })
-          .catch(() => {});
-    const afterPaint = () => new Promise<void>((resolve) => {
-      if (typeof window.requestAnimationFrame === 'function') {
-        window.requestAnimationFrame(() => window.setTimeout(resolve, 0));
-      } else {
-        window.setTimeout(resolve, 0);
-      }
-    });
-
-    const loadPromise = (async () => {
-      try {
-        await afterPaint();
-        if (cancelled || abort.signal.aborted) return;
-        await resumePromise;
-        if (cancelled || abort.signal.aborted) return;
-
-        // Load audio (only once per song — same audio across all difficulties)
-        if (song.audio) {
-          try {
-            // 必须异步解析：idb:// 首次加载时缓存尚未预热（清单预热只覆盖已存在引用）。
-            const audioSrc = await resolveRefForUse(song.audio);
-            if (!audioSrc) throw new Error(`音频引用无法解析: ${song.audio.slice(0, 24)}`);
-            await globalAudio.loadAudioURL(audioSrc, true, (p) => {
-              if (p.phase === 'decode') reportPhase(song.id, 'audio', 'decode');
-              else reportPhase(song.id, 'audio', 'download', p.loaded, p.total);
-            }, abort.signal);
-            if (!cancelled) reportPhase(song.id, 'audio', 'ready');
-          } catch (e) {
-            if (!cancelled) console.warn('Failed to load preview audio:', e);
-          }
-        } else {
-          // No audio for this song — switch to real-time NeonSynth (chiptune by default,
-          // or full soundbank if enabled in settings) with 0ms load delay.
-          const diffIdx = selectedDifficultiesRef.current[song.id] ?? 0;
-          const chartFile = song.difficulties[diffIdx]?.chartFile;
-          const embeddedId = chartFile?.startsWith('embedded://')
-            ? chartFile.slice('embedded://'.length)
-            : undefined;
-          globalAudio.setSynthesizedTrack(song.bpm || 140, embeddedId);
-          if (!cancelled) reportPhase(song.id, 'audio', 'ready');
-        }
-
-        // Audio decode already waits for the first painted frame above; give
-        // chart parsing a little more room so it does not overlap the transition.
-        await new Promise<void>((resolve) => {
-          if (cancelled || abort.signal.aborted) return resolve();
-          const timer = window.setTimeout(() => {
-            abort.signal.removeEventListener('abort', onAbort);
-            resolve();
-          }, 200);
-          const onAbort = () => {
-            window.clearTimeout(timer);
-            resolve();
-          };
-          abort.signal.addEventListener('abort', onAbort, { once: true });
-        });
-        if (cancelled || abort.signal.aborted) return;
-
-        // Preload chart for current difficulty。同曲同难度已预载过（反复切卡回来）
-        // 则直接复用，不重复下载。
-        const diffIdx = selectedDifficultiesRef.current[song.id] ?? 0;
-        const cachedChart = previewChartRef.current;
-        let loadedChart: ChartData | null = null;
-        if (cachedChart && cachedChart.songId === song.id && cachedChart.diffIdx === diffIdx) {
-          loadedChart = cachedChart.chart;
-          if (!cancelled) reportPhase(song.id, 'chart', 'ready');
-        } else {
-          const chart = await loadChartForDifficulty(
-            song,
-            diffIdx,
-            (loaded, total) => reportPhase(song.id, 'chart', 'download', loaded, total),
-            abort.signal,
-          );
-          loadedChart = chart;
-          // 已切走：不覆盖新歌的预载结果，也不写状态。
-          if (!cancelled) {
-            reportPhase(song.id, 'chart', 'ready');
-            previewChartRef.current = { songId: song.id, diffIdx, chart };
-          }
-        }
-
-        if (!cancelled && !song.audio && loadedChart) {
-          const chartFile = song.difficulties[diffIdx]?.chartFile;
-          const embeddedId = chartFile?.startsWith('embedded://')
-            ? chartFile.slice('embedded://'.length)
-            : undefined;
-          globalAudio.setSynthesizedTrack(
-            loadedChart.metadata.bpm || song.bpm || 140,
-            loadedChart.metadata.synthScoreId ?? embeddedId,
-          );
-        }
-
-        if (!cancelled && !isStartingGameRef.current) {
-          const startPreviewWithFade = (previewStart: number) => {
-            restorePreviewVolume();
-            const baseVol = globalAudio.getMusicVolume();
-            globalAudio.setMusicVolume(baseVol * 0.5);
-            globalAudio.play(previewStart);
-            const timer = window.setTimeout(() => {
-              previewVolRestoreRef.current = null;
-              globalAudio.setMusicVolume(baseVol);
-            }, 300);
-            previewVolRestoreRef.current = { timer, baseVol };
-          };
-          // Preview play at low volume from ~10% in
-          const buffer = globalAudio.getActiveBuffer?.();
-          if (song.audio && buffer && buffer.duration > 0) {
-            const previewStart = Math.min(5, buffer.duration * 0.1);
-            startPreviewWithFade(previewStart);
-          } else if (globalAudio.hasNeonSynthScore?.()) {
-            const synthDur = globalAudio.getNeonSynthDuration?.() ?? 0;
-            const previewStart = synthDur > 0 ? Math.min(16, synthDur * 0.12) : 0;
-            startPreviewWithFade(previewStart);
-          }
-        }
-      } catch (e) {
-        console.error('Error loading song:', e);
-      }
-    })();
-
-    previewLoadRef.current = { songId: song.id, promise: loadPromise };
-
-    return () => {
-      cancelled = true;
-      abort.abort();
-      if (previewLoadRef.current?.songId === song.id) {
-        previewLoadRef.current = null;
-      }
-      restorePreviewVolume();
-      if (!isStartingGameRef.current) {
-        globalAudio.stop();
-      }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expandedId, manifest]);
 
   // Dim, blurred cover background. Fades in when a card is expanded (any album
   // or song) and cross-dissolves when switching cards. When a card has no cover
@@ -1357,7 +1091,7 @@ export const SongSelect: React.FC<SongSelectProps> = ({
         />
         <div className="absolute inset-0 bg-black/70" />
       </div>
-      <div aria-hidden className="absolute inset-0 z-0 backdrop-blur-[48px] pointer-events-none" />
+      <div aria-hidden className="absolute inset-0 z-0 pointer-events-none" />
 
       {/* 全屏层：卡片轮播横向铺满整屏（滚动连续），上下栏另行固定在 2:1 安全区 */}
       <div className="absolute inset-0 flex flex-col">
@@ -1540,7 +1274,7 @@ export const SongSelect: React.FC<SongSelectProps> = ({
 
             const card = (
               <SongCard
-                key={`${item.id}-${i}`}
+                key={`${item.source ?? 'local'}-${item.id}`}
                 item={item}
                 isExpanded={isExpanded}
                 isLoading={isLoading}
@@ -1656,4 +1390,4 @@ export const SongSelect: React.FC<SongSelectProps> = ({
       </div>{/* /UI 框 */}
     </div>
   );
-};
+});

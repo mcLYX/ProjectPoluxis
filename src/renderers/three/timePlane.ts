@@ -1,25 +1,29 @@
 import * as THREE from 'three';
 import type { ChartData } from '../../types/game';
 import { JUDGE_Z } from '../../gameplayConstants';
-import { beatToSecondsMultiBpm } from '../../shared/beatTime';
-import { getScrollDistance, secondsToBeatMultiBpm } from '../../utils/beatTime';
+import { getScrollDistance } from '../../utils/beatTime';
 import { layerDistAt, type ChartRuntime, type PreparedNote } from '../../utils/chartRuntime';
 import {
   beatPlaneColor,
-  collectTimePlaneCandidates,
   isFreeSnap,
   normalizePlaceBeat,
-  pickTimePlaneTarget,
   type TimePlaneCandidate,
 } from '../../utils/editorCoords';
+import {
+  computeTimePlaneFrameBase,
+  pickTimePlaneBeatFromPointer,
+} from '../../systems/timePlaneLogic';
 import { timePlaneStore } from '../../stores/timePlaneStore';
 import { beatGuideStore } from '../../stores/beatGuideStore';
 import { selGizmoGeoFor } from './canvasHelpers';
 
-export const PLANE_HALF_X = 3.8;
-export const PLANE_HALF_Y = 2.5;
-export const TIME_PLANE_MIN_SCALE = 1 / 16;
-export const TIME_PLANE_MAX_STEPS = 512;
+import {
+  PLANE_HALF_X,
+  PLANE_HALF_Y,
+  TIME_PLANE_MIN_SCALE,
+  TIME_PLANE_MAX_STEPS,
+} from '../../shared/gameplaySpec';
+export { PLANE_HALF_X, PLANE_HALF_Y, TIME_PLANE_MIN_SCALE, TIME_PLANE_MAX_STEPS };
 
 export interface TimePlaneFrame {
   cam: THREE.PerspectiveCamera;
@@ -89,29 +93,17 @@ export function computeTimePlaneFrame(opts: {
   const { cam, el, rt, chart, snapSubdivision, curTime, layerCurDist, unitPerSecond } = opts;
   if (!cam || !el || !rt) return null;
   const cameraZ = cam.position.z;
-  if (!(cameraZ > 0.1)) return null;
-
-  const md = chart.metadata;
-  const snap = Math.max(0.001, snapSubdivision || 0.25);
-  const rawBeat = secondsToBeatMultiBpm(curTime, md.bpm, md.offset || 0, md.bpmlist);
-  const curBeat = Math.round(rawBeat / snap) * snap;
-
-  const timeAt = (b: number): number => beatToSecondsMultiBpm(b, md.bpm, md.offset || 0, md.bpmlist);
-  const zAt = (b: number): number =>
-    JUDGE_Z - (layerDistAt(rt, 0, timeAt(b)) - (layerCurDist[0] ?? 0)) * unitPerSecond;
-  const scaleAt = (planeZ: number): number => {
-    const depth = cameraZ - planeZ;
-    return depth > 0.05 ? cameraZ / depth : 0;
-  };
-  const candidates = collectTimePlaneCandidates(
-    curBeat,
-    snap,
-    zAt,
-    scaleAt,
-    TIME_PLANE_MIN_SCALE,
-    TIME_PLANE_MAX_STEPS,
-  );
-  return { cam, el, cameraZ, curBeat, zAt, candidates };
+  const base = computeTimePlaneFrameBase({
+    cameraZ,
+    rt,
+    chart,
+    snapSubdivision,
+    curTime,
+    layerCurDist,
+    unitPerSecond,
+  });
+  if (!base) return null;
+  return { cam, el, cameraZ, curBeat: base.curBeat, zAt: base.zAt, candidates: base.candidates };
 }
 
 export function updateBeatGuide(
@@ -166,8 +158,7 @@ export function updateTimePlanePreview(opts: {
       timePlaneStore.setPreview(null);
       return;
     }
-    const t0 = Math.max(Math.abs(ptr.x) / PLANE_HALF_X, Math.abs(ptr.y) / PLANE_HALF_Y);
-    targetBeat = pickTimePlaneTarget(candidates, t0) ?? curBeat;
+    targetBeat = pickTimePlaneBeatFromPointer(candidates, curBeat, ptr.x, ptr.y);
   }
 
   const planeZ = zAt(targetBeat);
@@ -212,6 +203,34 @@ export function updateTimePlanePreview(opts: {
   });
 }
 
+type BeatUnitEntry = {
+  note: PreparedNote;
+  unit: PreparedNote | NonNullable<PreparedNote['resolvedNodes']>[number];
+};
+const _beatIndexCache = new WeakMap<PreparedNote[], Map<number, BeatUnitEntry[]>>();
+
+function getBeatIndex(resolved: PreparedNote[]): Map<number, BeatUnitEntry[]> {
+  let map = _beatIndexCache.get(resolved);
+  if (map) return map;
+  map = new Map();
+  for (let i = 0; i < resolved.length; i++) {
+    const n = resolved[i];
+    const nodes = n.resolvedNodes ?? [];
+    for (let k = -1; k < nodes.length; k++) {
+      const unit = k < 0 ? n : nodes[k];
+      const key = normalizePlaceBeat(unit.beat);
+      let list = map.get(key);
+      if (!list) {
+        list = [];
+        map.set(key, list);
+      }
+      list.push({ note: n, unit });
+    }
+  }
+  _beatIndexCache.set(resolved, map);
+  return map;
+}
+
 export function updatePlaneHintGizmos(opts: {
   pool: THREE.Line[];
   isEditorMode: boolean;
@@ -235,14 +254,11 @@ export function updatePlaneHintGizmos(opts: {
 
   let mi = 0;
   if (selecting) {
-    const target = tp.previewBeat as number;
-    for (const n of resolved) {
-      if (mi >= pool.length) break;
-      const nodes = n.resolvedNodes ?? [];
-      for (let k = -1; k < nodes.length; k++) {
-        if (mi >= pool.length) break;
-        const unit = k < 0 ? n : nodes[k];
-        if (Math.abs(normalizePlaceBeat(unit.beat) - target) > 1e-9) continue;
+    const target = normalizePlaceBeat(tp.previewBeat as number);
+    const hits = getBeatIndex(resolved).get(target);
+    if (hits) {
+      for (let hi = 0; hi < hits.length && mi < pool.length; hi++) {
+        const { note: n, unit } = hits[hi];
         const dist = rt
           ? layerDistAt(rt, n.layerIdx, unit.timeSec)
           : getScrollDistance(unit.timeSec, speedPoints);

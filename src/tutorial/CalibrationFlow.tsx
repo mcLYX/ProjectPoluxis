@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { useJudgeOffsetMs } from '../stores/judgeOffsetStore';
 import { TypewriterText } from './TypewriterText';
 import { TUTORIAL_DEFINITION } from './tutorialDefinition';
 import { CalibrationControls } from './CalibrationControls';
@@ -11,7 +12,7 @@ export type { CalibrationStep };
 export interface CalibrationFlowProps {
   step: CalibrationStep;
   audioOffsetMs: number;
-  judgeOffsetMs: number;
+  judgeOffsetMs?: number;
   setAudioOffsetMs: (value: number) => void;
   speedMultiplier: number;
   setSpeedMultiplier: (value: number) => void;
@@ -31,7 +32,7 @@ export interface CalibrationFlowProps {
 export const CalibrationFlow: React.FC<CalibrationFlowProps> = ({
   step,
   audioOffsetMs,
-  judgeOffsetMs,
+  judgeOffsetMs: judgeOffsetMsProp,
   setAudioOffsetMs,
   speedMultiplier,
   setSpeedMultiplier,
@@ -48,6 +49,8 @@ export const CalibrationFlow: React.FC<CalibrationFlowProps> = ({
   cancelLabel,
 }) => {
   const { t } = useI18n();
+  const liveJudgeOffsetMs = useJudgeOffsetMs();
+  const judgeOffsetMs = judgeOffsetMsProp ?? liveJudgeOffsetMs;
   const [titleDone, setTitleDone] = useState(variant === 'settings');
   const [descDone, setDescDone] = useState(variant === 'settings');
   const [docked, setDocked] = useState(variant === 'settings');

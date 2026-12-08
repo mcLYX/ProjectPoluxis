@@ -1,8 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
-  ChevronLeft,
-  ChevronRight,
   Crosshair,
   Gamepad2,
   Music,
@@ -28,9 +26,16 @@ import {
   MIN_JUDGE_OFFSET_MS,
   setJudgeOffsetMs,
   useJudgeOffsetMs,
-} from '../utils/judgeOffset';
+} from '../stores/judgeOffsetStore';
 import SkinManager from './SkinManager';
 import { ThemePickerContent } from './ThemePickerContent';
+import { CollapsibleGlassSidebar } from './CollapsibleGlassSidebar';
+import {
+  AudioOffsetSection,
+  DefaultSkinSection,
+  SpeedRenderSection,
+  VolumeControlSection,
+} from './settings/SettingsSections';
 import { CalibrationFlow, type CalibrationStep } from '../tutorial/CalibrationFlow';
 
 export interface VisualSettingsSidebarProps {
@@ -188,38 +193,14 @@ export const VisualSettingsSidebar: React.FC<VisualSettingsSidebarProps> = (p) =
 
   return (
     <div className="absolute inset-0 pointer-events-none z-20 font-rajdhani select-none">
-      <div
-        className={`absolute top-0 bottom-0 left-0 transition-all duration-300 pointer-events-auto flex flex-col bg-white/[0.05] editor-sidebar-glass border-r border-white/12 text-white shadow-2xl z-30 overflow-hidden ${
-          isSidebarExpanded ? 'w-72 sm:w-80' : 'w-12'
-        }`}
-        style={{ boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.14)' }}
-      >
-        {/* Top bar */}
-        <div className="relative flex items-center h-12 p-3 border-b border-white/10 bg-white/[0.03] shrink-0">
-          {isSidebarExpanded && (
-            <div className="absolute left-3 top-1/2 -translate-y-1/2 flex items-center gap-2 whitespace-nowrap">
-              <div className="w-6 h-6 rounded bg-cyan-500/20 text-cyan-300 flex items-center justify-center border border-cyan-400/40">
-                <Sliders size={13} />
-              </div>
-              <span className="font-bold font-orbitron text-sm tracking-wider text-white/90">
-                {t('settings.visualTitle')}
-              </span>
-            </div>
-          )}
-          <button
-            type="button"
-            onClick={() => setIsSidebarExpanded((v) => !v)}
-            className={`p-1 rounded-lg hover:bg-white/10 text-cyan-300 transition cursor-pointer ${
-              isSidebarExpanded ? 'ml-auto' : 'mx-auto'
-            }`}
-            title={isSidebarExpanded ? t('editor.collapseSidebar') : t('editor.expandSidebar')}
-          >
-            {isSidebarExpanded ? <ChevronLeft size={18} /> : <ChevronRight size={18} />}
-          </button>
-        </div>
-
-        {/* Collapsed vertical icon strip */}
-        {!isSidebarExpanded && (
+      <CollapsibleGlassSidebar
+        expanded={isSidebarExpanded}
+        onToggle={() => setIsSidebarExpanded((v) => !v)}
+        icon={<Sliders size={13} />}
+        title={t('settings.visualTitle')}
+        collapseTitle={t('editor.collapseSidebar')}
+        expandTitle={t('editor.expandSidebar')}
+        collapsedContent={
           <div className="flex-1 flex flex-col items-center py-4 gap-3">
             <button
               type="button"
@@ -242,7 +223,8 @@ export const VisualSettingsSidebar: React.FC<VisualSettingsSidebarProps> = (p) =
               <AutoTvIcon active={p.autoDemo} />
             </button>
           </div>
-        )}
+        }
+      >
 
         {/* Expanded scrollable controls */}
         <div
@@ -319,28 +301,14 @@ export const VisualSettingsSidebar: React.FC<VisualSettingsSidebarProps> = (p) =
             </button>
             {sectionOpen.game && (
               <div className="px-3 pb-3 pt-1 space-y-3 border-t border-white/10">
-                <section className="space-y-1">
-                  <div className="flex justify-between">
-                    <label className="font-bold text-cyan-300">{t('settings.audioOffset')}</label>
-                    <span className={valueClass}>
-                      {p.audioOffsetMs > 0 ? '+' : ''}
-                      {p.audioOffsetMs}ms
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="-600"
-                    max="400"
-                    step="5"
-                    value={p.audioOffsetMs}
-                    onChange={(e) => p.setAudioOffsetMs(Number(e.target.value))}
-                    className={sliderClass}
-                  />
-                  <div className="flex justify-between text-[10px] text-white/40 font-mono">
-                    <span>-600ms</span>
-                    <span>+400ms</span>
-                  </div>
-                </section>
+                <AudioOffsetSection
+                  audioOffsetMs={p.audioOffsetMs}
+                  setAudioOffsetMs={p.setAudioOffsetMs}
+                  t={t}
+                  compact
+                  sliderClass={sliderClass}
+                  valueClass={valueClass}
+                />
 
                 <section className="space-y-1">
                   <div className="flex justify-between">
@@ -365,73 +333,20 @@ export const VisualSettingsSidebar: React.FC<VisualSettingsSidebarProps> = (p) =
                   </div>
                 </section>
 
-                <section className="space-y-1">
-                  <div className="flex justify-between">
-                    <label className="font-bold text-cyan-300">{t('settings.noteSpeed')}</label>
-                    <span className={valueClass}>{p.speedMultiplier.toFixed(1)}x</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.5"
-                    max="4"
-                    step="0.1"
-                    value={p.speedMultiplier}
-                    onChange={(e) => p.setSpeedMultiplier(Number(e.target.value))}
-                    className={sliderClass}
-                  />
-                  <div className="flex justify-between text-[10px] text-white/40 font-mono">
-                    <span>0.5x</span>
-                    <span>4.0x</span>
-                  </div>
-                </section>
-
-                <section className="space-y-1">
-                  <div className="flex justify-between">
-                    <label className="font-bold text-cyan-300">{t('settings.renderDist')}</label>
-                    <span className={valueClass}>{p.noteRenderDistance}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="20"
-                    max="120"
-                    step="5"
-                    value={p.noteRenderDistance}
-                    onChange={(e) => p.setNoteRenderDistance(Number(e.target.value))}
-                    className={sliderClass}
-                  />
-                </section>
-
-                <section className="space-y-1">
-                  <div className="flex justify-between">
-                    <label className="font-bold text-cyan-300">{t('settings.noteSize')}</label>
-                    <span className={valueClass}>{(p.noteSizeScale * 100).toFixed(0)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.6"
-                    max="1.0"
-                    step="0.05"
-                    value={p.noteSizeScale}
-                    onChange={(e) => p.setNoteSizeScale(Number(e.target.value))}
-                    className={sliderClass}
-                  />
-                </section>
-
-                <section className="space-y-1">
-                  <div className="flex justify-between">
-                    <label className="font-bold text-cyan-300">{t('settings.projLead')}</label>
-                    <span className={valueClass}>{p.projectionLeadMs}ms</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0"
-                    max="2000"
-                    step="20"
-                    value={p.projectionLeadMs}
-                    onChange={(e) => p.setProjectionLeadMs(Number(e.target.value))}
-                    className={sliderClass}
-                  />
-                </section>
+                <SpeedRenderSection
+                  speedMultiplier={p.speedMultiplier}
+                  setSpeedMultiplier={p.setSpeedMultiplier}
+                  noteRenderDistance={p.noteRenderDistance}
+                  setNoteRenderDistance={p.setNoteRenderDistance}
+                  noteSizeScale={p.noteSizeScale}
+                  setNoteSizeScale={p.setNoteSizeScale}
+                  projectionLeadMs={p.projectionLeadMs}
+                  setProjectionLeadMs={p.setProjectionLeadMs}
+                  t={t}
+                  compact
+                  sliderClass={sliderClass}
+                  valueClass={valueClass}
+                />
               </div>
             )}
           </div>
@@ -448,102 +363,28 @@ export const VisualSettingsSidebar: React.FC<VisualSettingsSidebarProps> = (p) =
               <div className="px-3 pb-3 pt-2 space-y-3 border-t border-white/10">
                 <SkinManager selectedSkinId={p.selectedSkinId} onSelect={p.setSelectedSkinId} />
                 {!p.selectedSkinId && (
-                  <div className="space-y-2.5 pt-2 border-t border-white/10">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-cyan-300">{t('settings.defaultSkin.title')}</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          p.setDefaultSkinInnerEnabled(true);
-                          p.setDefaultSkinOuterEnabled(false);
-                          p.setDefaultSkinOuterWidth(0.05);
-                          p.setDefaultSkinOuterColor('#22d3ee');
-                          p.setDefaultSkinOuterAlpha(1);
-                          p.setDefaultSkinJudgeWidth(0.01);
-                        }}
-                        className="px-2 py-0.5 rounded text-[10px] font-bold bg-white/5 text-white/65 border border-white/10 hover:bg-white/10 cursor-pointer"
-                      >
-                        {t('settings.defaultSkin.reset')}
-                      </button>
-                    </div>
-
-                    <CompactToggle
-                      label={t('settings.defaultSkin.innerEnabled')}
-                      checked={p.defaultSkinInnerEnabled}
-                      onChange={p.setDefaultSkinInnerEnabled}
+                  <div className="pt-2 border-t border-white/10">
+                    <DefaultSkinSection
+                      defaultSkinInnerEnabled={p.defaultSkinInnerEnabled}
+                      setDefaultSkinInnerEnabled={p.setDefaultSkinInnerEnabled}
+                      defaultSkinOuterEnabled={p.defaultSkinOuterEnabled}
+                      setDefaultSkinOuterEnabled={p.setDefaultSkinOuterEnabled}
+                      defaultSkinOuterWidth={p.defaultSkinOuterWidth}
+                      setDefaultSkinOuterWidth={p.setDefaultSkinOuterWidth}
+                      defaultSkinOuterColor={p.defaultSkinOuterColor}
+                      setDefaultSkinOuterColor={p.setDefaultSkinOuterColor}
+                      defaultSkinOuterAlpha={p.defaultSkinOuterAlpha}
+                      setDefaultSkinOuterAlpha={p.setDefaultSkinOuterAlpha}
+                      defaultSkinJudgeWidth={p.defaultSkinJudgeWidth}
+                      setDefaultSkinJudgeWidth={p.setDefaultSkinJudgeWidth}
+                      renderToggle={(label, checked, onChange) => (
+                        <CompactToggle label={label} checked={checked} onChange={onChange} />
+                      )}
+                      t={t}
+                      compact
+                      sliderClass={sliderClass}
+                      valueClass={valueClass}
                     />
-                    <CompactToggle
-                      label={t('settings.defaultSkin.outerEnabled')}
-                      checked={p.defaultSkinOuterEnabled}
-                      onChange={p.setDefaultSkinOuterEnabled}
-                    />
-
-                    <div
-                      className={`space-y-2 transition-opacity ${
-                        p.defaultSkinOuterEnabled ? 'opacity-100' : 'opacity-40 pointer-events-none'
-                      }`}
-                    >
-                      <div className="space-y-1">
-                        <div className="flex justify-between">
-                          <label className="text-white/80">{t('settings.defaultSkin.outerWidth')}</label>
-                          <span className={valueClass}>{(p.defaultSkinOuterWidth * 100).toFixed(1)}%</span>
-                        </div>
-                        <input
-                          type="range"
-                          min="0.01"
-                          max="0.20"
-                          step="0.005"
-                          value={p.defaultSkinOuterWidth}
-                          onChange={(e) => p.setDefaultSkinOuterWidth(Number(e.target.value))}
-                          disabled={!p.defaultSkinOuterEnabled}
-                          className={sliderClass}
-                        />
-                      </div>
-
-                      <div className="flex items-center justify-between">
-                        <label className="text-white/80">{t('settings.defaultSkin.outerColor')}</label>
-                        <input
-                          type="color"
-                          value={p.defaultSkinOuterColor}
-                          onChange={(e) => p.setDefaultSkinOuterColor(e.target.value)}
-                          disabled={!p.defaultSkinOuterEnabled}
-                          className="h-7 w-12 rounded bg-transparent border border-white/15 cursor-pointer"
-                        />
-                      </div>
-
-                      <div className="space-y-1">
-                        <div className="flex justify-between">
-                          <label className="text-white/80">{t('settings.defaultSkin.outerAlpha')}</label>
-                          <span className={valueClass}>{(p.defaultSkinOuterAlpha * 100).toFixed(0)}%</span>
-                        </div>
-                        <input
-                          type="range"
-                          min="0"
-                          max="1"
-                          step="0.05"
-                          value={p.defaultSkinOuterAlpha}
-                          onChange={(e) => p.setDefaultSkinOuterAlpha(Number(e.target.value))}
-                          disabled={!p.defaultSkinOuterEnabled}
-                          className={sliderClass}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <div className="flex justify-between">
-                        <label className="text-white/80">{t('settings.defaultSkin.judgeWidth')}</label>
-                        <span className={valueClass}>{(p.defaultSkinJudgeWidth * 100).toFixed(1)}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0.005"
-                        max="0.20"
-                        step="0.005"
-                        value={p.defaultSkinJudgeWidth}
-                        onChange={(e) => p.setDefaultSkinJudgeWidth(Number(e.target.value))}
-                        className={sliderClass}
-                      />
-                    </div>
                   </div>
                 )}
               </div>
@@ -677,37 +518,16 @@ export const VisualSettingsSidebar: React.FC<VisualSettingsSidebarProps> = (p) =
             </button>
             {sectionOpen.sound && (
               <div className="px-3 pb-3 pt-2 space-y-2.5 border-t border-white/10">
-                <div className="space-y-1">
-                  <div className="flex justify-between">
-                    <label className="font-bold text-cyan-300">{t('settings.musicVol')}</label>
-                    <span className={valueClass}>{Math.round(p.musicVolume * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0"
-                    max="1"
-                    step="0.01"
-                    value={p.musicVolume}
-                    onChange={(e) => p.setMusicVolume(Number(e.target.value))}
-                    className={sliderClass}
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <div className="flex justify-between">
-                    <label className="font-bold text-cyan-300">{t('settings.sfxVol')}</label>
-                    <span className={valueClass}>{Math.round(p.effectVolume * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0"
-                    max="1"
-                    step="0.01"
-                    value={p.effectVolume}
-                    onChange={(e) => p.setEffectVolume(Number(e.target.value))}
-                    className={sliderClass}
-                  />
-                </div>
+                <VolumeControlSection
+                  musicVolume={p.musicVolume}
+                  setMusicVolume={p.setMusicVolume}
+                  effectVolume={p.effectVolume}
+                  setEffectVolume={p.setEffectVolume}
+                  t={t}
+                  compact
+                  sliderClass={sliderClass}
+                  valueClass={valueClass}
+                />
 
                 <CompactToggle
                   label={t('settings.answerSound')}
@@ -728,7 +548,7 @@ export const VisualSettingsSidebar: React.FC<VisualSettingsSidebarProps> = (p) =
             )}
           </div>
         </div>
-      </div>
+      </CollapsibleGlassSidebar>
     </div>
   );
 };

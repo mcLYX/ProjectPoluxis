@@ -136,7 +136,36 @@ function writePersisted(s: QualityState): void {
 
 let state: QualityState = { ...DEFAULT_QUALITY };
 let initialized = false;
+let persistTimer: number | null = null;
+let pendingPersist: QualityState | null = null;
 const listeners = new Set<() => void>();
+
+function flushPersisted(): void {
+  if (persistTimer !== null && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+    window.clearTimeout(persistTimer);
+  }
+  persistTimer = null;
+  if (pendingPersist) {
+    const s = pendingPersist;
+    pendingPersist = null;
+    writePersisted(s);
+  }
+}
+
+function schedulePersisted(s: QualityState): void {
+  if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') {
+    writePersisted(s);
+    return;
+  }
+  pendingPersist = s;
+  if (persistTimer !== null) window.clearTimeout(persistTimer);
+  persistTimer = window.setTimeout(flushPersisted, 150);
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pagehide', flushPersisted);
+  window.addEventListener('beforeunload', flushPersisted);
+}
 
 /**
  * capability.js 在检测到无 WebGL2 时置位该标记（WebGL1-only 不阻断进入，但必须 Lite）。
@@ -230,7 +259,7 @@ export const qualityStore = {
     }
     if (!changed) return;
     state = { ...state, ...effective };
-    writePersisted(state);
+    schedulePersisted(state);
     emit();
   },
 };

@@ -3,7 +3,7 @@ import type { ChartData, EasingType, JudgementFeedback, JudgementType, NoteType 
 import type { SpeedPoint } from '../../utils/beatTime';
 import { globalAudio } from '../../audio/AudioManager';
 import { isAnswerSoundEnabled } from '../../utils/answerSound';
-import { applyJudgeOffset } from '../../utils/judgeOffset';
+import { applyJudgeOffset } from '../../stores/judgeOffsetStore';
 import { HIT_WINDOW_MS } from '../../gameplayConstants';
 import { calculateNoteScore } from '../../utils/scoring';
 import { EASING_FNS } from '../../utils/easing';
@@ -200,10 +200,19 @@ export function createEngineState2D(deps: EngineState2DDeps) {
     } else {
       if (game.bgVideoEl) {
         game.bgVideoEl.pause();
+        game.bgVideoEl.removeAttribute('src');
+        game.bgVideoEl.load();
         game.bgVideoEl = null;
       }
       let img = bgImgCache.get(src);
-      if (!img) {
+      if (img) {
+        bgImgCache.delete(src);
+        bgImgCache.set(src, img);
+      } else {
+        if (bgImgCache.size >= 16) {
+          const oldest = bgImgCache.keys().next().value;
+          if (oldest !== undefined) bgImgCache.delete(oldest);
+        }
         img = new Image();
         img.src = src;
         bgImgCache.set(src, img);
@@ -243,6 +252,34 @@ export function createEngineState2D(deps: EngineState2DDeps) {
     const k = e(tau);
     game.bgStart = lerpHexColor(game.bgFromStart, game.bgStart, k);
     game.bgEnd = lerpHexColor(game.bgFromEnd, game.bgEnd, k);
+  }
+
+  function syncEditorChart(chart: ChartData): void {
+    renderState.dirty = true;
+    game.chart = chart;
+    const rt = getChartRuntime(chart);
+    game.runtime = rt;
+    game.notes = rt.notes;
+    game.layerTree = buildLayerTree(chart);
+    game.layerOffs = game.layerTree.nodes.map(() => ({ x: 0, y: 0, angle: 0 }));
+    noteLayerCache = new WeakMap();
+    noteById.clear();
+    for (const nn of rt.notes) noteById.set(nn.id, nn);
+    game.events = rt.events as ResolvedEventEntry[];
+    game.speedPoints = rt.speedPoints;
+    eventById2D.clear();
+    for (const ev of rt.events as ResolvedEventEntry[]) if (ev.id) eventById2D.set(ev.id, ev);
+    const lyrs = chart.layers;
+    if (lyrs) {
+      for (const l of lyrs) {
+        for (const ev of (l.events ?? []) as ResolvedEventEntry[]) {
+          if (ev.id) eventById2D.set(ev.id, ev);
+        }
+      }
+    }
+    game.totalNotes = rt.totalNotes;
+    game.lastNoteTime = rt.lastNoteTime;
+    game.maxSlideSpan = rt.maxSlideSpan;
   }
 
   function resetGame(chart: ChartData): void {
@@ -790,6 +827,8 @@ export function createEngineState2D(deps: EngineState2DDeps) {
     offOf2D,
     layerOffAtIdx2D,
     landingOffOf2DInto,
+    setBgMedia2D,
+    syncEditorChart,
     resetGame,
     tickBgTransition,
     renderWindow,

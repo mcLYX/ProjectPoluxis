@@ -7,7 +7,7 @@ import {
   MAX_JUDGE_OFFSET_MS,
   MIN_JUDGE_OFFSET_MS,
   setJudgeOffsetMs,
-} from '../judgeOffset';
+} from '../judgeOffsetStore';
 
 describe('judgeOffset', () => {
   afterEach(() => {

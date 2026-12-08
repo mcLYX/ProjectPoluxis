@@ -12,7 +12,7 @@ import {
   dot3,
   hash01,
   tracePoly,
-} from '../../utils/cover3d';
+} from './cover3d';
 import {
   type PrismMesh,
   ART_W,

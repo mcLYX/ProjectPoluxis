@@ -85,7 +85,7 @@ export interface GameplayHudProps {
   onRetry: () => void;
 }
 
-export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
+export const GameplayHud: React.FC<GameplayHudProps> = React.memo((p) => {
   const { t } = useI18n();
   const pal = buildHudPalette(p.currentChart.metadata.bgScheme);
 
@@ -151,7 +151,7 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
           <div data-tutorial-anchor="song">
             <div className="flex items-center gap-2">
               <span
-                className="px-2 py-0.5 rounded text-[10px] font-bold uppercase border backdrop-blur-md"
+                className="px-2 py-0.5 rounded text-[10px] font-bold uppercase border"
                 style={{
                   background: pal.hudAccent20,
                   color: pal.hudAccentLight,
@@ -299,7 +299,7 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
           >
             <div
               data-tutorial-anchor="progress"
-              className="w-full h-1 rounded-full overflow-hidden border backdrop-blur-sm"
+              className="w-full h-1 rounded-full overflow-hidden border"
               style={{
                 background: 'rgba(255,255,255,0.06)',
                 borderColor: 'rgba(255,255,255,0.12)',
@@ -308,7 +308,7 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
             >
               <div
                 ref={p.progressRef}
-                className="h-full w-full origin-left rounded-full transition-transform duration-100 ease-linear will-change-transform"
+                className="h-full w-full origin-left rounded-full will-change-transform"
                 style={{
                   background: pal.progressGradient,
                   boxShadow: `0 0 12px ${pal.hudAccent60}`,
@@ -323,7 +323,7 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
             <button
               onClick={p.onTogglePause}
               disabled={p.isSongEnded}
-              className={`p-1.5 rounded-lg border backdrop-blur-md transition ${p.isSongEnded ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}
+              className={`p-1.5 rounded-lg border transition ${p.isSongEnded ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}
               title={p.isSongEnded ? t('hud.songEnded') : t('hud.pause')}
               style={{
                 background: withAlpha(pal.accent, 0.12),
@@ -348,7 +348,7 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
       )}
     </div>
   );
-};
+});
 
 const GameplayModsBadges: React.FC<{
   speedMultiplier: number;

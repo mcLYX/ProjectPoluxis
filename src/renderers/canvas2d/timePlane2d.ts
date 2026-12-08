@@ -1,22 +1,19 @@
 import type { ChartData } from '../../types/game';
-import { beatToSecondsMultiBpm, secondsToBeatMultiBpm } from '../../utils/beatTime';
-import { layerDistAt, type ChartRuntime } from '../../utils/chartRuntime';
+import type { ChartRuntime } from '../../utils/chartRuntime';
+import {
+  computeTimePlaneFrameBase,
+  pickTimePlaneBeatFromPointer,
+} from '../../systems/timePlaneLogic';
 import {
   beatPlaneColor,
-  collectTimePlaneCandidates,
   isFreeSnap,
-  pickTimePlaneTarget,
   type TimePlaneCandidate,
 } from '../../utils/editorCoords';
 import { timePlaneStore } from '../../stores/timePlaneStore';
 import { beatGuideStore } from '../../stores/beatGuideStore';
 import {
   JUDGE_Z,
-  PLANE_HALF_X,
-  PLANE_HALF_Y,
   TIME_PLANE_DRAW_MAX,
-  TIME_PLANE_MAX_STEPS,
-  TIME_PLANE_MIN_SCALE,
   _TUNNEL_CORNERS,
   _mkP2,
   type P2,
@@ -78,27 +75,17 @@ export function computeTimePlaneFrame2D(opts: {
   const { isEditorMode, chart, rt, snapSubdivision, curTime, layerCurDist, baseSpeed, viewCd } =
     opts;
   if (!isEditorMode || !chart || !rt) return null;
-  const md = chart.metadata;
-  const snap = Math.max(0.001, snapSubdivision || 0.25);
-  const curBeat =
-    Math.round(secondsToBeatMultiBpm(curTime, md.bpm, md.offset || 0, md.bpmlist) / snap) * snap;
-  const timeAt = (b: number): number =>
-    beatToSecondsMultiBpm(b, md.bpm, md.offset || 0, md.bpmlist);
-  const zAt = (b: number): number =>
-    JUDGE_Z - (layerDistAt(rt, 0, timeAt(b)) - (layerCurDist[0] ?? 0)) * baseSpeed;
-  const scaleAt = (z: number): number => {
-    const d = viewCd - z;
-    return d > 0.05 ? viewCd / d : 0;
-  };
-  const candidates = collectTimePlaneCandidates(
-    curBeat,
-    snap,
-    zAt,
-    scaleAt,
-    TIME_PLANE_MIN_SCALE,
-    TIME_PLANE_MAX_STEPS,
-  );
-  return { curBeat, snap, zAt, candidates };
+  const base = computeTimePlaneFrameBase({
+    cameraZ: viewCd,
+    rt,
+    chart,
+    snapSubdivision,
+    curTime,
+    layerCurDist,
+    unitPerSecond: baseSpeed,
+  });
+  if (!base) return null;
+  return base;
 }
 
 export function updateBeatGuide2D(
@@ -152,11 +139,12 @@ export function updateTimePlane2D(opts: {
       timePlaneStore.setPreview(null);
       return;
     }
-    const t0 = Math.max(
-      Math.abs(tpPointerWorld.x) / PLANE_HALF_X,
-      Math.abs(tpPointerWorld.y) / PLANE_HALF_Y,
+    targetBeat = pickTimePlaneBeatFromPointer(
+      candidates,
+      curBeat,
+      tpPointerWorld.x,
+      tpPointerWorld.y,
     );
-    targetBeat = pickTimePlaneTarget(candidates, t0) ?? curBeat;
   }
 
   const planeZ = zAt(targetBeat);

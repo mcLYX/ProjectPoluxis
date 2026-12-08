@@ -3,6 +3,8 @@
  * 支持相机偏移/微摆、透视投影、3D 建筑/晶体盒体构造、面法线光照与平滑缓动。
  */
 
+import { hexToRgb as sharedHexToRgb } from '../../shared/colors';
+
 export interface Vec3 {
   x: number;
   y: number;
@@ -24,20 +26,8 @@ export interface Rgb {
 
 export function hexToRgb(hex: string): Rgb {
   const clean = hex.replace('#', '').trim();
-  const full =
-    clean.length === 3
-      ? clean
-          .split('')
-          .map((c) => c + c)
-          .join('')
-      : clean;
-  const num = parseInt(full, 16);
-  if (Number.isNaN(num)) return { r: 34, g: 211, b: 238 };
-  return {
-    r: (num >> 16) & 255,
-    g: (num >> 8) & 255,
-    b: num & 255,
-  };
+  if (!/^[0-9a-f]{3}([0-9a-f]{3})?$/i.test(clean)) return { r: 34, g: 211, b: 238 };
+  return sharedHexToRgb(clean);
 }
 
 export function lerpRgb(a: Rgb, b: Rgb, t: number): Rgb {

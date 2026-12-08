@@ -5,7 +5,7 @@ import {
   resolveMultiHit, collectMultiDragUnits,
 } from '../utils/editorCoords';
 import { globalAudio } from '../audio/AudioManager';
-import { applyJudgeOffset } from '../utils/judgeOffset';
+import { applyJudgeOffset } from '../stores/judgeOffsetStore';
 import { playheadStore } from '../stores/playheadStore';
 import { selectionStore } from '../stores/selectionStore';
 import { timePlaneStore } from '../stores/timePlaneStore';
@@ -16,9 +16,10 @@ import type { JudgeSystemContext } from './judgeContext';
 /** commitJudgement 的函数签名（与 useJudgeSystem 返回值一致）。 */
 export type CommitJudgementFn = (note: PreparedNote, j: JudgementType, dtMs: number) => void;
 
-/** 判定面 / 时间平面矩形的半宽半高（世界单位，与 3D 场景 ±3.8/±2.5 一致）。 */
-const PLANE_HALF_X = 3.8;
-const PLANE_HALF_Y = 2.5;
+import {
+  pickPerspectiveNote,
+  resolveEditorViewportTarget,
+} from '../systems/editorViewportLogic';
 
 /**
  * 迁出 GameCanvas 的 `handlePointerInteraction`：编辑器模式下的放置/选择，以及玩法模式下的 tap 命中判定。
@@ -43,54 +44,18 @@ export const useEditorGestures = (ctx: JudgeSystemContext, commitJudgement: Comm
    * `placeBeat !== null` = 放置工具，只接受与待放置拍相同的候选；
    * `null` = 选择工具，沿用 `[curBeat-0.1, curBeat+0.5]` 时间窗。
    */
-  const pickNote = (px: number, py: number, curTime: number, placeBeat: number | null): string | null => {
-    const notes = ctx.resolvedRef.current;
-    const curBeat = ctx.chartTimeToBeat(curTime);
-    let clickedId: string | null = null;
-    let bestDist = Number.POSITIVE_INFINITY;
-
-    for (const n of notes) {
-      // 图层偏移：编辑器选择同样针对「合成后」位置（slide 子节点沿用头节点图层）。
-      const ep = effectivePos(n);
-      const candidates: Array<{
-        id: string; x: number; y: number; beat: number; timeSec: number; r: number;
-      }> = n.type === 'slide'
-        ? [
-            { id: n.id, x: ep.x, y: ep.y, beat: n.beat, timeSec: n.timeSec, r: 0.7 },
-            ...(n.resolvedNodes ?? []).map((sn, i) => {
-              const sep = effectivePos({ ...n, x: sn.x, y: sn.y });
-              return {
-                id: `${n.id}#${i + 1}`,
-                x: sep.x, y: sep.y, beat: sn.beat, timeSec: sn.timeSec, r: 0.7,
-              };
-            }),
-          ]
-        : [{
-            id: n.id, x: ep.x, y: ep.y, beat: n.beat, timeSec: n.timeSec,
-            r: n.type === 'tap' ? 0.85 : 0.65,
-          }];
-
-      for (const c of candidates) {
-        const planeZ = ctx.noteDepthAt(n, c.timeSec);
-        if (placeBeat !== null) {
-          // 两边都按放置函数的 3 位小数口径规整后比较，避免 0.333… / 0.333 判不等。
-          if (Math.abs(normalizePlaceBeat(c.beat) - placeBeat) > 1e-9) continue;
-        } else if (
-          c.beat < curBeat - 0.1 ||
-          (ctx.isDepthInPickRange ? !ctx.isDepthInPickRange(planeZ) : c.beat > curBeat + 0.5)
-        ) {
-          // 选择工具：不误选已过去的音符；最远范围与时间平面选择模式的最远平面保持一致。
-          continue;
-        }
-        // 把「z=0 判定面上的指针」沿相机射线重映射到该音符所在平面，得到
-        // 画面上真正与指针对齐的世界坐标，再与音符合成后位置比较。
-        const atNotePlane = ctx.pointerAtDepth(px, py, planeZ);
-        const d = Math.hypot(atNotePlane.x - c.x, atNotePlane.y - c.y);
-        if (d < c.r && d < bestDist) { clickedId = c.id; bestDist = d; }
-      }
-    }
-    return clickedId;
-  };
+  const pickNote = (px: number, py: number, curTime: number, placeBeat: number | null): string | null =>
+    pickPerspectiveNote({
+      notes: ctx.resolvedRef.current,
+      curBeat: ctx.chartTimeToBeat(curTime),
+      px,
+      py,
+      placeBeat,
+      getEffectivePos: effectivePos,
+      noteDepthAt: ctx.noteDepthAt,
+      pointerAtDepth: ctx.pointerAtDepth,
+      isDepthInRange: ctx.isDepthInPickRange,
+    });
 
   /**
    * `pointerId` 为可选：透传后由**玩法分支自己**查 `ctx.isPointerBlocked` 收口
@@ -115,40 +80,22 @@ export const useEditorGestures = (ctx: JudgeSystemContext, commitJudgement: Comm
        * - 放置阶段（beat !== null）：落点拍 = 所选平面拍（时间轴已滚过则回落到
        *   当前拍），指针 xy 还要重映射到该平面的深度。 */
       const tp = timePlaneStore.getSnapshot();
-      /* 时间平面模式（3D 编辑器；快速制谱完全不受影响）：
-       * - 选择阶段（beat === null）：点击/抬起只确定平面，不选中、不放置。
-       * - 之后指针落在**所选平面的投影矩形内**时按平面拍处理（优先选/放到该平面），
-       *   落在框外则沿用当前时间平面。 */
-      const tpActive = tp.enabled && tool !== 'quick-create';
-      if (tpActive && tp.beat === null) {
-        /* 选择阶段只确定平面：顺手清掉可能残留的拖拽 / 批量拖拽状态，
-         * 否则已选中的音符会跟着这次点击被拖动。 */
+      const playheadBeat = normalizePlaceBeat(playheadStore.getSnapshot().beat);
+      const { shouldClearSelectionOnly, inPlane, targetBeat, placeBeat } =
+        resolveEditorViewportTarget({
+          tpEnabled: tp.enabled,
+          tpBeat: tp.beat,
+          tpPlaneZ: tp.planeZ,
+          tool: tool ?? 'select',
+          playheadBeat,
+          pointerAtPlane: (z) => ctx.pointerAtDepth(px, py, z),
+        });
+      if (shouldClearSelectionOnly) {
         ctx.multiDragUnitsRef.current = null;
         ctx.multiDragGrabIdRef.current = null;
         ctx.isDraggingRef.current = false;
         return;
       }
-
-      // 待放置拍：与 App.handlePlaceEditorNoteFromViewport / handlePlaceEditorNote
-      // 同一精度（0.001 拍）。
-      const playheadBeat = normalizePlaceBeat(playheadStore.getSnapshot().beat);
-      // 指针是否在所选平面内：把判定面上的指针重映射到该平面深度后比较矩形范围。
-      let inPlane = false;
-      if (tpActive && tp.beat !== null) {
-        /* 平面若已被时间轴滚过（早于当前拍），不再算「框内」：此时它在相机附近
-         * 甚至身后，深度重映射不可靠，放置应回落到当前时间平面。 */
-        const expired = normalizePlaceBeat(tp.beat) < playheadBeat - 1e-6;
-        const at = expired ? { x: NaN, y: NaN } : ctx.pointerAtDepth(px, py, tp.planeZ);
-        inPlane = Number.isFinite(at.x) && Number.isFinite(at.y) &&
-          Math.abs(at.x) <= PLANE_HALF_X && Math.abs(at.y) <= PLANE_HALF_Y;
-      }
-      const planeBeat = tp.beat !== null ? normalizePlaceBeat(tp.beat) : null;
-      /* 平面内：落点拍 = 平面拍（时间轴已滚过则回落到当前拍）；平面外 = 当前拍。
-       * 选择工具在平面内先按**平面拍**命中（优先选到该平面上的音符）。 */
-      const targetBeat = inPlane && planeBeat !== null
-        ? Math.max(planeBeat, playheadBeat)
-        : playheadBeat;
-      const placeBeat = placing ? targetBeat : (inPlane ? planeBeat : null);
       // 放置工具 / 选择工具共用一次命中：点到同拍已有音符就是选中（随后 tick 自动
       // 接管拖拽），只有没命中时放置工具才真正落新音符。
       let clickedId = pickNote(px, py, curTime, placeBeat);

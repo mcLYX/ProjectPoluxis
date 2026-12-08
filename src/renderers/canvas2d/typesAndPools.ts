@@ -1,22 +1,38 @@
 import type { EventData, NoteType } from '../../types/game';
 import { SLIDE_HALF } from '../../gameplayConstants';
-import type { SlideJudgePointer } from '../../systems/slideJudge';
-import { hexToRgb } from '../../components/timingBarShared';
+import type { SlideJudgeNodeRt, SlideJudgePointer } from '../../shared/slideJudge';
+import type { TouchJudgeState } from '../../shared/tapJudge';
+import type { EditorTool } from '../../components/editor/types';
+import { withAlpha } from '../../shared/colors';
+import {
+  CAMERA_VFOV,
+  FIT_HALF,
+  CAMERA_AXIS_Y,
+  TAN_HALF_FOV,
+  FADE_ZONE,
+  PLANE_HALF_X,
+  PLANE_HALF_Y,
+  TIME_PLANE_MIN_SCALE,
+  TIME_PLANE_MAX_STEPS,
+  WORLD_UNITS_PER_SECOND,
+} from '../../shared/gameplaySpec';
 
-export const CAMERA_VFOV = 52;
-export const FIT_HALF = 2.42;
-export const CAMERA_AXIS_Y = 0;
-export const TAN_HALF_FOV = Math.tan((CAMERA_VFOV * Math.PI) / 180 / 2);
-export const FADE_ZONE = 12;
-export const PLANE_HALF_X = 3.8;
-export const PLANE_HALF_Y = 2.5;
-export const TIME_PLANE_MIN_SCALE = 1 / 16;
-export const TIME_PLANE_MAX_STEPS = 512;
+export {
+  CAMERA_VFOV,
+  FIT_HALF,
+  CAMERA_AXIS_Y,
+  TAN_HALF_FOV,
+  FADE_ZONE,
+  PLANE_HALF_X,
+  PLANE_HALF_Y,
+  TIME_PLANE_MIN_SCALE,
+  TIME_PLANE_MAX_STEPS,
+  WORLD_UNITS_PER_SECOND,
+};
 export const TIME_PLANE_DRAW_MAX = 96;
 export const SLIDE_PIPE_HALF = SLIDE_HALF * 0.82;
 export const SLIDE_RED = '#ff0000';
 export const JUDGE_Z = 0;
-export const WORLD_UNITS_PER_SECOND = 36;
 
 export const _slidePtrs: SlideJudgePointer<string>[] = [];
 const _slidePtrPool: SlideJudgePointer<string>[] = [];
@@ -136,17 +152,7 @@ export interface Burst {
   angle: number;
 }
 
-export interface SlideNodeRt {
-  judged: boolean;
-  missLocked: boolean;
-  everInZone: boolean;
-  lastInsideTime: number | null;
-  lastInsidePointerId: string | null;
-  arrivalChecked: boolean;
-  tailLockedSPerfect: boolean;
-  earlySPLocked: boolean;
-  earlyTouchIds: string[];
-}
+export type SlideNodeRt = SlideJudgeNodeRt<string>;
 
 export interface SlideRt {
   boundPointerIds: Record<string, boolean>;
@@ -154,10 +160,7 @@ export interface SlideRt {
   headReleasePending: boolean;
 }
 
-export interface TouchRt {
-  lastInsideTime: number | null;
-  arrivalChecked: boolean;
-}
+export type TouchRt = TouchJudgeState;
 
 export interface PointerState {
   x: number;
@@ -169,14 +172,8 @@ export interface PointerState {
 
 export type ResolvedEventEntry = EventData & { timeSec: number };
 
-export type EditorToolKind =
-  | 'select'
-  | 'place-tap'
-  | 'place-touch'
-  | 'place-slide'
-  | 'quick-create';
+export type EditorToolKind = EditorTool;
 
 export function rgbaHex(hex: string, a: number): string {
-  const [r, g, b] = hexToRgb(hex);
-  return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${a})`;
+  return withAlpha(hex, a);
 }

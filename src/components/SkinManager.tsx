@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Upload, Trash2, Palette, ImageOff } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { confirmAction } from '../stores/confirmStore';
 import { resolveIdbUrl } from '../data/idb';
 import { deleteSkin, importSkinZip, listSkins } from '../data/skinStore';
 import type { SkinMeta } from '../types/game';
@@ -19,7 +20,7 @@ async function resolvePreview(ref: string): Promise<string | null> {
   }
 }
 
-export default function SkinManager({ selectedSkinId, onSelect }: SkinManagerProps) {
+export function SkinManager({ selectedSkinId, onSelect }: SkinManagerProps) {
   const { t } = useI18n();
   const [skins, setSkins] = useState<SkinMeta[]>([]);
   const [previews, setPreviews] = useState<Record<string, string>>({});
@@ -64,7 +65,14 @@ export default function SkinManager({ selectedSkinId, onSelect }: SkinManagerPro
   };
 
   const handleDelete = async (skin: SkinMeta) => {
-    if (!window.confirm(t('skin.deleteConfirm').replace('{name}', skin.name))) return;
+    const ok = await confirmAction({
+      title: t('common.delete'),
+      message: t('skin.deleteConfirm').replace('{name}', skin.name),
+      confirmLabel: t('common.delete'),
+      cancelLabel: t('common.cancel'),
+      danger: true,
+    });
+    if (!ok) return;
     if (selectedSkinId === skin.id) onSelect(null);
     await deleteSkin(skin.id);
     refresh();
@@ -182,3 +190,5 @@ export default function SkinManager({ selectedSkinId, onSelect }: SkinManagerPro
     </div>
   );
 }
+
+export default SkinManager;

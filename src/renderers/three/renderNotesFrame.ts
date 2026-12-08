@@ -5,7 +5,7 @@ import type { getScrollDistance } from '../../utils/beatTime';
 import { layerDistAt, type ChartRuntime, type PreparedNote } from '../../utils/chartRuntime';
 import { layerColorAt, applyLayerTransform, type LayerTree, type LayerOffset } from '../../utils/layers';
 import { easingXY } from '../../utils/easing';
-import { applyJudgeOffset } from '../../utils/judgeOffset';
+import { applyJudgeOffset } from '../../stores/judgeOffsetStore';
 import { HIT_WINDOW_MS, JUDGE_Z, SLIDE_HIT_HALF } from '../../gameplayConstants';
 import {
   createTouchJudgeState,
@@ -14,7 +14,7 @@ import {
   type TouchJudgeEnv,
   type TouchJudgeState,
 } from '../../systems/tapJudge';
-import type { SceneGroups } from '../../scenes/sceneGroups';
+import type { SceneGroups } from './sceneGroups';
 import { buildSlideTubeGeometry, type SlideNodeSnapshot } from './slideGeometry';
 import {
   SLIDE_PIPE_HALF,
@@ -236,20 +236,24 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
           const leadMs = projectionLeadRef.current;
           const projEnabled = effectTogglesRef.current.projection !== false;
           const po =
-            !projEnabled || leadMs <= 0 || timeToHitMs < 0 || judged
+            !vis || !projEnabled || leadMs <= 0 || timeToHitMs < 0 || judged
               ? 0
               : THREE.MathUtils.clamp(1 - timeToHitMs / leadMs, 0, 0.95);
-          nm.proj.visible = vis && po > 0;
-          const headOff = offOf(note);
-          const projLanding = layerOffAtIdx(layerIdxOf(note), allNodes[i].timeSec);
-          nm.proj.position.set(
-            allNodes[i].x - headOff.x + projLanding.x,
-            allNodes[i].y - headOff.y + projLanding.y,
-            JUDGE_Z + 0.01,
-          );
-          nm.proj.scale.set(vScale, vScale, 1);
-          nm.projMat.color.copy(cachedColor(noteEffectiveColor));
-          nm.projMat.opacity = po;
+          if (po <= 0) {
+            nm.proj.visible = false;
+          } else {
+            nm.proj.visible = true;
+            const headOff = offOf(note);
+            const projLanding = layerOffAtIdx(layerIdxOf(note), allNodes[i].timeSec);
+            nm.proj.position.set(
+              allNodes[i].x - headOff.x + projLanding.x,
+              allNodes[i].y - headOff.y + projLanding.y,
+              JUDGE_Z + 0.01,
+            );
+            nm.proj.scale.set(vScale, vScale, 1);
+            nm.projMat.color.copy(cachedColor(noteEffectiveColor));
+            nm.projMat.opacity = po;
+          }
         }
       }
 
@@ -357,13 +361,19 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
         const eX = segPair.x(tau),
           eY = segPair.y(tau);
         const nli2 = note.layerIdx;
-        const lpts = (runtime.layerDist[nli2] && runtime.layerDist[nli2].points) || speedPoints;
+        const lpts = runtime.hasSpeedChanges
+          ? (runtime.layerDist[nli2] && runtime.layerDist[nli2].points) || speedPoints
+          : null;
         let midSpeed = false;
-        for (const p of lpts) {
-          if (p.timeSec > tA && p.timeSec < tB) {
-            midSpeed = true;
-            break;
+        if (lpts && lpts.length > 0) {
+          let lo = 0;
+          let hi = lpts.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (lpts[mid].timeSec <= tA) lo = mid + 1;
+            else hi = mid;
           }
+          if (lo < lpts.length && lpts[lo].timeSec < tB) midSpeed = true;
         }
         const scrollDistA = midSpeed ? layerDistAt(runtime, nli2, tA) : 0;
         const zAt = midSpeed
@@ -540,22 +550,28 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
         !projEnabled || leadMs <= 0 || timeToHitMs < 0
           ? 0
           : THREE.MathUtils.clamp(1 - timeToHitMs / leadMs, 0, 0.95);
-      entry.projectionGroup.visible = po > 0;
-      landingOffOfInto(note, _landingOff);
-      applyLayerTransform(note.x, note.y, _landingOff, _posTmp);
-      entry.projectionGroup.position.set(
-        _posTmp.x,
-        _posTmp.y,
-        JUDGE_Z + 0.01,
-      );
-      entry.projectionGroup.scale.set(vScale, vScale, 1);
-      entry.projectionGroup.rotation.z = -((note.angle ?? 0) + _landingOff.angle * _DEG_TO_RAD);
-      entry.projectionGroup.children.forEach((c) => {
-        const material = (c as THREE.Mesh).material as THREE.MeshBasicMaterial | null;
-        if (!material) return;
-        material.color.copy(cachedColor(noteEffectiveColor));
-        material.opacity = po;
-      });
+      if (po <= 0) {
+        entry.projectionGroup.visible = false;
+      } else {
+        entry.projectionGroup.visible = true;
+        landingOffOfInto(note, _landingOff);
+        applyLayerTransform(note.x, note.y, _landingOff, _posTmp);
+        entry.projectionGroup.position.set(
+          _posTmp.x,
+          _posTmp.y,
+          JUDGE_Z + 0.01,
+        );
+        entry.projectionGroup.scale.set(vScale, vScale, 1);
+        entry.projectionGroup.rotation.z = -((note.angle ?? 0) + _landingOff.angle * _DEG_TO_RAD);
+        const children = entry.projectionGroup.children;
+        const col = cachedColor(noteEffectiveColor);
+        for (let ci = 0; ci < children.length; ci++) {
+          const material = (children[ci] as THREE.Mesh).material as THREE.MeshBasicMaterial | null;
+          if (!material) continue;
+          material.color.copy(col);
+          material.opacity = po;
+        }
+      }
     } else if (entry) {
       entry.group.visible = false;
       entry.projectionGroup.visible = false;

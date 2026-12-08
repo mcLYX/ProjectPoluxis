@@ -80,12 +80,26 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
   const propsRef = useRef(props);
   propsRef.current = props;
   const resetRef = useRef<((chart: ChartData) => void) | null>(null);
+  const syncChartRef = useRef<((chart: ChartData) => void) | null>(null);
+  const ensureLoopRef = useRef<(() => void) | null>(null);
+  const prevSessionRef = useRef<number | undefined>(props.playSession);
   const resizeRef = useRef<(() => void) | null>(null);
   const firstFrameReportedRef = useRef(false);
 
   useEffect(() => {
-    resetRef.current?.(props.chart);
-  }, [props.playSession, props.chart]);
+    if (props.isEditorMode && props.playSession === prevSessionRef.current && syncChartRef.current) {
+      syncChartRef.current(props.chart);
+    } else {
+      prevSessionRef.current = props.playSession;
+      resetRef.current?.(props.chart);
+    }
+  }, [props.playSession, props.chart, props.isEditorMode]);
+
+  useEffect(() => {
+    if (props.viewportActive !== false) {
+      ensureLoopRef.current?.();
+    }
+  }, [props.viewportActive]);
 
   useEffect(() => {
     resizeRef.current?.();
@@ -238,6 +252,7 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       getHandleEditorDown: () => inputEditorRef.handleEditorDown,
     });
     resetRef.current = engineRef.resetGame;
+    syncChartRef.current = engineRef.syncEditorChart;
 
     const inputEditorRef: ReturnType<typeof createInputAndEditor2D> = createInputAndEditor2D({
       getProps: () => propsRef.current,
@@ -250,6 +265,7 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       },
       screenToWorld,
       worldAtDepth,
+      getCameraZ: () => view.cd,
       noteDepth2D,
       layerIdxOf2D: engineRef.layerIdxOf2D,
       offOf2D: engineRef.offOf2D,
@@ -336,6 +352,7 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
     const frameGate = createFrameGate();
 
     function loop(): void {
+      raf = 0;
       const p = propsRef.current;
       const renderDirty = renderState.dirty;
       const modeTag = p.isPlaying
@@ -347,7 +364,6 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
             : 'idle';
       if (p.viewportActive === false) {
         if (timePlaneStore.getSnapshot().previewBeat !== null) timePlaneStore.setPreview(null);
-        raf = requestAnimationFrame(loop);
         return;
       }
       if (!frameGate(performance.now(), qualityStore.getSnapshot().maxFps)) {
@@ -411,11 +427,21 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       }
       raf = requestAnimationFrame(loop);
     }
-    raf = requestAnimationFrame(loop);
+    const ensureLoop = () => {
+      if (viewportDisposed || raf !== 0) return;
+      if (propsRef.current.viewportActive === false) return;
+      raf = requestAnimationFrame(loop);
+    };
+    ensureLoopRef.current = ensureLoop;
+    ensureLoop();
 
     return () => {
       viewportDisposed = true;
       cancelAnimationFrame(raf);
+      raf = 0;
+      ensureLoopRef.current = null;
+      syncChartRef.current = null;
+      engineRef.setBgMedia2D(null);
       unsubscribeTp();
       unsubscribeBg();
       unbindInput();

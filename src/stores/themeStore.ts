@@ -141,14 +141,13 @@ export function setBgTheme(id: BgThemeId): void {
   listeners.forEach((cb) => cb());
 }
 
+const subscribeTheme = (cb: () => void): (() => void) => {
+  listeners.add(cb);
+  return () => {
+    listeners.delete(cb);
+  };
+};
+
 export function useBgTheme(): BgThemeId {
-  return useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => {
-        listeners.delete(cb);
-      };
-    },
-    () => currentTheme,
-  );
+  return useSyncExternalStore(subscribeTheme, getBgTheme);
 }

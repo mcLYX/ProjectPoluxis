@@ -1,3 +1,4 @@
+import { clamp as clampRange } from '../utils/math';
 import {
   fitCameraDistance2D,
   projectInto2D,
@@ -30,7 +31,7 @@ const NOTE_FILL = 'rgba(103,232,249,0.18)';
 const FRAME = 'rgba(255,255,255,0.62)';
 const HIT = '#fbbf24';
 
-const clamp = (value: number, min = 0, max = 1) => Math.min(max, Math.max(min, value));
+const clamp = (value: number, min = 0, max = 1) => clampRange(value, min, max);
 
 export function drawFinger(ctx: CanvasRenderingContext2D, x: number, y: number, alpha = 1): void {
   ctx.save();

@@ -51,14 +51,14 @@ export interface PlayStateControllerDeps {
   applyBgEvent: (evt: { gradientStart?: string; gradientEnd?: string; duration?: number }) => void;
 }
 
-function disposeNoteMeshEntry(entry: { group: THREE.Group; projectionGroup: THREE.Group }): void {
+export function disposeNoteMeshEntry(entry: { group: THREE.Group; projectionGroup: THREE.Group }): void {
   entry.group.removeFromParent();
   entry.projectionGroup.removeFromParent();
   disposeGroup(entry.group);
   disposeGroup(entry.projectionGroup);
 }
 
-function disposeSlideMeshSet(sm: SlideMeshSet): void {
+export function disposeSlideMeshSet(sm: SlideMeshSet): void {
   sm.nodes.forEach((nd) => {
     nd.group.removeFromParent();
     if (nd.proj) nd.proj.removeFromParent();

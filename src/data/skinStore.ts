@@ -6,7 +6,7 @@ import type { SkinMaps, SkinMeta, SkinTextureSet, SkinImageSet } from '../types/
 /** Translation function injected by the caller (keeps this module React-free). */
 type TFunc = (key: string, vars?: Record<string, string | number>) => string;
 import {
-  deleteFile,
+  deleteFiles as dbDeleteFiles,
   deleteSkin as dbDeleteSkin,
   generateId,
   getSkin as dbGetSkin,
@@ -137,9 +137,9 @@ export async function deleteSkin(id: string): Promise<void> {
   const refs = [...Object.values(skin.maps), ...(skin.preview ? [skin.preview] : [])].filter(
     (r): r is string => typeof r === 'string',
   );
-  for (const ref of refs) {
+  if (refs.length > 0) {
     try {
-      await deleteFile(ref.replace(/^idb:\/\//, ''));
+      await dbDeleteFiles(refs);
     } catch {
       /* ignore missing files */
     }

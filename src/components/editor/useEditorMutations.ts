@@ -13,6 +13,7 @@ import { applyDslToNote } from '../../utils/editorRules';
 import { buildLayerTree, layerOffsetAt, applyLayerTransform, unapplyLayerTransform, noteLayerIdx } from '../../utils/layers';
 import { TEXT_SAFETY_SCENES } from '../../utils/textSafety';
 import { playheadStore } from '../../stores/playheadStore';
+import { confirmAction } from '../../stores/confirmStore';
 import { safePrompt } from '../SafeTextInput';
 
 export interface EditorMutationsOpts {
@@ -96,8 +97,12 @@ export function useEditorMutations(opts: EditorMutationsOpts) {
   };
 
   const layerList: LayerData[] = chart.layers ?? [];
-  const layerNoteCount = (id: string) =>
-    chart.notes.filter((n) => (n.layerId ?? '') === id).length;
+  const layerNoteCounts = new Map<string, number>();
+  for (const n of chart.notes) {
+    const k = n.layerId ?? '';
+    layerNoteCounts.set(k, (layerNoteCounts.get(k) ?? 0) + 1);
+  }
+  const layerNoteCount = (id: string) => layerNoteCounts.get(id) ?? 0;
 
   const setLayers = (layers: LayerData[]) =>
     onUpdateChart({ ...chart, layers: layers.length > 0 ? layers : undefined });
@@ -111,25 +116,33 @@ export function useEditorMutations(opts: EditorMutationsOpts) {
   };
 
   const handleDeleteLayer = (id: string) => {
-    if (!window.confirm(t('editor.layer.confirmDelete'))) return;
-    const doomed = new Set<string>([id]);
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const l of layerList) {
-        if (l.parentId && doomed.has(l.parentId) && !doomed.has(l.id)) {
-          doomed.add(l.id);
-          grew = true;
+    void confirmAction({
+      title: t('common.delete'),
+      message: t('editor.layer.confirmDelete'),
+      confirmLabel: t('common.delete'),
+      cancelLabel: t('common.cancel'),
+      danger: true,
+    }).then((ok) => {
+      if (!ok) return;
+      const doomed = new Set<string>([id]);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const l of layerList) {
+          if (l.parentId && doomed.has(l.parentId) && !doomed.has(l.id)) {
+            doomed.add(l.id);
+            grew = true;
+          }
         }
       }
-    }
-    const next = layerList.filter((l) => !doomed.has(l.id));
-    onUpdateChart({
-      ...chart,
-      layers: next.length > 0 ? next : undefined,
-      notes: chart.notes.filter((n) => !n.layerId || !doomed.has(n.layerId)),
+      const next = layerList.filter((l) => !doomed.has(l.id));
+      onUpdateChart({
+        ...chart,
+        layers: next.length > 0 ? next : undefined,
+        notes: chart.notes.filter((n) => !n.layerId || !doomed.has(n.layerId)),
+      });
+      if (editorLayerId && doomed.has(editorLayerId)) onEditorLayerChange(null);
     });
-    if (editorLayerId && doomed.has(editorLayerId)) onEditorLayerChange(null);
   };
 
   const handleRenameLayer = async (id: string) => {

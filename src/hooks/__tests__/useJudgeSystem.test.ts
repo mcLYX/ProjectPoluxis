@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
-import type { PreparedNote } from '../utils/chartRuntime';
-import type { JudgeSystemContext } from './judgeContext';
-import { useJudgeSystem } from './useJudgeSystem';
+import type { PreparedNote } from '../../utils/chartRuntime';
+import type { JudgeSystemContext } from '../judgeContext';
+import { useJudgeSystem } from '../useJudgeSystem';
 import {
   createSlideJudgeNodes,
   processSlideCore,
@@ -9,13 +9,13 @@ import {
   type SlideJudgeNode,
   type SlideJudgePointer,
   type SlideJudgeState,
-} from '../systems/slideJudge';
+} from '../../systems/slideJudge';
 
 // 隔离外部副作用，只测绑定逻辑本身。
-vi.mock('../audio/AudioManager', () => ({
+vi.mock('../../audio/AudioManager', () => ({
   globalAudio: { playHitSound: () => {} },
 }));
-vi.mock('../utils/scoring', () => ({
+vi.mock('../../utils/scoring', () => ({
   evaluateJudgement: (dt: number) => (Math.abs(dt) <= 160 ? 'Perfect' : undefined),
   calculateNoteScore: () => 0,
 }));

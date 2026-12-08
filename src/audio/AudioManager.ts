@@ -3,9 +3,10 @@ import { clamp } from '../utils/math';
 import { readBodyWithProgress } from '../utils/bodyProgress';
 import type { StoryboardMasterEffect } from '../types/storyboard';
 import { Soundbank } from './neonsynth/soundbank';
-import { compileScore, ScoreReader, type ScoreFile } from './neonsynth/reader/ScoreReader';
+import { getCompiledScore, ScoreReader, type ScoreFile } from './neonsynth/reader/ScoreReader';
 import { getCalibrationScore, getFallbackScore, getScoreByIdOrTitle } from './neonsynth/scoreCatalog';
 import { decodeLms1Score, isLms1Bytes, isLms1File } from '../utils/formatImport';
+import { renderHitSfx } from './hitSfxSynth';
 
 /** 主输出总效果的旁路默认值（= "什么都不做"）。 */
 export const MASTER_EFFECT_RESET: Required<StoryboardMasterEffect> = {
@@ -86,6 +87,7 @@ export class AudioManager {
    *  不接入 destination —— 纯观测，不改变任何音频路由与音量。 */
   private analyser: AnalyserNode | null = null;
   private spectrumBuf: Uint8Array | null = null;
+  private readonly spectrumOut = { bass: 0, mid: 0, treble: 0, level: 0 };
   private musicVolume: number = 0.8;
   private effectVolume: number = 0.5;
 
@@ -140,6 +142,7 @@ export class AudioManager {
    *  注意：AudioBuffer 无 close() 方法，淘汰时只需从 Map 移除引用交由 GC 回收。 */
   private bufferCache = new Map<string, AudioBuffer>();
   private scoreCache = new Map<string, ScoreFile>();
+  private inFlightUrlLoads = new Map<string, Promise<AudioBuffer>>();
   private static readonly BUFFER_CACHE_MAX = 4;
   /** 当前活动 BGM 缓冲（bgmBuffer）对应的音频 URL。null = 合成器曲目 / 上传文件 /
    *  尚未加载。调用方（如选歌界面）用它判断"活动缓冲是否就是目标曲目"，
@@ -248,11 +251,25 @@ export class AudioManager {
    *  - 合成器模式 / 未初始化 / 受限 AudioContext 时返回全 0，调用方需能降级；
    *  - 每帧最多调用一次（内部有 buffer 复用，无分配）。
    */
+  private bandEnergy(buf: Uint8Array, nyquist: number, bins: number, lo: number, hi: number): number {
+    const from = Math.max(0, Math.floor((lo / nyquist) * bins));
+    const to = Math.min(bins, Math.max(from + 1, Math.ceil((hi / nyquist) * bins)));
+    let sum = 0;
+    for (let i = from; i < to; i++) sum += buf[i];
+    return sum / (to - from) / 255;
+  }
+
   public getSpectrum(): { bass: number; mid: number; treble: number; level: number } {
     const an = this.analyser;
     const ctx = this.ctx;
-    const zero = { bass: 0, mid: 0, treble: 0, level: 0 };
-    if (!an || !ctx) return zero;
+    const out = this.spectrumOut;
+    if (!an || !ctx) {
+      out.bass = 0;
+      out.mid = 0;
+      out.treble = 0;
+      out.level = 0;
+      return out;
+    }
     const bins = an.frequencyBinCount;
     if (!this.spectrumBuf || this.spectrumBuf.length !== bins) {
       this.spectrumBuf = new Uint8Array(bins);
@@ -261,20 +278,11 @@ export class AudioManager {
     // 新版 TS 的 TypedArray 泛型差异：这里只做一次结构化断言，避免 lib 版本抖动。
     an.getByteFrequencyData(buf as unknown as Parameters<AnalyserNode['getByteFrequencyData']>[0]);
     const nyquist = ctx.sampleRate / 2;
-    /** 频段 [lo,hi) Hz 的平均能量（0~1）。 */
-    const band = (lo: number, hi: number): number => {
-      const from = Math.max(0, Math.floor((lo / nyquist) * bins));
-      const to = Math.min(bins, Math.max(from + 1, Math.ceil((hi / nyquist) * bins)));
-      let sum = 0;
-      for (let i = from; i < to; i++) sum += buf[i];
-      return sum / (to - from) / 255;
-    };
-    return {
-      bass: band(20, 250),
-      mid: band(250, 2000),
-      treble: band(2000, 8000),
-      level: band(20, 12000),
-    };
+    out.bass = this.bandEnergy(buf, nyquist, bins, 20, 250);
+    out.mid = this.bandEnergy(buf, nyquist, bins, 250, 2000);
+    out.treble = this.bandEnergy(buf, nyquist, bins, 2000, 8000);
+    out.level = this.bandEnergy(buf, nyquist, bins, 20, 12000);
+    return out;
   }
 
   /** Try to load the 4 packaged hit/ui sounds from /sounds/. Safari/WebKit
@@ -336,90 +344,25 @@ export class AudioManager {
       || (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext }).webkitOfflineAudioContext;
     if (!OAC) return;
 
-    const render = (
-      durationSec: number,
-      build: (ctx: OfflineAudioContext, out: GainNode) => void
-    ): AudioBuffer | null => {
-      try {
-        const off = new OAC(1, Math.ceil(sampleRate * durationSec), sampleRate);
-        const out = off.createGain();
-        out.connect(off.destination);
-        build(off, out);
-        const buffer = off.startRendering();
-        // Synchronous path on prefixed impls — grab it now. If it's a
-        // Promise we still return null so the caller uses the live oscillator
-        // fallback on the first click; it resolves quickly enough (<50ms)
-        // that subsequent clicks will hit the buffer path.
-        if (buffer instanceof AudioBuffer) return buffer;
-        (buffer as Promise<AudioBuffer>).then(() => {});
-        return null;
-      } catch {
-        return null;
-      }
-    };
-
     if (!this.hitSoundBuffers.tap) {
-      const b = render(0.09, (ctx, out) => {
-        const o = ctx.createOscillator(); const g = ctx.createGain();
-        const n = ctx.createBufferSource();
-        o.type = 'triangle';
-        o.frequency.setValueAtTime(980, 0);
-        o.frequency.exponentialRampToValueAtTime(520, 0.045);
-        g.gain.setValueAtTime(0.55, 0);
-        g.gain.exponentialRampToValueAtTime(0.001, 0.07);
-        const noise = ctx.createBuffer(1, Math.ceil(sampleRate * 0.02), sampleRate);
-        const d = noise.getChannelData(0);
-        for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length);
-        n.buffer = noise;
-        const ng = ctx.createGain();
-        ng.gain.value = 0.2;
-        o.connect(g); n.connect(ng); g.connect(out); ng.connect(out);
-        o.start(0); n.start(0); o.stop(0.07); n.stop(0.02);
+      renderHitSfx('tap', sampleRate, OAC, (b) => {
+        if (!this.hitSoundBuffers.tap) this.hitSoundBuffers.tap = b;
       });
-      if (b) this.hitSoundBuffers.tap = b;
     }
     if (!this.hitSoundBuffers.touch) {
-      const b = render(0.11, (ctx, out) => {
-        const o = ctx.createOscillator(); const g = ctx.createGain();
-        o.type = 'sine';
-        o.frequency.setValueAtTime(820, 0);
-        o.frequency.exponentialRampToValueAtTime(1100, 0.04);
-        g.gain.setValueAtTime(0.45, 0);
-        g.gain.exponentialRampToValueAtTime(0.001, 0.09);
-        o.connect(g); g.connect(out);
-        o.start(0); o.stop(0.09);
+      renderHitSfx('touch', sampleRate, OAC, (b) => {
+        if (!this.hitSoundBuffers.touch) this.hitSoundBuffers.touch = b;
       });
-      if (b) this.hitSoundBuffers.touch = b;
     }
     if (!this.hitSoundBuffers.slide) {
-      const b = render(0.16, (ctx, out) => {
-        const o = ctx.createOscillator(); const g = ctx.createGain();
-        o.type = 'sawtooth';
-        const filter = ctx.createBiquadFilter();
-        filter.type = 'lowpass';
-        filter.frequency.setValueAtTime(2200, 0);
-        filter.frequency.linearRampToValueAtTime(800, 0.12);
-        o.frequency.setValueAtTime(480, 0);
-        o.frequency.exponentialRampToValueAtTime(880, 0.12);
-        g.gain.setValueAtTime(0.3, 0);
-        g.gain.exponentialRampToValueAtTime(0.001, 0.14);
-        o.connect(filter); filter.connect(g); g.connect(out);
-        o.start(0); o.stop(0.14);
+      renderHitSfx('slide', sampleRate, OAC, (b) => {
+        if (!this.hitSoundBuffers.slide) this.hitSoundBuffers.slide = b;
       });
-      if (b) this.hitSoundBuffers.slide = b;
     }
     if (!this.uiSoundBuffer) {
-      const b = render(0.08, (ctx, out) => {
-        const o1 = ctx.createOscillator(); const o2 = ctx.createOscillator();
-        const g = ctx.createGain();
-        o1.type = 'sine'; o1.frequency.value = 1240;
-        o2.type = 'sine'; o2.frequency.value = 1860;
-        g.gain.setValueAtTime(0.35, 0);
-        g.gain.exponentialRampToValueAtTime(0.001, 0.06);
-        o1.connect(g); o2.connect(g); g.connect(out);
-        o1.start(0); o2.start(0); o1.stop(0.06); o2.stop(0.06);
+      renderHitSfx('ui', sampleRate, OAC, (b) => {
+        if (!this.uiSoundBuffer) this.uiSoundBuffer = b;
       });
-      if (b) this.uiSoundBuffer = b;
     }
   }
 
@@ -597,9 +540,11 @@ export class AudioManager {
   ): Promise<void> {
     this.init();
     if (!this.ctx) throw new Error('AudioContext failed to initialize');
-    // 命中 URL 缓存：直接复用已解码缓冲，避免重复 fetch + decodeAudioData。
+    // 命中 URL 缓存：刷新 LRU 顺序并直接复用已解码缓冲，避免重复 fetch + decodeAudioData。
     const cached = this.bufferCache.get(url);
     if (cached) {
+      this.bufferCache.delete(url);
+      this.bufferCache.set(url, cached);
       if (setActive) {
         this.bgmBuffer = cached;
         this.hasUploadedAudio = true;
@@ -612,8 +557,23 @@ export class AudioManager {
     }
     const cachedScore = this.scoreCache.get(url);
     if (cachedScore) {
+      this.scoreCache.delete(url);
+      this.scoreCache.set(url, cachedScore);
       if (setActive) {
         this.activateLoadedLms1(cachedScore, url);
+      }
+      return;
+    }
+    const inFlight = !signal && !onPhase ? this.inFlightUrlLoads.get(url) : undefined;
+    if (inFlight) {
+      const buf = await inFlight;
+      if (setActive) {
+        this.bgmBuffer = buf;
+        this.hasUploadedAudio = true;
+        this.forceSynth = false;
+        this.activeUrl = url;
+        this.synthScore = null;
+        this.synthScoreDuration = 0;
       }
       return;
     }
@@ -647,17 +607,29 @@ export class AudioManager {
       return;
     }
     let audioBuffer: AudioBuffer;
+    const decodePromise = (async () => {
+      try {
+        /* 字节已到齐，剩下的是 CPU 侧解码：它自身没有进度可报，但几 MB 的文件
+         * 在弱设备上可能明显耗时，所以单独告知一声，避免 UI 停在「音频 100%」。 */
+        onPhase?.({ phase: 'decode' });
+        return await this.ctx!.decodeAudioData(arrayBuffer);
+      } catch {
+        const isOgg = /\.ogg(\?|$)/i.test(url);
+        const hint = isOgg
+          ? ' (Safari 不支持 OGG 格式，请改用 MP3 / M4A / WAV)'
+          : ' (格式可能不被当前浏览器支持)';
+        throw new Error(`无法解码音频: ${url}${hint}`);
+      }
+    })();
+    if (!signal) {
+      this.inFlightUrlLoads.set(url, decodePromise);
+    }
     try {
-      /* 字节已到齐，剩下的是 CPU 侧解码：它自身没有进度可报，但几 MB 的文件
-       * 在弱设备上可能明显耗时，所以单独告知一声，避免 UI 停在「音频 100%」。 */
-      onPhase?.({ phase: 'decode' });
-      audioBuffer = await this.ctx.decodeAudioData(arrayBuffer.slice(0));
-    } catch {
-      const isOgg = /\.ogg(\?|$)/i.test(url);
-      const hint = isOgg
-        ? ' (Safari 不支持 OGG 格式，请改用 MP3 / M4A / WAV)'
-        : ' (格式可能不被当前浏览器支持)';
-      throw new Error(`无法解码音频: ${url}${hint}`);
+      audioBuffer = await decodePromise;
+    } finally {
+      if (this.inFlightUrlLoads.get(url) === decodePromise) {
+        this.inFlightUrlLoads.delete(url);
+      }
     }
     if (token !== this.loadToken) return;
     // 解码成功后入缓存（即便 setActive=false 也值得缓存，供后续 setActive 复用）。
@@ -779,7 +751,7 @@ export class AudioManager {
   public getNeonSynthDuration(): number {
     if (!this.synthScore) return 0;
     if (this.synthScoreDuration <= 0) {
-      this.synthScoreDuration = compileScore(this.synthScore).totalDurationSec;
+      this.synthScoreDuration = getCompiledScore(this.synthScore).totalDurationSec;
     }
     return this.synthScoreDuration;
   }

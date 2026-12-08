@@ -3,6 +3,7 @@ import React, { useState, useRef, useEffect } from 'react';
 // ⚠️ 历史上这个文件没有被任何模块 import，里面两条规则一直是死代码；组件必须显式引入。
 import './SongCard.css';
 import { cssVars, hudAccentVars } from '../utils/style';
+import { withAlpha } from '../shared/colors';
 import { BeatmapItem, SongItem, AlbumItem, DifficultyEntry } from '../types/beatmap';
 
 // 编辑态输入框：压暗背景并模糊底层专辑图，提升在彩色封面上的可读性。
@@ -16,6 +17,7 @@ import { SafeTextInput } from './SafeTextInput';
 import { TEXT_SAFETY_SCENES } from '../utils/textSafety';
 import { Play, ChevronRight, Loader2, Award, ArrowLeft, Save, Trash2, RotateCcw, AudioLines, Image as ImageIcon, X } from 'lucide-react';
 import { DefaultCoverArt, type DefaultCoverVariant } from './DefaultCoverArt';
+import { ColorField } from './ColorField';
 import { BuiltinDynamicCover, resolveBuiltinDynamicCoverId } from './BuiltinDynamicCover';
 import { getHighScore, HighScoreEntry, ClearBadge } from '../utils/scoreStore';
 import { hasActiveMods, type ModsState } from '../stores/modsStore';
@@ -131,18 +133,7 @@ function getAccent(item: BeatmapItem): string {
   return item.accentColor || DEFAULT_ACCENT;
 }
 
-function hexToRgb(hex: string): { r: number; g: number; b: number } {
-  const clean = hex.replace('#', '');
-  const full = clean.length === 3
-    ? clean.split('').map((c) => c + c).join('')
-    : clean;
-  const num = parseInt(full, 16);
-  return { r: (num >> 16) & 255, g: (num >> 8) & 255, b: num & 255 };
-}
-function rgba(hex: string, a: number): string {
-  const { r, g, b } = hexToRgb(hex);
-  return `rgba(${r}, ${g}, ${b}, ${a})`;
-}
+const rgba = withAlpha;
 
 function isAvailable(item: BeatmapItem): boolean {
   if (item.type === 'album') {
@@ -517,11 +508,10 @@ export const SongCard = React.memo(function SongCard({
             >
               {t('songcard.accent')}
             </span>
-            <input
+            <ColorField
               data-action="edit-field"
-              type="color"
               value={editValues?.accentColor || '#0ea5e9'}
-              onChange={(e) => onEditFieldChange?.('accentColor', e.target.value)}
+              onChange={(c) => onEditFieldChange?.('accentColor', c)}
               className="h-7 w-9 rounded cursor-pointer bg-transparent border border-white/30"
             />
             <div className="flex items-center gap-1">
@@ -694,9 +684,9 @@ export const SongCard = React.memo(function SongCard({
       {item.source && item.source !== 'builtin' && (
         <div
           className={`
-            absolute top-5 right-5 z-10 px-2.5 py-1 rounded-full text-[10px] font-bold font-orbitron tracking-wider border backdrop-blur-sm
+            absolute top-5 right-5 z-10 px-2.5 py-1 rounded-full text-[10px] font-bold font-orbitron tracking-wider border
             transition-[opacity,transform] duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)]
-            ${isExpanded ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-3 pointer-events-none'}
+            ${isExpanded ? 'opacity-100 translate-y-0 backdrop-blur-sm' : 'opacity-0 -translate-y-3 pointer-events-none'}
           `}
           style={{
             color: item.source === 'online' ? '#22d3ee' : '#fbbf24',
@@ -1164,7 +1154,7 @@ export const SongCard = React.memo(function SongCard({
 
       {/* Album-type badge (collapsed: small tag at top) */}
       {item.type === 'album' && !isExpanded && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-black/50 backdrop-blur-sm border border-white/20 text-[9px] font-bold text-white/70 font-orbitron tracking-wider">
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-black/65 border border-white/20 text-[9px] font-bold text-white/70 font-orbitron tracking-wider">
           {t('songcard.album')}
         </div>
       )}

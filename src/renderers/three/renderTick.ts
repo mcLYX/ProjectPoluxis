@@ -22,7 +22,7 @@ import {
 import { WORLD_UNITS_PER_SECOND } from '../../systems/judge';
 import { JUDGE_Z, TAP_SIZE } from '../../gameplayConstants';
 import type { TouchJudgeEnv, TouchJudgeState } from '../../systems/tapJudge';
-import type { SceneGroups } from '../../scenes/sceneGroups';
+import type { SceneGroups } from './sceneGroups';
 import { selectionStore } from '../../stores/selectionStore';
 import { noteAnchorStore } from '../../stores/noteAnchorStore';
 import { playheadStore } from '../../stores/playheadStore';

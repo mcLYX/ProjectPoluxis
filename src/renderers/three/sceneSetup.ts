@@ -5,7 +5,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import type { ChartData } from '../../types/game';
 import type { JudgeProjector, StoryboardPointerBridge } from '../../types/storyboard';
 import { BLOOM_LAYER, JUDGE_Z } from '../../gameplayConstants';
-import { createSceneGroups, disposeSceneGroups, type SceneGroups } from '../../scenes/sceneGroups';
+import { createSceneGroups, disposeSceneGroups, type SceneGroups } from './sceneGroups';
 import { createFrameGate } from '../../utils/frameLimiter';
 import { qualityStore } from '../../stores/qualityStore';
 import { setCanvasCapturer } from '../../utils/canvasCapture';
@@ -49,6 +49,8 @@ export interface SetupThreeSceneDeps {
   gameCanvasRef?: React.MutableRefObject<HTMLCanvasElement | null>;
   /** 当前歌曲自带 story.js / bg.jpg / bga.mp4；存在时 3D 背景让位。 */
   hasAuthoredBg?: boolean;
+  /** 仅当存在故事板时才需要开启 preserveDrawingBuffer（供 api.scene 抓帧）。 */
+  hasStoryboard?: boolean;
   /** 存在自定义音频文件时跳过内置剧情 3D BGA，防止重命名副本/残留 synthScoreId 误触发。 */
   hasCustomAudio?: boolean;
 
@@ -103,6 +105,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     storyboardBridge,
     gameCanvasRef,
     hasAuthoredBg = false,
+    hasStoryboard = false,
     hasCustomAudio = false,
     sceneRef,
     cameraRef,
@@ -179,7 +182,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
   const renderer = new THREE.WebGLRenderer({
     antialias: useAA,
     alpha: true,
-    preserveDrawingBuffer: true,
+    preserveDrawingBuffer: Boolean(hasStoryboard),
     powerPreference: 'high-performance',
   });
   renderer.setClearColor(0x000000, 0);

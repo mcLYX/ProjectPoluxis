@@ -1,4 +1,11 @@
+const noiseBufferCache = new WeakMap<AudioContext, AudioBuffer>();
+const reverbIrCache = new WeakMap<AudioContext, AudioBuffer>();
+
 export function createNoiseBuffer(ctx: AudioContext, durationSeconds = 3): AudioBuffer {
+  if (durationSeconds === 3) {
+    const cached = noiseBufferCache.get(ctx);
+    if (cached) return cached;
+  }
   const sampleRate = ctx.sampleRate;
   const length = Math.max(1, Math.floor(sampleRate * durationSeconds));
   const buffer = ctx.createBuffer(2, length, sampleRate);
@@ -8,6 +15,7 @@ export function createNoiseBuffer(ctx: AudioContext, durationSeconds = 3): Audio
       data[i] = Math.random() * 2 - 1;
     }
   }
+  if (durationSeconds === 3) noiseBufferCache.set(ctx, buffer);
   return buffer;
 }
 
@@ -16,6 +24,11 @@ export function createCyberReverbIR(
   duration = 2.6,
   decay = 2.8
 ): AudioBuffer {
+  const isDefaultMasterIr = duration === 1.6 && decay === 2.7;
+  if (isDefaultMasterIr) {
+    const cached = reverbIrCache.get(ctx);
+    if (cached) return cached;
+  }
   const sampleRate = ctx.sampleRate;
   const length = Math.max(2, Math.floor(sampleRate * duration));
   const ir = ctx.createBuffer(2, length, sampleRate);
@@ -41,6 +54,7 @@ export function createCyberReverbIR(
       data[i] = lpState * envelope * early * 0.65;
     }
   }
+  if (isDefaultMasterIr) reverbIrCache.set(ctx, ir);
   return ir;
 }
 
@@ -60,6 +74,7 @@ export interface MasterEffectsChain {
   delaySendBus: GainNode;
   masterGain: GainNode;
   analyser: AnalyserNode | null;
+  getOrCreateAnalyser: () => AnalyserNode | null;
   noiseBuffer: AudioBuffer;
   syncTempo: (bpm: number, atTime?: number) => void;
   setMasterVolume: (vol: number, immediate?: boolean) => void;
@@ -96,14 +111,21 @@ export function createMasterEffectsChain(
   const masterGain = ctx.createGain();
   masterGain.gain.value = 0.82;
 
-  let analyser: AnalyserNode | null = null;
-  try {
-    analyser = ctx.createAnalyser();
-    analyser.fftSize = 1024;
-    analyser.smoothingTimeConstant = 0.82;
-  } catch {
-    analyser = null;
-  }
+  const analyser: AnalyserNode | null = null;
+  let lazyAnalyser: AnalyserNode | null = null;
+  const getOrCreateAnalyser = (): AnalyserNode | null => {
+    if (lazyAnalyser) return lazyAnalyser;
+    try {
+      const an = ctx.createAnalyser();
+      an.fftSize = 1024;
+      an.smoothingTimeConstant = 0.82;
+      masterGain.connect(an);
+      lazyAnalyser = an;
+      return an;
+    } catch {
+      return null;
+    }
+  };
 
   // --- Procedural Convolution Reverb Chain ---
   const reverbHPF = ctx.createBiquadFilter();
@@ -174,10 +196,7 @@ export function createMasterEffectsChain(
   }
 
   let currentTarget: AudioNode = outputTarget ?? ctx.destination;
-  const outputSink: AudioNode = analyser ?? masterGain;
-  if (analyser) {
-    masterGain.connect(analyser);
-  }
+  const outputSink: AudioNode = masterGain;
   outputSink.connect(currentTarget);
 
   const syncTempo = (bpm: number, atTime?: number) => {
@@ -222,6 +241,7 @@ export function createMasterEffectsChain(
   const disconnect = () => {
     const nodes: Array<AudioNode | null> = [
       outputSink,
+      lazyAnalyser,
       masterGain,
       saturator,
       compressor,
@@ -256,6 +276,7 @@ export function createMasterEffectsChain(
     delaySendBus,
     masterGain,
     analyser,
+    getOrCreateAnalyser,
     noiseBuffer,
     syncTempo,
     setMasterVolume,

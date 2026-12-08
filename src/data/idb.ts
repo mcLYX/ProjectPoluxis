@@ -92,6 +92,19 @@ export async function putFile(id: string, blob: Blob, mime = blob.type || 'appli
   registerBlobUrl(id, blob);
 }
 
+export async function hasFile(id: string): Promise<boolean> {
+  const cleanId = stripIdbPrefix(id);
+  if (!cleanId) return false;
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const t = db.transaction(STORE_FILES, 'readonly');
+    const store = t.objectStore(STORE_FILES);
+    const req = typeof store.getKey === 'function' ? store.getKey(cleanId) : store.count(cleanId);
+    req.onsuccess = () => resolve(Boolean(req.result));
+    req.onerror = () => reject(req.error);
+  });
+}
+
 export async function getFile(id: string): Promise<Blob | null> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
@@ -165,6 +178,7 @@ export async function pruneDanglingHashes(): Promise<number> {
 
 // ---- Object URL cache (idb://<fileId> -> blob: URL) ----
 export const idbUrlCache: Map<string, string> = new Map();
+const inFlightUrlLoads = new Map<string, Promise<string>>();
 
 export function getCachedIdbUrl(fileId: string): string | null {
   return idbUrlCache.get(fileId) ?? null;
@@ -184,15 +198,29 @@ export async function resolveIdbUrl(ref: string): Promise<string> {
   const fileId = ref.replace(/^idb:\/\//, '');
   const cached = idbUrlCache.get(fileId);
   if (cached) return cached;
-  const blob = await getFile(fileId);
-  if (!blob) return ref;
-  const url = URL.createObjectURL(blob);
-  idbUrlCache.set(fileId, url);
-  return url;
+  const existing = inFlightUrlLoads.get(fileId);
+  if (existing) return existing;
+  const task = (async () => {
+    const blob = await getFile(fileId);
+    if (!blob) return ref;
+    const again = idbUrlCache.get(fileId);
+    if (again) return again;
+    const url = URL.createObjectURL(blob);
+    idbUrlCache.set(fileId, url);
+    return url;
+  })();
+  inFlightUrlLoads.set(fileId, task);
+  try {
+    return await task;
+  } finally {
+    inFlightUrlLoads.delete(fileId);
+  }
 }
 
 export async function preloadIdbUrls(refs: string[]): Promise<void> {
-  await Promise.all(refs.map((r) => resolveIdbUrl(r).catch(() => null)));
+  const unique = Array.from(new Set(refs.filter(Boolean)));
+  if (unique.length === 0) return;
+  await Promise.all(unique.map((r) => resolveIdbUrl(r).catch(() => null)));
 }
 
 // Store a File/Blob and return an idb:// reference usable in beatmap fields.
@@ -245,7 +273,7 @@ export async function storeFileDedup(file: Blob): Promise<string> {
     if (hash) {
       const existing = await getHashRef(hash);
       if (existing) {
-        const exists = await getFile(stripIdbPrefix(existing));
+        const exists = await hasFile(existing);
         if (exists) return existing;
       }
       const ref = await storeFile(new Blob([buf], { type: file.type || 'application/octet-stream' }));

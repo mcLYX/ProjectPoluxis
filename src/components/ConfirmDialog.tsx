@@ -39,7 +39,7 @@ export function ConfirmDialog({ title, message, actions, onChoose }: ConfirmDial
       <div
         role="dialog"
         aria-modal="true"
-        className="glass-panel-strong relative w-full max-w-md rounded-2xl border border-white/15 p-5 text-white font-rajdhani"
+        className="glass-panel-modal relative w-full max-w-md rounded-2xl border border-white/15 p-5 text-white font-rajdhani"
       >
         <div className="flex items-center gap-2 text-amber-300 mb-2">
           <AlertTriangle size={18} />

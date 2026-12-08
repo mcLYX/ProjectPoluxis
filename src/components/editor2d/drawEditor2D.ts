@@ -43,8 +43,20 @@ function drawNoteShape(
   // align the 3D view to this convention (3D negates angle on rotation.z).
   ctx.rotate((angle * Math.PI) / 180);
   if (selected) {
-    ctx.shadowColor = '#ffffff';
-    ctx.shadowBlur = 14;
+    ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+    ctx.lineWidth = 5.5;
+    if (type === 'touch') {
+      ctx.beginPath();
+      ctx.arc(0, 0, NOTE_R, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (type === 'slide') {
+      ctx.save();
+      ctx.rotate(Math.PI / 4);
+      ctx.strokeRect(-NOTE_R * 0.85, -NOTE_R * 0.85, NOTE_R * 1.7, NOTE_R * 1.7);
+      ctx.restore();
+    } else {
+      ctx.strokeRect(-NOTE_R, -NOTE_R, NOTE_R * 2, NOTE_R * 2);
+    }
   }
   ctx.fillStyle = color;
   ctx.strokeStyle = selected ? '#ffffff' : 'rgba(0,0,0,0.5)';
@@ -141,28 +153,32 @@ export function drawEditor2DFrame(p: DrawEditor2DParams): void {
   ctx.fillStyle = preview ? 'rgba(10,16,24,0.3)' : 'rgba(10,16,24,0.9)';
   ctx.fillRect(field.left, field.top, field.width, field.height);
 
-  // Lane separators (vertical) — same inner inset as notes, so they align.
+  // Lane separators (vertical) — batched by strokeStyle.
   ctx.lineWidth = 1;
   const vlines = Math.max(2, vlineCount | 0);
   const xStep = laneStepOf(vlines);
-  for (let i = 0; i < vlines; i++) {
-    const lx = X_MIN + i * xStep;
-    const lx01 = (lx - X_MIN) / X_SPAN;
-    const px = field.left + FIELD_INNER_PAD_X + lx01 * (field.width - FIELD_INNER_PAD_X * 2);
-    ctx.strokeStyle = i % 2 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.04)';
+  const fl = field.left + FIELD_INNER_PAD_X;
+  const fw = field.width - FIELD_INNER_PAD_X * 2;
+  for (let parity = 0; parity < 2; parity++) {
+    ctx.strokeStyle = parity === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.04)';
     ctx.beginPath();
-    ctx.moveTo(px, field.top);
-    ctx.lineTo(px, field.top + field.height);
+    for (let i = parity; i < vlines; i += 2) {
+      const lx = X_MIN + i * xStep;
+      const lx01 = (lx - X_MIN) / X_SPAN;
+      const px = fl + lx01 * fw;
+      ctx.moveTo(px, field.top);
+      ctx.lineTo(px, field.top + field.height);
+    }
     ctx.stroke();
   }
 
   // Beat grid lines (horizontal) — derived from the pxPerBeat vertical scale.
-  const fl = field.left + FIELD_INNER_PAD_X;
-  const fw = field.width - FIELD_INNER_PAD_X * 2;
   const judgeY = field.top + field.height * JUDGE_FRAC;
   const curBeat = timeToBeat(curTime, segs);
+  const beatToPy = (beat: number) => judgeY - (beat - curBeat) * pxPerBeat;
+  const worldXToPx = (worldX: number) => fl + ((worldX - X_MIN) / X_SPAN) * fw;
 
-  // ----- Audio waveform overlay (optional) -----
+  // ----- Audio waveform overlay (optional, single closed path) -----
   if (showWaveform && globalAudio.isUsingRealAudio()) {
     const wbuf = globalAudio.getActiveBuffer();
     if (wbuf) {
@@ -171,15 +187,37 @@ export function drawEditor2DFrame(p: DrawEditor2DParams): void {
       const maxHalf = (fw / 2) * WAVE_AMP_RATIO;
       const fieldBottom = field.top + field.height;
       const rowTop = Math.floor(field.top);
-      ctx.fillStyle = preview ? WAVE_FILL_PREVIEW : WAVE_FILL;
-      let tHi = beatToSecondsMultiBpm(curBeat + (judgeY - rowTop) / pxPerBeat, bpm, offset, bpmlist);
-      for (let py = rowTop; py < fieldBottom; py += 1) {
-        const tLo = beatToSecondsMultiBpm(curBeat + (judgeY - (py + 1)) / pxPerBeat, bpm, offset, bpmlist);
-        const amp = peakInRange(wp, tLo, tHi);
-        tHi = tLo;
-        if (amp <= 0) continue;
+      const rowEnd = Math.ceil(fieldBottom);
+      const topRowBeat = curBeat + (judgeY - rowTop) / pxPerBeat;
+      const botRowBeat = curBeat + (judgeY - rowEnd) / pxPerBeat;
+      const tTop = beatToSecondsMultiBpm(topRowBeat, bpm, offset, bpmlist);
+      const tBot = beatToSecondsMultiBpm(botRowBeat, bpm, offset, bpmlist);
+      const rowSpan = Math.max(1, rowEnd - rowTop);
+      const step = 2;
+      const rightXs: number[] = [];
+      const leftXs: number[] = [];
+      const ys: number[] = [];
+      let prevT = tTop;
+      for (let py = rowTop; py <= rowEnd; py += step) {
+        const frac = (py - rowTop) / rowSpan;
+        const curT = bpmlist && bpmlist.length > 0
+          ? beatToSecondsMultiBpm(curBeat + (judgeY - (py + step)) / pxPerBeat, bpm, offset, bpmlist)
+          : tTop + (tBot - tTop) * Math.min(1, frac + step / rowSpan);
+        const amp = peakInRange(wp, curT, prevT);
+        prevT = curT;
         const halfW = amp * maxHalf;
-        ctx.fillRect(centreX - halfW, py, halfW * 2, 1.4);
+        ys.push(py);
+        rightXs.push(centreX + halfW);
+        leftXs.push(centreX - halfW);
+      }
+      if (ys.length > 1) {
+        ctx.fillStyle = preview ? WAVE_FILL_PREVIEW : WAVE_FILL;
+        ctx.beginPath();
+        ctx.moveTo(rightXs[0], ys[0]);
+        for (let i = 1; i < ys.length; i++) ctx.lineTo(rightXs[i], ys[i]);
+        for (let i = ys.length - 1; i >= 0; i--) ctx.lineTo(leftXs[i], ys[i]);
+        ctx.closePath();
+        ctx.fill();
       }
     }
   }
@@ -188,21 +226,38 @@ export function drawEditor2DFrame(p: DrawEditor2DParams): void {
   const botBeat = curBeat + (judgeY - (field.top + field.height)) / pxPerBeat;
   const startBeat = Math.floor(Math.min(topBeat, botBeat)) - 1;
   const endBeat = Math.ceil(Math.max(topBeat, botBeat)) + 1;
+  const intLabels: Array<{ b: number; py: number }> = [];
+
+  ctx.strokeStyle = 'rgba(120,200,255,0.1)';
+  ctx.lineWidth = 0.6;
+  ctx.beginPath();
   for (let b = startBeat; b <= endBeat; b += snapSubdivision) {
-    const tb = beatToSecondsMultiBpm(b, bpm, offset, bpmlist);
-    const py = worldToPixel(tb, 0, cssW, cssH, curTime).py;
+    const py = beatToPy(b);
     if (py < field.top - 2 || py > field.top + field.height + 2) continue;
-    const isInteger = Number.isInteger(Math.round(b * 1000) / 1000);
-    ctx.strokeStyle = isInteger ? 'rgba(120,200,255,0.2)' : 'rgba(120,200,255,0.1)';
-    ctx.lineWidth = isInteger ? 1.2 : 0.6;
-    ctx.beginPath();
+    if (Number.isInteger(Math.round(b * 1000) / 1000)) continue;
     ctx.moveTo(fl, py);
     ctx.lineTo(fl + fw, py);
-    ctx.stroke();
-    if (isInteger && b >= 0) {
-      ctx.fillStyle = 'rgba(150,210,255,0.5)';
-      ctx.font = `${10 * dpr}px monospace`;
-      ctx.fillText(`${Math.round(b)}`, fl + 4, py - 3);
+  }
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(120,200,255,0.2)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  for (let b = startBeat; b <= endBeat; b += snapSubdivision) {
+    const py = beatToPy(b);
+    if (py < field.top - 2 || py > field.top + field.height + 2) continue;
+    if (!Number.isInteger(Math.round(b * 1000) / 1000)) continue;
+    ctx.moveTo(fl, py);
+    ctx.lineTo(fl + fw, py);
+    if (b >= 0) intLabels.push({ b: Math.round(b), py });
+  }
+  ctx.stroke();
+
+  if (intLabels.length > 0) {
+    ctx.fillStyle = 'rgba(150,210,255,0.5)';
+    ctx.font = '10px monospace';
+    for (const lbl of intLabels) {
+      ctx.fillText(`${lbl.b}`, fl + 4, lbl.py - 3);
     }
   }
 
@@ -326,10 +381,7 @@ export function drawEditor2DFrame(p: DrawEditor2DParams): void {
   // Slide connectors + playhead markers.
   const EASE_STEPS = 24;
   for (const chain of slideChains) {
-    const pxPts = chain.pts.map((pt) => {
-      const tb = beatToSecondsMultiBpm(pt.beat, bpm, offset, bpmlist);
-      return worldToPixel(tb, pt.x, cssW, cssH, curTime);
-    });
+    const pxPts = chain.pts.map((pt) => ({ px: worldXToPx(pt.x), py: beatToPy(pt.beat) }));
     const segPairs = chain.pts.map((pt) => easingXY(pt.easing ?? 'linear'));
     const isSlide = chain.type === 'slide';
     ctx.strokeStyle = chain.color;
@@ -383,8 +435,7 @@ export function drawEditor2DFrame(p: DrawEditor2DParams): void {
     const vis: Array<{ ev: EventData; py: number }> = [];
     for (const ev of evts) {
       if (ev.beat < bLo || ev.beat > bHi) continue;
-      const tb = beatToSecondsMultiBpm(ev.beat, bpm, offset, bpmlist);
-      const { py } = worldToPixel(tb, 0, cssW, cssH, curTime);
+      const py = beatToPy(ev.beat);
       if (py < field.top - 20 || py > field.top + field.height + 20) continue;
       vis.push({ ev, py });
     }
@@ -450,8 +501,8 @@ export function drawEditor2DFrame(p: DrawEditor2DParams): void {
   const multiSet = caches.multiSetCache.set;
   let focusAnchorWritten = false;
   for (const it of items) {
-    const tb = beatToSecondsMultiBpm(it.beat, bpm, offset, bpmlist);
-    const { px, py } = worldToPixel(tb, it.x, cssW, cssH, curTime);
+    const px = worldXToPx(it.x);
+    const py = beatToPy(it.beat);
     if (py < field.top - 60 || py > field.top + field.height + 60) continue;
     const selected = it.id === selSnap.focus || (multiSet != null && multiSet.has(it.id));
     drawNoteShape(ctx, it.type, px, py, it.color, selected, it.angle);
