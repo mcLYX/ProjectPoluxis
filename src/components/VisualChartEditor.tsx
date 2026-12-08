@@ -36,7 +36,7 @@ import { playheadStore } from '../stores/playheadStore';
 import { EditorHeatScrubber } from './EditorHeatScrubber';
 import {
   SNAP_CHOICES,
-  LiveBeat,
+  LiveBeatInput,
   LiveTime,
   LiveBeatGate,
   LayerWatermark,
@@ -101,7 +101,7 @@ interface VisualChartEditorProps {
   /** 图层编辑态：null = 总览（合成视图）；'' = 默认根图层；其它 = 显式图层 id。 */
   editorLayerId: string | null;
   onEditorLayerChange: (id: string | null) => void;
-  onSeekBeat: (beat: number) => void;
+  onSeekBeat: (beat: number, opts?: { snap?: boolean }) => void;
   /**
    * 时间步进（滚轮 与 右侧浮窗 ▲/▼ 共用）：先暂停预览播放，再按吸附格前后跳一格。
    * 拖动画布 / 进度条不走这里，因此不会暂停播放。
@@ -428,12 +428,6 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     [chart.notes, selectedBaseId]
   );
 
-  // Live-drag override: while a note is being dragged (in 2D or 3D) the canvas
-  // pushes the current position here every frame so these input boxes show the
-  // real-time value without waiting for the throttled/on-release chart commit.
-  // Subscribing only re-renders this panel — App and the canvases stay untouched.
-  const liveDrag = useLiveDrag();
-
   // O(n) 全谱遍历：仅在 chart 变化时重算。
   const chartMaxBeat = useMemo(() => getMaxBeat(chart), [chart]);
   const maxBeat = useMemo(() => Math.max(16, chartMaxBeat) + 4, [chartMaxBeat]);
@@ -479,7 +473,10 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     onSetBatchSelection({ startBeat: batchSelection.startBeat, endBeat: newEnd });
   };
 
-  const selectedUnits: SelectedUnit[] = resolveSelectedUnits(chart, selectedNoteIds);
+  const selectedUnits: SelectedUnit[] = useMemo(
+    () => resolveSelectedUnits(chart, selectedNoteIds),
+    [chart, selectedNoteIds],
+  );
 
   // 批量编辑弹窗显示条件：多选模式（含 Ctrl 临时）下选中 ≥1；或不论模式选中 ≥2。
   // （修改要求：多选模式下选中单个也弹出批量编辑框。）
@@ -606,52 +603,27 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
    * 直到浮窗被 x 关闭（模式由 chainPanelOpen 持有，不随选中项重置）。
    */
   const renderNoteToolbar = () => {
-    if (!selectedNote || batchEditActive || chainPanelOpen) return null;
-    const hashIdx = selectedNoteId ? selectedNoteId.indexOf('#') : -1;
-    const childIdx = hashIdx >= 0 ? parseInt((selectedNoteId ?? '').slice(hashIdx + 1), 10) - 1 : -1;
-    const child = childIdx >= 0 ? (selectedNote.nodes ?? [])[childIdx] : undefined;
-    // 拖拽中优先显示实时位置（与链面板现有输入框一致）。
-    const live = liveDrag && liveDrag.id === selectedNoteId ? liveDrag : null;
-    const unitBeat = child ? child.beat : selectedNote.beat;
-    const shownBeat = live && live.beat !== undefined ? live.beat : unitBeat;
-    const rawX = live ? live.x : child ? child.x : selectedNote.x;
-    const rawY = live ? live.y : child ? child.y : selectedNote.y;
-    const patch = (p: Partial<NoteData> | Partial<SlideNodeData>) => {
-      if (child) handlePatchSlideNode(childIdx, p as Partial<SlideNodeData>);
-      else handleModifySelected(p as Partial<NoteData>);
-    };
-    const scr = coordFrame === 'screen';
-    const framePos = toFramePos(rawX, rawY, selectedNote.layerId, unitBeat);
+    if (!selectedNote || batchEditActive || chainPanelOpen || !selectedNoteId) return null;
     return (
-      <NoteFloatingToolbar
-        /* 切换选中单位时重挂载：丢弃输入框里属于上一个音符的草稿值 */
-        key={selectedNoteId ?? ''}
+      <NoteToolbarHost
+        key={selectedNoteId}
+        chart={chart}
+        selectedNote={selectedNote}
+        selectedNoteId={selectedNoteId}
         viewMode={viewMode}
-        selectedId={selectedNoteId ?? ''}
-        beat={shownBeat}
-        x={framePos.x}
-        y={framePos.y}
-        angle={(child ? child.angle : selectedNote.angle) ?? null}
-        easing={(child ? child.easing : selectedNote.easing) ?? 'default'}
-        inheritedEasing={child ? selectedNote.easing : undefined}
-        color={selectedNote.color || chart.metadata.noteColor || '#00f0ff'}
-        coordLabel={scr ? t('editor.coordScreen') : t('editor.coordBase')}
-        snap={snapSubdivision}
-        minX={scr ? X_MIN : undefined}
-        maxX={scr ? X_MAX : undefined}
-        minY={scr ? Y_MIN : undefined}
-        maxY={scr ? Y_MAX : undefined}
-        onBeat={(v) => patch({ beat: v ?? 0 })}
-        onX={(v) => patch(scr ? toBasePos(v ?? 0, framePos.y, selectedNote.layerId, unitBeat) : { x: roundCoord(v ?? 0) })}
-        onY={(v) => patch(scr ? toBasePos(framePos.x, v ?? 0, selectedNote.layerId, unitBeat) : { y: roundCoord(v ?? 0) })}
-        onAngle={(v) => patch({ angle: v ?? undefined })}
-        onEasing={(v) => patch({ easing: v === 'default' ? undefined : v })}
-        onColor={(v) => handleModifySelected({ color: v })}
-        onDelete={() => {
-          if (child) handleRemoveSlideNode(childIdx);
-          else handleDeleteSelected();
-        }}
-        onMore={() => setChainPanelOpen(true)}
+        coordFrame={coordFrame}
+        snapSubdivision={snapSubdivision}
+        xMin={X_MIN}
+        xMax={X_MAX}
+        yMin={Y_MIN}
+        yMax={Y_MAX}
+        toFramePos={toFramePos}
+        toBasePos={toBasePos}
+        handleModifySelected={handleModifySelected}
+        handlePatchSlideNode={handlePatchSlideNode}
+        handleRemoveSlideNode={handleRemoveSlideNode}
+        handleDeleteSelected={handleDeleteSelected}
+        onOpenMore={() => setChainPanelOpen(true)}
       />
     );
   };
@@ -882,29 +854,36 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
       >
         {/* 标题绝对定位 + 不换行：宽度动画期间不重排；折叠按钮在流内 ml-auto，
          *  展开时随容器变宽滑向右侧（原始设计的正常行为）。 */}
-        <div className="relative flex items-center h-12 p-3 border-b border-white/10 bg-white/[0.03]">
-          {isSidebarExpanded && (
-            <div className="absolute left-3 top-1/2 -translate-y-1/2 flex items-center gap-2 whitespace-nowrap">
-              <div className="w-6 h-6 rounded bg-cyan-500/20 text-cyan-300 flex items-center justify-center font-bold text-xs border border-cyan-400/40">
-                ED
-              </div>
-              <span className="font-bold font-orbitron text-sm tracking-wider text-white/90">
-                {t('editor.editorTitle')}
-              </span>
+        <div className="relative flex items-center h-12 py-3 px-[11px] border-b border-white/10 bg-white/[0.03] shrink-0">
+          <div
+            className={`absolute left-3 top-1/2 -translate-y-1/2 flex items-center gap-2 whitespace-nowrap transition-opacity duration-200 ${
+              isSidebarExpanded ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            }`}
+          >
+            <div className="w-6 h-6 rounded bg-cyan-500/20 text-cyan-300 flex items-center justify-center font-bold text-xs border border-cyan-400/40">
+              ED
             </div>
-          )}
+            <span className="font-bold font-orbitron text-sm tracking-wider text-white/90">
+              {t('editor.editorTitle')}
+            </span>
+          </div>
           <button
             onClick={() => setIsSidebarExpanded(!isSidebarExpanded)}
-            className={`p-1 rounded-lg hover:bg-white/10 text-cyan-300 transition cursor-pointer ${isSidebarExpanded ? 'ml-auto' : 'mx-auto'}`}
+            className="ml-auto p-1 rounded-lg hover:bg-white/10 text-cyan-300 transition cursor-pointer"
             title={isSidebarExpanded ? t('editor.collapseSidebar') : t('editor.expandSidebar')}
           >
             {isSidebarExpanded ? <ChevronLeft size={18} /> : <ChevronRight size={18} />}
           </button>
         </div>
 
-        {/* Vertical Tool Selector when collapsed */}
-        {!isSidebarExpanded && (
-          <div className="flex-1 flex flex-col items-center py-4 gap-4">
+        {/* 主体区：收起态工具栏与展开态滚动区叠放并用透明度/visibility过渡，避免收回时内容瞬间消失 */}
+        <div className="relative flex-1 min-h-0">
+          {/* Vertical Tool Selector when collapsed */}
+          <div
+            className={`absolute inset-0 flex flex-col items-center py-4 gap-4 transition-opacity duration-200 ${
+              isSidebarExpanded ? 'opacity-0 pointer-events-none invisible' : 'opacity-100 delay-100'
+            }`}
+          >
             <div className="text-[9px] font-bold text-cyan-300 font-orbitron uppercase tracking-widest leading-none rotate-90 my-2">
               TOOLS
             </div>
@@ -912,18 +891,18 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
               collapsedToolIcon(t as EditorTool)
             )}
           </div>
-        )}
 
-        {/* 滚动区始终挂载、收起时只做 CSS 隐藏：EditorSectionHost 里的浮窗是
-            createPortal 到 body 的，若这里条件卸载会连浮窗一起消失。 */}
-        <div className={`flex-1 overflow-y-auto p-4 space-y-4 text-xs w-80 shrink-0 ${isSidebarExpanded ? '' : 'hidden'}`}>
+          {/* 滚动区始终挂载、收起时保持 w-80 随外层 overflow-hidden 平滑裁切并淡出 */}
+          <div
+            className={`h-full overflow-y-auto p-4 space-y-4 text-xs w-80 transition-[opacity,visibility] duration-300 ${
+              isSidebarExpanded ? 'opacity-100 visible' : 'opacity-0 invisible pointer-events-none'
+            }`}
+          >
             <EditorSectionHost sectionClass={sectionClass}>
             {/* Beat HUD */}
             <div className="p-3 rounded-xl glass-sub border-white/12" style={{ boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.08)' }}>
               <div className="text-[10px] uppercase font-bold text-white/50">{t('editor.curBeat')}</div>
-              <div className="text-3xl font-black font-orbitron gradient-text bg-gradient-to-r from-cyan-300 to-amber-300">
-                <LiveBeat />
-              </div>
+              <LiveBeatInput onCommitBeat={(b) => onSeekBeat(b, { snap: false })} />
               <div className="flex justify-between items-center text-[11px] text-white/70 mt-1 font-mono">
                 <span>{t('editor.time')}: <LiveTime /></span>
                 <span>{playableCount} {t('editor.notes')}</span>
@@ -1184,6 +1163,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
               {t('editor.exitEditor')}
             </button>
             </EditorSectionHost>
+          </div>
         </div>
       </div>
 
@@ -1199,7 +1179,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
           panelPos={panelPos} onPanelPointerDown={onPanelPointerDown}
           chainPropsOpen={chainPropsOpen} setChainPropsOpen={setChainPropsOpen} setChainPanelOpen={setChainPanelOpen}
           layerList={layerList} coordFrame={coordFrame} setCoordFrame={setCoordFrame}
-          snapSubdivision={snapSubdivision} liveDrag={liveDrag}
+          snapSubdivision={snapSubdivision}
           toFrameX={toFrameX} toFrameY={toFrameY} toBaseX={toBaseX} toBaseY={toBaseY}
           cycleType={cycleType} handleModifySelected={handleModifySelected}
           handleDeleteSelected={handleDeleteSelected} handleRemoveHeadNode={handleRemoveHeadNode}
@@ -1307,6 +1287,91 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
         </div>
       </div>
     </div>
+  );
+};
+
+const NoteToolbarHost: React.FC<{
+  chart: ChartData;
+  selectedNote: NoteData;
+  selectedNoteId: string;
+  viewMode: '3d' | '2d';
+  coordFrame: 'screen' | 'base';
+  snapSubdivision: number;
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+  toFramePos: (bx: number, by: number, layerId: string | undefined, beat: number) => { x: number; y: number };
+  toBasePos: (sx: number, sy: number, layerId: string | undefined, beat: number) => { x: number; y: number };
+  handleModifySelected: (patch: Partial<NoteData>) => void;
+  handlePatchSlideNode: (childIdx: number, patch: Partial<SlideNodeData>) => void;
+  handleRemoveSlideNode: (childIdx: number) => void;
+  handleDeleteSelected: () => void;
+  onOpenMore: () => void;
+}> = ({
+  chart,
+  selectedNote,
+  selectedNoteId,
+  viewMode,
+  coordFrame,
+  snapSubdivision,
+  xMin,
+  xMax,
+  yMin,
+  yMax,
+  toFramePos,
+  toBasePos,
+  handleModifySelected,
+  handlePatchSlideNode,
+  handleRemoveSlideNode,
+  handleDeleteSelected,
+  onOpenMore,
+}) => {
+  const { t } = useI18n();
+  const liveDrag = useLiveDrag();
+  const hashIdx = selectedNoteId.indexOf('#');
+  const childIdx = hashIdx >= 0 ? parseInt(selectedNoteId.slice(hashIdx + 1), 10) - 1 : -1;
+  const child = childIdx >= 0 ? (selectedNote.nodes ?? [])[childIdx] : undefined;
+  const live = liveDrag && liveDrag.id === selectedNoteId ? liveDrag : null;
+  const unitBeat = child ? child.beat : selectedNote.beat;
+  const shownBeat = live && live.beat !== undefined ? live.beat : unitBeat;
+  const rawX = live ? live.x : child ? child.x : selectedNote.x;
+  const rawY = live ? live.y : child ? child.y : selectedNote.y;
+  const patch = (p: Partial<NoteData> | Partial<SlideNodeData>) => {
+    if (child) handlePatchSlideNode(childIdx, p as Partial<SlideNodeData>);
+    else handleModifySelected(p as Partial<NoteData>);
+  };
+  const scr = coordFrame === 'screen';
+  const framePos = toFramePos(rawX, rawY, selectedNote.layerId, unitBeat);
+  return (
+    <NoteFloatingToolbar
+      viewMode={viewMode}
+      selectedId={selectedNoteId}
+      beat={shownBeat}
+      x={framePos.x}
+      y={framePos.y}
+      angle={(child ? child.angle : selectedNote.angle) ?? null}
+      easing={(child ? child.easing : selectedNote.easing) ?? 'default'}
+      inheritedEasing={child ? selectedNote.easing : undefined}
+      color={selectedNote.color || chart.metadata.noteColor || '#00f0ff'}
+      coordLabel={scr ? t('editor.coordScreen') : t('editor.coordBase')}
+      snap={snapSubdivision}
+      minX={scr ? xMin : undefined}
+      maxX={scr ? xMax : undefined}
+      minY={scr ? yMin : undefined}
+      maxY={scr ? yMax : undefined}
+      onBeat={(v) => patch({ beat: v ?? 0 })}
+      onX={(v) => patch(scr ? toBasePos(v ?? 0, framePos.y, selectedNote.layerId, unitBeat) : { x: roundCoord(v ?? 0) })}
+      onY={(v) => patch(scr ? toBasePos(framePos.x, v ?? 0, selectedNote.layerId, unitBeat) : { y: roundCoord(v ?? 0) })}
+      onAngle={(v) => patch({ angle: v ?? undefined })}
+      onEasing={(v) => patch({ easing: v === 'default' ? undefined : v })}
+      onColor={(v) => handleModifySelected({ color: v })}
+      onDelete={() => {
+        if (child) handleRemoveSlideNode(childIdx);
+        else handleDeleteSelected();
+      }}
+      onMore={onOpenMore}
+    />
   );
 };
 

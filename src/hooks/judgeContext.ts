@@ -151,4 +151,6 @@ export interface JudgeSystemContext {
   pointerAtDepth: (x: number, y: number, z: number) => { x: number; y: number };
   /** 音符（或 slide 子节点）在指定时间的深度 z，按所属图层时间轴计算。 */
   noteDepthAt: (note: PreparedNote, timeSec: number) => number;
+  /** 判断给定深度 z 是否在编辑器 3D 拾取范围内（与时间平面选择模式最远平面一致）。 */
+  isDepthInPickRange?: (z: number) => boolean;
 }

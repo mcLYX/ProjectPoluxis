@@ -89,6 +89,84 @@ export function NumField({
   );
 }
 
+/**
+ * 节流颜色选择器：原生 <input type="color"> 在系统调色盘拖动时会按帧率连续触发 onChange，
+ * 若直接写 chart 会引发每帧重算密度图与整棵编辑器树。此处本地即时回显，对外按 throttleMs
+ * 节流提交，并在失焦/卸载时 flush 最终值，双击清空时同步取消待发定时器。
+ */
+export function ColorField({
+  value,
+  onChange,
+  onDoubleClick,
+  onBlur,
+  throttleMs = 90,
+  ...rest
+}: Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type' | 'value' | 'onChange'> & {
+  value: string;
+  onChange: (hex: string) => void;
+  throttleMs?: number;
+}) {
+  const [local, setLocal] = useState(value);
+  const lastEmitRef = useRef(0);
+  const timerRef = useRef<number | null>(null);
+  const pendingRef = useRef<string | null>(null);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
+  useEffect(() => {
+    if (pendingRef.current === null) setLocal(value);
+  }, [value]);
+
+  const flush = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const next = pendingRef.current;
+    if (next !== null) {
+      pendingRef.current = null;
+      lastEmitRef.current = performance.now();
+      onChangeRef.current(next);
+    }
+  };
+
+  useEffect(() => () => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+  }, []);
+
+  return (
+    <input
+      {...rest}
+      type="color"
+      value={local}
+      onChange={(e) => {
+        const next = e.target.value;
+        setLocal(next);
+        pendingRef.current = next;
+        const now = performance.now();
+        const elapsed = now - lastEmitRef.current;
+        if (elapsed >= throttleMs) {
+          flush();
+        } else if (timerRef.current === null) {
+          timerRef.current = window.setTimeout(flush, throttleMs - elapsed);
+        }
+      }}
+      onBlur={(e) => {
+        flush();
+        onBlur?.(e);
+      }}
+      onDoubleClick={(e) => {
+        if (timerRef.current !== null) {
+          window.clearTimeout(timerRef.current);
+          timerRef.current = null;
+        }
+        pendingRef.current = null;
+        onDoubleClick?.(e);
+      }}
+    />
+  );
+}
+
 export const SNAP_CHOICES: Array<{ label: string; val: number }> = [
   { label: '1/1', val: 1 },
   { label: '1/2', val: 0.5 },
@@ -156,6 +234,77 @@ export function AngleEasingRow({
 export const LiveBeat: React.FC<{ decimals?: number }> = ({ decimals = 2 }) => {
   const { beat } = usePlayhead();
   return <>{beat.toFixed(decimals)}</>;
+};
+
+export const LiveBeatInput: React.FC<{
+  decimals?: number;
+  onCommitBeat: (beat: number) => void;
+  title?: string;
+}> = ({ decimals = 2, onCommitBeat, title }) => {
+  const { beat } = usePlayhead();
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const startEdit = () => {
+    setDraft(beat.toFixed(decimals));
+    setEditing(true);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    });
+  };
+
+  const commit = () => {
+    const raw = draft.replace(',', '.').trim();
+    const parsed = Number(raw);
+    setEditing(false);
+    if (raw !== '' && Number.isFinite(parsed)) {
+      const clamped = Math.max(0, parsed);
+      if (Math.abs(clamped - beat) > 1e-4) {
+        onCommitBeat(clamped);
+      }
+    }
+  };
+
+  if (editing) {
+    return (
+      <input
+        ref={inputRef}
+        type="text"
+        inputMode="decimal"
+        autoComplete="off"
+        spellCheck={false}
+        value={draft}
+        onChange={(e) => {
+          const raw = e.target.value.replace(',', '.');
+          if (raw === '' || /^\d*\.?\d*$/.test(raw)) setDraft(raw);
+        }}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+            e.preventDefault();
+            e.currentTarget.blur();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            setEditing(false);
+          }
+        }}
+        className="w-full bg-white/[0.08] border border-cyan-400/60 rounded-lg px-2 py-0.5 text-2xl font-black font-orbitron text-cyan-200 outline-none"
+      />
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={startEdit}
+      title={title}
+      className="w-full text-left text-3xl font-black font-orbitron gradient-text bg-gradient-to-r from-cyan-300 to-amber-300 cursor-text rounded hover:bg-white/[0.04] transition-colors"
+    >
+      {beat.toFixed(decimals)}
+    </button>
+  );
 };
 
 export const LiveTime: React.FC<{ decimals?: number }> = ({ decimals = 3 }) => {

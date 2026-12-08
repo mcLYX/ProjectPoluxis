@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Sliders, Volume2, Focus, Eye, Maximize2, X, Zap, Languages, Globe, Info, Palette, Brush,
-  User, Upload, Trash2, LogIn, LogOut, Gauge, Gamepad2, Monitor, HardDrive, Sparkles, AlertTriangle,
+  User, Upload, Trash2, LogIn, LogOut, Gauge, Gamepad2, Monitor, HardDrive, Sparkles,
 } from 'lucide-react';
 import type { QualityMode } from '../types/game';
 import { useI18n, LANGS } from '../i18n';
@@ -26,7 +26,7 @@ import {
 } from '../utils/judgeOffset';
 // 失焦后暂停开关：模块级 focusPause store（与 answerSound/judgeOffset 同范式），默认勾选。
 import { setFocusPauseEnabled, useFocusPause } from '../utils/focusPause';
-import { BG_THEMES, setBgTheme, useBgTheme } from '../stores/themeStore';
+import { ThemePickerContent } from './ThemePickerContent';
 
 /** 自定义档位下的单项开关（抗锯齿 / Bloom / 粒子）。 */
 const QualityToggle: React.FC<{ label: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }> = ({
@@ -134,7 +134,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const { t, lang, setLang } = useI18n();
   const useAnswerSoundFlag = useAnswerSound();
   const judgeOffsetMs = useJudgeOffsetMs();
-  const selectedThemeId = useBgTheme();
   const focusPauseFlag = useFocusPause();
   /* 默认落在「游戏」页：这里放的是每次上手都要动的那几项（延迟调整 / 流速 /
      判定辅助）。玩家打开设置的第一需求通常不在图形页。 */
@@ -480,80 +479,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     </div>
   );
 
-  const themeGroups: ReadonlyArray<{
-    id: (typeof BG_THEMES)[number]['group'];
-    labelKey: string;
-  }> = [
-    { id: 'default', labelKey: 'settings.theme.group.default' },
-    { id: 'neon-cyberspace', labelKey: 'settings.theme.group.neonCyberspace' },
-    { id: 'nebula-drift', labelKey: 'settings.theme.group.nebulaDrift' },
-    { id: 'cinder-to-crystal', labelKey: 'settings.theme.group.cinderToCrystal' },
-  ];
-
-  const themeContent = (
-    <div className="space-y-4">
-      <section className="space-y-3">
-        <div className="flex items-center gap-2 text-sm font-bold text-cyan-300">
-          <Sparkles size={16} /> {t('settings.theme.title')}
-        </div>
-        {!quality.customDynamicBackground && (
-          <div className="flex items-start gap-2 rounded-lg border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-[11px] leading-relaxed text-amber-200">
-            <AlertTriangle size={14} className="mt-px shrink-0" />
-            <span>{t('settings.theme.dynamicBackgroundOffWarning')}</span>
-          </div>
-        )}
-        {themeGroups.map((grp) => {
-          const items = BG_THEMES.filter((th) => th.group === grp.id);
-          if (items.length === 0) return null;
-          return (
-            <div key={grp.id} className="space-y-1.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-white/45 px-0.5">
-                {t(grp.labelKey)}
-              </div>
-              <div className="grid grid-cols-1 gap-1.5">
-                {items.map((theme) => {
-                  const isSelected = selectedThemeId === theme.id;
-                  const [c1, c2] = theme.swatch;
-                  return (
-                    <button
-                      key={theme.id}
-                      type="button"
-                      onClick={() => setBgTheme(theme.id)}
-                      className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-all cursor-pointer ${
-                        isSelected
-                          ? 'border-cyan-400 bg-cyan-400/12 shadow-md shadow-cyan-500/20'
-                          : 'border-white/10 bg-white/5 hover:border-white/20 hover:bg-white/[0.08]'
-                      }`}
-                    >
-                      <div
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/15"
-                        style={{
-                          background: `linear-gradient(135deg, ${c1}55 0%, ${c2}55 100%)`,
-                          boxShadow: isSelected ? `0 0 12px ${c1}55` : undefined,
-                        }}
-                      >
-                        <Sparkles size={15} style={{ color: c1 }} />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-xs font-semibold text-slate-100">{t(theme.nameKey)}</div>
-                        <div
-                          className="line-clamp-2 text-[11px] leading-snug text-slate-400"
-                          title={t(theme.descKey)}
-                        >
-                          {t(theme.descKey)}
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          );
-        })}
-        <p className="text-[11px] text-white/50 leading-relaxed">{t('settings.theme.hint')}</p>
-      </section>
-    </div>
-  );
+  const themeContent = <ThemePickerContent />;
 
   const skinContent = (
     <div className="space-y-5">

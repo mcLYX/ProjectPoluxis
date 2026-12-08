@@ -119,7 +119,6 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
   const marqueeModeRef = useRef<MarqueeMode>(marqueeMode);
 
   const dragLiveRef = useRef<LiveNotePos | null>(null);
-  const lastCommitRef = useRef(0);
   const commitMove = useCallback(() => {
     const m = dragLiveRef.current;
     if (m) onMoveRef.current(m.id, m.x, m.y, m.beat);
@@ -264,7 +263,6 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = ({
     onMoveNotesRef,
     dragRef,
     dragLiveRef,
-    lastCommitRef,
     marqueeRectRef,
     marqueeAnchorRef,
     marqueePointerRef,

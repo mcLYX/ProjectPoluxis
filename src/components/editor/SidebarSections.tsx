@@ -25,7 +25,7 @@ import { cssVars, hudAccentVars } from '../../utils/style';
 import { TEXT_SAFETY_SCENES } from '../../utils/textSafety';
 import { SafeTextArea, SafeTextInput } from '../SafeTextInput';
 import type { BatchSelection, EditorTool } from './types';
-import { LiveBeat, LiveBeatGate, NumField } from './EditorControls';
+import { LiveBeat, LiveBeatGate, NumField, ColorField } from './EditorControls';
 import { EventRow } from './EventRow';
 import { BeatGuideToggle, TimePlaneToggle } from './TimePlaneWidgets';
 import type { CheckIssue, OffsetIssue } from './chartIntegrity';
@@ -450,10 +450,10 @@ export const MetadataSectionBody: React.FC<{
       <div><label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fDifficulty')}</label><SafeTextInput type="text" value={chart.metadata.difficulty} scene={TEXT_SAFETY_SCENES.chartDifficulty} label={t('editor.fDifficulty')} onChange={(v) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, difficulty: v } })} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200" /></div>
       <div><label className="text-[10px] text-white/50 block mb-0.5">{t('editor.fCover')}</label><SafeTextInput type="text" value={chart.metadata.jacket || ''} scene={TEXT_SAFETY_SCENES.chartTitle} label={t('editor.fCover')} onChange={(v) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, jacket: v || undefined } })} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200" /></div>
       <div className="grid grid-cols-2 gap-2">
-        <label className="text-[10px] text-white/50">{t('editor.fNoteColor')}<input type="color" value={chart.metadata.noteColor || '#00f0ff'} onChange={(e) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, noteColor: e.target.value } })} className="mt-1 w-full h-8 bg-transparent cursor-pointer" /></label>
-        <label className="text-[10px] text-white/50">{t('editor.fAccent')}<input type="color" value={chart.metadata.bgScheme.accentColor || '#00f0ff'} onChange={(e) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, bgScheme: { ...chart.metadata.bgScheme, accentColor: e.target.value } } })} className="mt-1 w-full h-8 bg-transparent cursor-pointer" /></label>
-        <label className="text-[10px] text-white/50">{t('editor.fBgStart')}<input type="color" value={chart.metadata.bgScheme.gradientStart || '#050c1e'} onChange={(e) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, bgScheme: { ...chart.metadata.bgScheme, gradientStart: e.target.value } } })} className="mt-1 w-full h-8 bg-transparent cursor-pointer" /></label>
-        <label className="text-[10px] text-white/50">{t('editor.fBgEnd')}<input type="color" value={chart.metadata.bgScheme.gradientEnd || '#1b072c'} onChange={(e) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, bgScheme: { ...chart.metadata.bgScheme, gradientEnd: e.target.value } } })} className="mt-1 w-full h-8 bg-transparent cursor-pointer" /></label>
+        <label className="text-[10px] text-white/50">{t('editor.fNoteColor')}<ColorField value={chart.metadata.noteColor || '#00f0ff'} onChange={(c) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, noteColor: c } })} className="mt-1 w-full h-8 bg-transparent cursor-pointer" /></label>
+        <label className="text-[10px] text-white/50">{t('editor.fAccent')}<ColorField value={chart.metadata.bgScheme.accentColor || '#00f0ff'} onChange={(c) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, bgScheme: { ...chart.metadata.bgScheme, accentColor: c } } })} className="mt-1 w-full h-8 bg-transparent cursor-pointer" /></label>
+        <label className="text-[10px] text-white/50">{t('editor.fBgStart')}<ColorField value={chart.metadata.bgScheme.gradientStart || '#050c1e'} onChange={(c) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, bgScheme: { ...chart.metadata.bgScheme, gradientStart: c } } })} className="mt-1 w-full h-8 bg-transparent cursor-pointer" /></label>
+        <label className="text-[10px] text-white/50">{t('editor.fBgEnd')}<ColorField value={chart.metadata.bgScheme.gradientEnd || '#1b072c'} onChange={(c) => onUpdateChart({ ...chart, metadata: { ...chart.metadata, bgScheme: { ...chart.metadata.bgScheme, gradientEnd: c } } })} className="mt-1 w-full h-8 bg-transparent cursor-pointer" /></label>
       </div>
       {/* 背景媒体（图片/视频）不再属于谱面：由歌曲目录约定文件
          （bg.jpg / bga.mp4）提供，随歌曲走，便于打包分享与离线游玩。 */}

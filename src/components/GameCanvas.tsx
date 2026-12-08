@@ -49,6 +49,7 @@ import {
   type SlideMeshSet,
 } from '../renderers/three/canvasHelpers';
 import {
+  TIME_PLANE_MIN_SCALE,
   computeTimePlaneFrame as computeTimePlaneFrameHelper,
   updateBeatGuide as updateBeatGuideHelper,
   updateTimePlanePreview as updateTimePlanePreviewHelper,
@@ -594,7 +595,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   const eventByIdRef = useRef<Map<string, ResolvedEvent>>(new Map());
   const retireNoteMeshes = (note: PreparedNote) =>
     retireNoteMeshesHelper(note, noteMeshesRef.current, slideMeshesRef.current);
-  const { rebuildEventState, resetPlayState, handleEvent, dispatchNoteTrigger } = createPlayStateController({
+  const { rebuildEventState, resetPlayState, syncEditorChartState, handleEvent, dispatchNoteTrigger } = createPlayStateController({
     eventsRef, nextEventIdxRef, currentTextRef, currentNoteColorRef, currentBgRef,
     noteMeshesRef, slideMeshesRef, activeBurstsRef, judgedNotesRef, songEndedRef,
     resolvedRef, lastWindowRef, totalNotesRef, lastNoteTimeRef, maxSlideSpanRef,
@@ -683,12 +684,26 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     eventByIdRef.current = m;
   }, [chart, chartRuntime]);
 
+  const prevSessionRef = useRef<{ playSession: number; isEditorMode: boolean } | null>(null);
   const resetPlayStateRef = useRef(resetPlayState);
   resetPlayStateRef.current = resetPlayState;
+  const syncEditorChartStateRef = useRef(syncEditorChartState);
+  syncEditorChartStateRef.current = syncEditorChartState;
   useEffect(() => {
+    const prev = prevSessionRef.current;
+    const isEditorEditOnly =
+      isEditorMode &&
+      prev !== null &&
+      prev.isEditorMode === true &&
+      prev.playSession === playSession;
+    prevSessionRef.current = { playSession, isEditorMode };
+    if (isEditorEditOnly) {
+      syncEditorChartStateRef.current(noteIndexRef.current);
+      return;
+    }
     resetPlayStateRef.current();
     firstFrameReportedRef.current = false; // 新的一局：重新等待首帧上报
-  }, [playSession, chart]);
+  }, [playSession, chart, isEditorMode]);
 
   // 返回菜单 / 结算（非 暂停、非编辑器）时保留最后一帧场景状态作为静态背景。
   // 不在这里 reset：新一局会在 playSession/chart 变化时清场。
@@ -777,7 +792,40 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       tick, resetPlayState,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chart.metadata.bgScheme.accentColor, chart.metadata.bgScheme.gradientStart, chart.metadata.bgScheme.gradientEnd, chart.metadata.noteColor, chart.metadata.synthScoreId, chart.metadata.effectToggles?.bloom, chart.metadata.effectToggles?.dynamicBackground, chart.metadata.effectToggles?.gridLines, chart.metadata.effectToggles?.projection, antialias, renderScale, allowBloom, allowDynamicBackground, allowDynamicLighting, allowHitEffects, bgTheme, disableExtraContent, hasAuthoredBg, hasCustomAudio, songId, vpKey]);
+  }, [chart.metadata.synthScoreId, chart.metadata.effectToggles?.bloom, chart.metadata.effectToggles?.dynamicBackground, chart.metadata.effectToggles?.gridLines, chart.metadata.effectToggles?.projection, antialias, renderScale, allowBloom, allowDynamicBackground, allowDynamicLighting, allowHitEffects, bgTheme, disableExtraContent, hasAuthoredBg, hasCustomAudio, songId, vpKey]);
+
+  // 配色热更新（accentColor / gradientStart / gradientEnd / noteColor）：
+  // 不重建 WebGL 场景，仅原地更新隧道线框、粒子颜色、StageBg 调色板与环境背景。
+  const bgSchemeAccent = chart.metadata.bgScheme.accentColor;
+  const bgSchemeStart = chart.metadata.bgScheme.gradientStart;
+  const bgSchemeEnd = chart.metadata.bgScheme.gradientEnd;
+  useEffect(() => {
+    const accentHex = bgSchemeAccent || '#00f0ff';
+    const tunnel = groupsRef.current?.gameplay.getObjectByName('tunnel-grid');
+    if (tunnel) {
+      tunnel.traverse((obj: THREE.Object3D) => {
+        if (obj instanceof THREE.Line) {
+          const mat = obj.material;
+          if (mat instanceof THREE.LineBasicMaterial && mat.userData.isTunnelGrid) {
+            mat.color.set(accentHex);
+          }
+        }
+      });
+    }
+    const pf = particleFieldRef.current;
+    if (pf && pf.material instanceof THREE.PointsMaterial) {
+      pf.material.color.set(accentHex);
+    }
+    stageBgControllerRef.current?.setChartScheme?.({
+      gradientStart: bgSchemeStart,
+      gradientEnd: bgSchemeEnd,
+      accentColor: bgSchemeAccent,
+    });
+    if (!currentBgRef.current) {
+      resetAmbientBg();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bgSchemeAccent, bgSchemeStart, bgSchemeEnd]);
 
   // ====== Quick-Create time/beat helpers =========================================
   /** Chart-clock timestamp -> beat, via the shared inverse in beatTime.ts.
@@ -960,6 +1008,11 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     getEffectivePos: effectivePos,
     pointerAtDepth,
     noteDepthAt,
+    isDepthInPickRange: (z: number) => {
+      const camZ = cameraRef.current?.position.z ?? 0;
+      const depth = camZ - z;
+      return depth > 0.05 && camZ / depth >= TIME_PLANE_MIN_SCALE;
+    },
     dispatchNoteTrigger,
     getLandingPos: (n: PreparedNote, childIdx?: number) => {
       // PreparedNote 本体不会被嵌入偏移（嵌入只发生在 getAllNodes 的缓存副本里），

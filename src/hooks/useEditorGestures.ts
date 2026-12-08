@@ -71,16 +71,20 @@ export const useEditorGestures = (ctx: JudgeSystemContext, commitJudgement: Comm
           }];
 
       for (const c of candidates) {
+        const planeZ = ctx.noteDepthAt(n, c.timeSec);
         if (placeBeat !== null) {
           // 两边都按放置函数的 3 位小数口径规整后比较，避免 0.333… / 0.333 判不等。
           if (Math.abs(normalizePlaceBeat(c.beat) - placeBeat) > 1e-9) continue;
-        } else if (c.beat < curBeat - 0.1 || c.beat > curBeat + 0.5) {
-          // 选择工具：不能误选已经过去的音符，也不选太远的未来音符。
+        } else if (
+          c.beat < curBeat - 0.1 ||
+          (ctx.isDepthInPickRange ? !ctx.isDepthInPickRange(planeZ) : c.beat > curBeat + 0.5)
+        ) {
+          // 选择工具：不误选已过去的音符；最远范围与时间平面选择模式的最远平面保持一致。
           continue;
         }
         // 把「z=0 判定面上的指针」沿相机射线重映射到该音符所在平面，得到
         // 画面上真正与指针对齐的世界坐标，再与音符合成后位置比较。
-        const atNotePlane = ctx.pointerAtDepth(px, py, ctx.noteDepthAt(n, c.timeSec));
+        const atNotePlane = ctx.pointerAtDepth(px, py, planeZ);
         const d = Math.hypot(atNotePlane.x - c.x, atNotePlane.y - c.y);
         if (d < c.r && d < bestDist) { clickedId = c.id; bestDist = d; }
       }

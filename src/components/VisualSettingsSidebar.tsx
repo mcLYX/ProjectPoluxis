@@ -8,6 +8,7 @@ import {
   Music,
   Palette,
   Sliders,
+  Sparkles,
   Volume2,
   Zap,
 } from 'lucide-react';
@@ -29,6 +30,7 @@ import {
   useJudgeOffsetMs,
 } from '../utils/judgeOffset';
 import SkinManager from './SkinManager';
+import { ThemePickerContent } from './ThemePickerContent';
 import { CalibrationFlow, type CalibrationStep } from '../tutorial/CalibrationFlow';
 
 export interface VisualSettingsSidebarProps {
@@ -77,7 +79,7 @@ export interface VisualSettingsSidebarProps {
   onWizardClearDts: () => void;
 }
 
-type SectionKey = 'game' | 'skin' | 'graphics' | 'sound';
+type SectionKey = 'game' | 'theme' | 'skin' | 'graphics' | 'sound';
 
 const CompactToggle: React.FC<{
   label: string;
@@ -123,6 +125,7 @@ export const VisualSettingsSidebar: React.FC<VisualSettingsSidebarProps> = (p) =
   const [isSidebarExpanded, setIsSidebarExpanded] = useState(true);
   const [sectionOpen, setSectionOpen] = useState<Record<SectionKey, boolean>>({
     game: true,
+    theme: false,
     skin: false,
     graphics: false,
     sound: false,
@@ -649,7 +652,22 @@ export const VisualSettingsSidebar: React.FC<VisualSettingsSidebarProps> = (p) =
             )}
           </div>
 
-          {/* 4. Audio */}
+          {/* 4. Theme */}
+          <div className={sectionClass}>
+            <button type="button" onClick={() => toggleSection('theme')} className={sectionHeaderClass}>
+              <span className="flex items-center gap-1.5">
+                <Sparkles size={13} className="text-cyan-300" /> {t('settings.tab.theme')}
+              </span>
+              <span className="text-cyan-300/80">{sectionOpen.theme ? '−' : '+'}</span>
+            </button>
+            {sectionOpen.theme && (
+              <div className="px-3 pb-3 pt-2 border-t border-white/10">
+                <ThemePickerContent compact />
+              </div>
+            )}
+          </div>
+
+          {/* 5. Audio */}
           <div className={sectionClass}>
             <button type="button" onClick={() => toggleSection('sound')} className={sectionHeaderClass}>
               <span className="flex items-center gap-1.5">

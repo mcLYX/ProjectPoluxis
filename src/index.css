@@ -282,6 +282,13 @@ html, body {
   transform: translateZ(0);
 }
 
+/* 玻璃容器内部不再叠加第二层 backdrop-filter，保留半透明纯色底与边框阴影，
+   视觉几乎等价，同时消除嵌套高斯模糊带来的合成器开销。 */
+:is(.editor-sidebar-glass, .glass-panel, .glass-panel-strong) :is(.glass-btn, .glass-btn-primary, .glass-panel, .glass-panel-strong) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
 /* 引擎完全不支持 backdrop-filter 时（老 Android WebView / 旧内核），把玻璃底
    烘焙得更实：此时退化成"深色半透明面板"而不是"几乎透明"，可读性优先。
    支持模糊的引擎（含现代 Android WebView / Chromium）走上面的轻量底，保持

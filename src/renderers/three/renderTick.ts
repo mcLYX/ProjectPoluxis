@@ -469,7 +469,9 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
             });
             for (const u of shifted) {
               liveMoveResolvedNote(noteIndexRef.current, u.id, u.x, u.y);
-              liveDragStore.set({ id: u.id, x: u.x, y: u.y });
+              if (u.id === multiGrabId) {
+                liveDragStore.set({ id: u.id, x: u.x, y: u.y });
+              }
             }
             multiDragPositionsRef.current = shifted;
           } else {

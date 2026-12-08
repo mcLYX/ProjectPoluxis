@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChartData } from '../types/game';
 import { buildChartDensity } from '../utils/chartDensity';
-import { usePlayhead } from '../stores/playheadStore';
+import { playheadStore } from '../stores/playheadStore';
 import { useI18n } from '../i18n';
 
 /**
@@ -14,9 +14,9 @@ import { useI18n } from '../i18n';
  * ## 性能
  * 直方图与播放无关，**只有播放头在动**：
  *  - 柱体只在 (chart, maxBeat, 桶数, 尺寸, dpr) 变化时重算并重绘到**离屏 canvas**；
- *  - 每帧只做 clearRect + drawImage(离屏) + 文字/竖线 → 每帧 O(1)。
+ *  - 播放头通过 `playheadStore.subscribe` 命令式重绘（像素或显示数字变化时才画），
+ *    完全不触发 React 重渲染，静止时 0 重绘。
  * 桶数由容器宽度经 ResizeObserver 决定（48~192），宽度不变则不重算。
- * 播放头经 usePlayhead 订阅（~30fps），不触发编辑器本体重渲染。
  */
 
 const BAR_H = 30;
@@ -48,7 +48,7 @@ interface EditorHeatScrubberProps {
   onSeek: (beat: number) => void;
 }
 
-export const EditorHeatScrubber: React.FC<EditorHeatScrubberProps> = ({
+export const EditorHeatScrubber: React.FC<EditorHeatScrubberProps> = React.memo(({
   chart,
   maxBeat,
   snapSubdivision,
@@ -59,7 +59,6 @@ export const EditorHeatScrubber: React.FC<EditorHeatScrubberProps> = ({
   const offRef = useRef<HTMLCanvasElement | null>(null);
   const draggingRef = useRef(false);
   const [size, setSize] = useState({ w: 0, h: BAR_H });
-  const { beat } = usePlayhead();
   const { t } = useI18n();
 
   useEffect(() => {
@@ -89,6 +88,9 @@ export const EditorHeatScrubber: React.FC<EditorHeatScrubberProps> = ({
   );
 
   const dpr = Math.min(2, typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1);
+  const layoutRef = useRef({ w: size.w, h: size.h, maxBeat, dpr });
+  layoutRef.current = { w: size.w, h: size.h, maxBeat, dpr };
+  const lastDrawKeyRef = useRef('');
 
   /** 把堆叠柱画进离屏 canvas（缓存层）。 */
   const renderBars = () => {
@@ -146,22 +148,30 @@ export const EditorHeatScrubber: React.FC<EditorHeatScrubberProps> = ({
     }
   };
 
-  /** 每帧合成：离屏柱体 + 条内文字 + 播放头。 */
-  const draw = () => {
+  /** 按需合成：离屏柱体 + 条内文字 + 播放头。 */
+  const draw = useCallback((force = false) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const cssW = size.w;
-    const cssH = size.h;
+    const { w: cssW, h: cssH, maxBeat: curMaxBeat, dpr: curDpr } = layoutRef.current;
     if (cssW <= 0 || cssH <= 0) return;
-    const pw = Math.max(1, Math.round(cssW * dpr));
-    const ph = Math.max(1, Math.round(cssH * dpr));
+
+    const curBeat = playheadStore.getSnapshot().beat;
+    const span = curMaxBeat > 0 ? curMaxBeat : 1;
+    const px = Math.max(0, Math.min(cssW, (curBeat / span) * cssW));
+    const beatLabel = curBeat.toFixed(2);
+    const drawKey = `${cssW}|${cssH}|${curMaxBeat}|${curDpr}|${beatLabel}|${Math.round(px * curDpr)}`;
+    if (!force && lastDrawKeyRef.current === drawKey) return;
+    lastDrawKeyRef.current = drawKey;
+
+    const pw = Math.max(1, Math.round(cssW * curDpr));
+    const ph = Math.max(1, Math.round(cssH * curDpr));
     if (canvas.width !== pw || canvas.height !== ph) {
       canvas.width = pw;
       canvas.height = ph;
     }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setTransform(curDpr, 0, 0, curDpr, 0, 0);
     ctx.clearRect(0, 0, cssW, cssH);
 
     // 热度柱常驻半透明。
@@ -174,13 +184,11 @@ export const EditorHeatScrubber: React.FC<EditorHeatScrubberProps> = ({
 
     // ---- 条内文字：左=当前拍，右=总长（去掉暗底，改用阴影保证可读）----
     ctx.font = FONT;
-    const span = maxBeat > 0 ? maxBeat : 1;
     const cy = cssH / 2;
-    drawShadowText(ctx, `Beat ${beat.toFixed(2)}`, 6, cy, ACCENT, 'left');
+    drawShadowText(ctx, `Beat ${beatLabel}`, 6, cy, ACCENT, 'left');
     drawShadowText(ctx, span.toFixed(2), cssW - 6, cy, 'rgba(255,255,255,0.9)', 'right');
 
     // ---- 播放头 ----
-    const px = Math.max(0, Math.min(cssW, (beat / span) * cssW));
     ctx.save();
     ctx.strokeStyle = ACCENT;
     ctx.lineWidth = 2;
@@ -201,19 +209,19 @@ export const EditorHeatScrubber: React.FC<EditorHeatScrubberProps> = ({
     ctx.closePath();
     ctx.fill();
     ctx.restore();
-  };
+  }, []);
 
-  // 柱体缓存：谱面 / 尺寸 / 桶数变化时才重绘离屏层。
+  // 柱体缓存：谱面 / 尺寸 / 桶数变化时才重绘离屏层，并强制刷新前景合成。
   useEffect(() => {
     renderBars();
-    draw();
+    draw(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [density, size.w, size.h, dpr]);
+  }, [density, size.w, size.h, dpr, maxBeat, draw]);
 
-  // 播放头：每次渲染（beat 更新）重绘薄层。
-  useEffect(() => {
-    draw();
-  });
+  // 播放头：命令式订阅 playheadStore，完全不走 React 重渲染。
+  useEffect(() => playheadStore.subscribe(() => {
+    draw(false);
+  }), [draw]);
 
   const beatFromClientX = (clientX: number): number => {
     const el = canvasRef.current;
@@ -256,7 +264,7 @@ export const EditorHeatScrubber: React.FC<EditorHeatScrubberProps> = ({
       />
     </div>
   );
-};
+});
 
 /** 阴影文字：去掉暗色底衬，改用「黑色描边 + 投影」保证可读。
  *  纯黑投影在深色底上看不见，故先以黑色描边（硬阴影轮廓）勾边，

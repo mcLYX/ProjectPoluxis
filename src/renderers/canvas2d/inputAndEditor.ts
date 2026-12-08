@@ -422,7 +422,9 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
             });
             for (const u of shifted) {
               liveMoveResolvedNote2D(u.id, u.x, u.y);
-              liveDragStore.set({ id: u.id, x: u.x, y: u.y });
+              if (u.id === editorMultiDragGrabId) {
+                liveDragStore.set({ id: u.id, x: u.x, y: u.y });
+              }
             }
             editorMultiDragPositions = shifted;
           } else {

@@ -151,6 +151,11 @@ export interface StageBgController {
     count: number,
     shapes?: readonly THREE.Vector4[],
   ) => void;
+  setChartScheme?: (scheme: {
+    gradientStart?: string;
+    gradientEnd?: string;
+    accentColor?: string;
+  }) => void;
   dispose: () => void;
 }
 

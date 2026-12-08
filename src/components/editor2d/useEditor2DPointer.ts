@@ -41,7 +41,6 @@ export interface UseEditor2DPointerParams {
   onMoveNotesRef: React.RefObject<(positions: Array<{ id: string; x: number; y: number; beat: number }>) => void>;
   dragRef: React.RefObject<DragState | null>;
   dragLiveRef: React.RefObject<LiveNotePos | null>;
-  lastCommitRef: React.RefObject<number>;
   marqueeRectRef: React.RefObject<MarqueeRect | null>;
   marqueeAnchorRef: React.RefObject<MarqueeAnchor | null>;
   marqueePointerRef: React.RefObject<MarqueePointer | null>;
@@ -72,7 +71,6 @@ export function useEditor2DPointer(p: UseEditor2DPointerParams) {
     onMoveNotesRef,
     dragRef,
     dragLiveRef,
-    lastCommitRef,
     marqueeRectRef,
     marqueeAnchorRef,
     marqueePointerRef,
@@ -171,9 +169,8 @@ export function useEditor2DPointer(p: UseEditor2DPointerParams) {
               offBeat: t - hitSec, offX: worldX - hit.x, y0: hit.y, moved: false,
               multiSnapshot: snapshot, multiGrabId: hit.id, multiGrabBaseId: hit.id,
             };
-            for (const s of snapshot) {
-              liveDragStore.set({ id: s.id, x: s.x, y: s.y, beat: s.beat });
-            }
+            const grabPos = snapshot.find((s) => s.id === hit.id) ?? snapshot[0];
+            if (grabPos) liveDragStore.set({ id: grabPos.id, x: grabPos.x, y: grabPos.y, beat: grabPos.beat });
           } else {
             onSelectRef.current(hit.id);
           }
@@ -277,11 +274,6 @@ export function useEditor2DPointer(p: UseEditor2DPointerParams) {
         drag.moved = true;
         dragLiveRef.current = { id: drag.id, x: bx, y: by, beat: placeBeat };
         liveDragStore.set({ id: drag.id, x: bx, y: by, beat: placeBeat });
-        const now = performance.now();
-        if (now - lastCommitRef.current > 90) {
-          lastCommitRef.current = now;
-          commitMove();
-        }
       }
       return;
     }
@@ -316,8 +308,9 @@ export function useEditor2DPointer(p: UseEditor2DPointerParams) {
         liveMap.set(s.id, { x: roundCoord(basePos.x), y: roundCoord(basePos.y), beat: nb });
       }
       multiLiveRef.current = liveMap;
-      for (const [id, pos] of liveMap) {
-        liveDragStore.set({ id, x: pos.x, y: pos.y, beat: pos.beat });
+      const grabPos = drag.multiGrabId ? liveMap.get(drag.multiGrabId) : undefined;
+      if (grabPos && drag.multiGrabId) {
+        liveDragStore.set({ id: drag.multiGrabId, x: grabPos.x, y: grabPos.y, beat: grabPos.beat });
       }
       return;
     }
@@ -334,11 +327,6 @@ export function useEditor2DPointer(p: UseEditor2DPointerParams) {
     drag.moved = true;
     dragLiveRef.current = { id: drag.id, x, y, beat };
     liveDragStore.set({ id: drag.id, x, y, beat });
-    const now = performance.now();
-    if (now - lastCommitRef.current > 90) {
-      lastCommitRef.current = now;
-      commitMove();
-    }
   };
 
   const onPointerUp = (e: React.PointerEvent) => {

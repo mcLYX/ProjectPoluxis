@@ -58,7 +58,7 @@ export function createStageBgController(
 
   const fog = createStageFogUniforms();
   const lights = createStageLightUniforms();
-  const accentColor = chart.metadata.bgScheme?.accentColor;
+  let accentColor = chart.metadata.bgScheme?.accentColor;
   const adaptivePalette = deriveAdaptivePaletteFromBackground(
     chart.metadata.bgScheme?.gradientStart,
     chart.metadata.bgScheme?.gradientEnd,
@@ -269,6 +269,29 @@ export function createStageBgController(
     playing: false,
   });
 
+  function setChartScheme(scheme: {
+    gradientStart?: string;
+    gradientEnd?: string;
+    accentColor?: string;
+  }): void {
+    accentColor = scheme.accentColor ?? accentColor;
+    const gs = scheme.gradientStart ?? '#050c1e';
+    const ge = scheme.gradientEnd ?? '#0c182c';
+    lastBgStartHex = gs;
+    lastBgEndHex = ge;
+    _targetStart.set(gs);
+    _targetEnd.set(ge);
+    frameCtx.chartBgStart.copy(_targetStart);
+    frameCtx.chartBgEnd.copy(_targetEnd);
+    frameCtx.hasChartBg = true;
+    deriveAdaptivePaletteFromBackground(
+      frameCtx.chartBgStart,
+      frameCtx.chartBgEnd,
+      accentColor,
+      frameCtx.adaptivePalette,
+    );
+  }
+
   function dispose(): void {
     stageBgDebugStore.setActive(false);
     world.dispose();
@@ -281,6 +304,7 @@ export function createStageBgController(
     mode,
     update,
     setDynamicNoteLights: opts.allowDynamicLighting ? setDynamicNoteLights : undefined,
+    setChartScheme,
     dispose,
   };
 }

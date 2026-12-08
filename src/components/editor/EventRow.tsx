@@ -7,7 +7,7 @@ import { TEXT_SAFETY_SCENES } from '../../utils/textSafety';
 import { useI18n } from '../../i18n';
 import { GlassDropdown } from '../GlassDropdown';
 import { SafeTextInput } from '../SafeTextInput';
-import { NumField } from './EditorControls';
+import { ColorField, NumField } from './EditorControls';
 
 export interface EventRowProps {
   event: EventData;
@@ -243,10 +243,9 @@ export const EventRow: React.FC<EventRowProps> = ({ event, bpm = 140, offset = 0
                   <label className="text-[10px] text-white/50 block mb-0.5">
                     {t('editor.fieldTextColor')}
                   </label>
-                  <input
-                    type="color"
+                  <ColorField
                     value={event.color || '#ffffff'}
-                    onChange={(e) => onUpdate({ color: e.target.value })}
+                    onChange={(c) => onUpdate({ color: c })}
                     className="w-full h-7 bg-transparent cursor-pointer"
                   />
                 </div>
@@ -258,10 +257,9 @@ export const EventRow: React.FC<EventRowProps> = ({ event, bpm = 140, offset = 0
               <label className="text-[10px] text-white/50 block mb-0.5">
                 {t('editor.fieldNoteColor')}
               </label>
-              <input
-                type="color"
+              <ColorField
                 value={event.noteColor || '#00f0ff'}
-                onChange={(e) => onUpdate({ noteColor: e.target.value })}
+                onChange={(c) => onUpdate({ noteColor: c })}
                 className="w-full h-7 bg-transparent cursor-pointer"
               />
             </div>
@@ -272,10 +270,9 @@ export const EventRow: React.FC<EventRowProps> = ({ event, bpm = 140, offset = 0
                 <label className="text-[10px] text-white/50 block mb-0.5">
                   {t('editor.fieldBgStart')}
                 </label>
-                <input
-                  type="color"
+                <ColorField
                   value={event.gradientStart || '#050c1e'}
-                  onChange={(e) => onUpdate({ gradientStart: e.target.value })}
+                  onChange={(c) => onUpdate({ gradientStart: c })}
                   className="w-full h-7 bg-transparent cursor-pointer"
                 />
               </div>
@@ -283,10 +280,9 @@ export const EventRow: React.FC<EventRowProps> = ({ event, bpm = 140, offset = 0
                 <label className="text-[10px] text-white/50 block mb-0.5">
                   {t('editor.fieldBgEnd')}
                 </label>
-                <input
-                  type="color"
+                <ColorField
                   value={event.gradientEnd || '#1b072c'}
-                  onChange={(e) => onUpdate({ gradientEnd: e.target.value })}
+                  onChange={(c) => onUpdate({ gradientEnd: c })}
                   className="w-full h-7 bg-transparent cursor-pointer"
                 />
               </div>

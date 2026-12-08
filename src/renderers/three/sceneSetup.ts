@@ -226,7 +226,9 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
 
   const gridColor = new THREE.Color(chart.metadata.bgScheme.accentColor || '#00f0ff');
   const tunnel = new THREE.Group();
+  tunnel.name = 'tunnel-grid';
   const dMat = new THREE.LineBasicMaterial({ color: gridColor, transparent: true, opacity: 0.18 });
+  dMat.userData.isTunnelGrid = true;
   [
     [-3.6, -2.4],
     [3.6, -2.4],
