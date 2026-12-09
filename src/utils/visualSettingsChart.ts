@@ -79,8 +79,7 @@ export function createVisualSettingsChart(cycles = 300, mode: 'mixed' | 'tapOnly
       },
       effectToggles: {
         bloom: true,
-        dynamicBackground: true,
-        particles: true,
+        dynamicBg: true, particles: true,
         projection: true,
         gridLines: true,
       },

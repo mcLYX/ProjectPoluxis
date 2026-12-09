@@ -1,6 +1,7 @@
 import React, { lazy, Suspense } from 'react';
 import type { useQuality } from '../stores/qualityStore';
 import { useBgTheme } from '../stores/themeStore';
+import { resolveStageBgMode } from '../renderers/three/stageBg/types';
 import type { ChartData, GameStats, JudgementFeedback, SkinImageSet, SkinTextureSet } from '../types/game';
 import { beatToSecondsMultiBpm } from '../utils/beatTime';
 import { buildLayerTree, layerOffsetAt } from '../utils/layers';
@@ -93,13 +94,31 @@ export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
   const isPlaying = gameState === 'playing' || (gameState === 'editor' && p.editorPreviewPlaying);
   const effectiveSpeed = gameState === 'editor' ? p.editorNoteSpeed : p.speedMultiplier;
   const extraBg = gameState === 'editor' || p.disableExtraContent ? undefined : p.bgMedia;
+  const hasAuthoredBg = Boolean((!p.disableExtraContent && p.storyUrl) || extraBg?.image || extraBg?.video);
+  const stageBgMode = p.show3D
+    ? resolveStageBgMode({
+        allowDynamicBackground: quality.customDynamicBackground,
+        chartDynamicBackgroundToggle: p.editorChart.metadata.effectToggles?.dynamicBg !== false,
+        disableExtraContent: p.disableExtraContent,
+        hasAuthoredBg,
+        hasCustomAudio: Boolean(p.hasCustomAudio),
+        selectedTheme: bgTheme,
+        synthScoreId: p.editorChart.metadata.synthScoreId,
+        songId: p.songId,
+      })
+    : { kind: 'none' as const };
+  const hideDomAmbientBg = p.show3D && (!hasAuthoredBg || stageBgMode.kind === 'story' || stageBgMode.kind === 'theme');
 
   return (
     <>
       {quality.qualityMode === 'lite' ? (
         <div className="absolute inset-0 bg-[#0e1218] pointer-events-none z-0" />
       ) : (
-        <div ref={p.ambientBgRef} className="absolute inset-0 pointer-events-none opacity-75" />
+        <div
+          ref={p.ambientBgRef}
+          className="absolute inset-0 pointer-events-none opacity-75"
+          style={hideDomAmbientBg ? { display: 'none' } : undefined}
+        />
       )}
 
       <div ref={p.storyBgRef} className="absolute inset-0 z-0 pointer-events-none" />

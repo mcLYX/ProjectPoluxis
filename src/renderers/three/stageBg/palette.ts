@@ -225,6 +225,10 @@ export function createStageLightUniforms(): StageLightUniforms {
     uNoteLightShape: {
       value: Array.from({ length: 8 }, () => new THREE.Vector4(3.84, 1, 0, -1)),
     },
+    uNoteLightEnd: {
+      value: Array.from({ length: 8 }, () => new THREE.Vector4(0, 0, 0, 0)),
+    },
+    uNoteLightCount: { value: 0 },
   };
 }
 

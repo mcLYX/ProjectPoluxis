@@ -16,6 +16,7 @@ import {
 } from '../../systems/tapJudge';
 import type { SceneGroups } from './sceneGroups';
 import { buildSlideTubeGeometry, type SlideNodeSnapshot } from './slideGeometry';
+import { slidePipeFadeUniforms } from './noteMeshFactory';
 import {
   SLIDE_PIPE_HALF,
   SLIDE_RED,
@@ -75,7 +76,7 @@ export interface RenderNotesFrameOpts {
   projectionLeadRef: React.MutableRefObject<number>;
   effectTogglesRef: React.MutableRefObject<{
     bloom: boolean;
-    dynamicBackground: boolean;
+    dynamicBg: boolean;
     projection: boolean;
     gridLines: boolean;
   }>;
@@ -153,6 +154,9 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
   _visNoteMeshes.length = 0;
   _visSlideNodes.length = 0;
   _visSlidePipes.length = 0;
+  const fadeZone = Math.max(1, -spawnLimit / 6);
+  slidePipeFadeUniforms.uPipeSpawnLimit.value = spawnLimit;
+  slidePipeFadeUniforms.uPipeFadeZone.value = isEditorModeRef.current ? 0 : fadeZone;
   const iterTotal = lastIdx - firstIdx;
 
   for (let q = 0; q < iterTotal; q++) {
@@ -214,7 +218,6 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
           nm.innerWire?.color.copy(cachedColor(isRed ? SLIDE_RED : noteEffectiveColor));
           nm.outerWire?.color.copy(cachedColor(defaultSkinOuterColorRef.current));
 
-          const fadeZone = 12;
           const fadeInAlpha = isEditorModeRef.current
             ? 1
             : THREE.MathUtils.clamp((z - spawnLimit) / fadeZone, 0, 1);
@@ -224,7 +227,7 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
               : (isRed ? 0.4 : i === 0 ? 0.2 : 0.26) * fadeInAlpha;
           if (nm.innerWire)
             nm.innerWire.opacity =
-              i === 0 && defaultSkinInnerEnabledRef.current ? 0.85 * fadeInAlpha : 0;
+              i === 0 && defaultSkinInnerEnabledRef.current ? fadeInAlpha : 0;
           if (nm.outerWire)
             nm.outerWire.opacity =
               i === 0 && defaultSkinOuterEnabledRef.current
@@ -396,7 +399,7 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
           .set((ex * (eXHi - eXLo)) / 0.01, (ey * (eYHi - eYLo)) / 0.01, (zHi - zLo) / 0.01)
           .normalize();
         pipe.judgePlane.constant = -pipe.judgePlane.normal.dot(_vConsP);
-        pipe.farPlane.constant = isEditorModeRef.current ? -spawnLimit : Number.POSITIVE_INFINITY;
+        pipe.farPlane.constant = -spawnLimit;
 
         if (tau >= 0.999) {
           pipe.mesh.visible = false;
@@ -458,13 +461,33 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
         pipe.mesh.visible = true;
         _visSlidePipes.push(pipe);
         pipe.mid.set((ax + bx) / 2, (ay + by) / 2, (az + bz) / 2);
+        let sax = ax,
+          say = ay,
+          saz = az;
+        let sbx = bx,
+          sby = by,
+          sbz = bz;
+        const dz = sbz - saz;
+        if (Math.abs(dz) > 1e-4) {
+          if (saz > JUDGE_Z && pipe.clipAmount > 0.5 && sbz <= JUDGE_Z) {
+            const tClip = THREE.MathUtils.clamp((JUDGE_Z - saz) / dz, 0, 1);
+            sax += (sbx - sax) * tClip;
+            say += (sby - say) * tClip;
+            saz = JUDGE_Z;
+          }
+          if (sbz < spawnLimit && saz >= spawnLimit) {
+            const tFar = THREE.MathUtils.clamp((spawnLimit - saz) / (sbz - saz), 0, 1);
+            sbx = sax + (sbx - sax) * tFar;
+            sby = say + (sby - say) * tFar;
+            sbz = spawnLimit;
+          }
+        }
+        pipe.start.set(sax, say, saz);
+        pipe.end.set(sbx, sby, sbz);
 
         const nodeRt = rt?.nodes[i + 1];
         const isRed = !!nodeRt && nodeRt.missLocked && !nextJudged;
         pipe.mat.color.copy(cachedColor(isRed ? SLIDE_RED : noteEffectiveColor));
-        const pipeFadeAlpha = isEditorModeRef.current
-          ? 1
-          : THREE.MathUtils.clamp((Math.max(naturalA.z, naturalB.z) - spawnLimit) / 12, 0, 1);
         const pipeOpacity = isHoldingCrossSection
           ? isRed
             ? 0.6
@@ -472,7 +495,7 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
           : isRed
             ? 0.38
             : 0.25;
-        pipe.mat.opacity = pipeOpacity * pipeFadeAlpha;
+        pipe.mat.opacity = pipeOpacity;
       }
 
       continue;
@@ -508,7 +531,6 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
       entry.group.visible = true;
       _visNoteMeshes.push(entry);
 
-      const fadeZone = 12;
       const fadeInAlpha = isEditorModeRef.current
         ? 1
         : THREE.MathUtils.clamp((nz - spawnLimit) / fadeZone, 0, 1);
@@ -518,7 +540,7 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
             const m = child.material;
             if (m instanceof THREE.MeshBasicMaterial || m instanceof THREE.LineBasicMaterial) {
               m.color.copy(cachedColor(noteEffectiveColor));
-              m.opacity = defaultSkinInnerEnabledRef.current ? 0.85 * fadeInAlpha : 0;
+              m.opacity = defaultSkinInnerEnabledRef.current ? fadeInAlpha : 0;
             }
           }
         } else if (child.userData.isBorder === 'outer') {

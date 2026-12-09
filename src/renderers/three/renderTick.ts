@@ -44,7 +44,7 @@ import {
 } from './canvasHelpers';
 import type { SlideNodeSnapshot } from './slideGeometry';
 import type { TimePlaneFrame } from './timePlane';
-import type { BloomComposerState, ShatterSystemItem } from './sceneSetup';
+import type { BloomComposerState, ClassicBgState, ShatterSystemItem } from './sceneSetup';
 import type { StageBgController } from './stageBg/types';
 import { renderNotesFrame } from './renderNotesFrame';
 import { renderEffectsAndCommitFrame, type ActiveBurstItem } from './renderEffectsFrame';
@@ -141,14 +141,16 @@ export interface CreateRenderTickDeps {
   projectionLeadRef: React.MutableRefObject<number>;
   effectTogglesRef: React.MutableRefObject<{
     bloom: boolean;
-    dynamicBackground: boolean;
+    dynamicBg: boolean;
     projection: boolean;
     gridLines: boolean;
   }>;
+  ultraWallsRef: React.MutableRefObject<THREE.Group | null>;
   ultraLightPoolRef: React.MutableRefObject<THREE.PointLight[]>;
   activeBurstsRef: React.MutableRefObject<ActiveBurstItem[]>;
   particleFieldRef: React.MutableRefObject<THREE.Points | null>;
   particleVelRef: React.MutableRefObject<Float32Array | null>;
+  classicBgRef: React.MutableRefObject<ClassicBgState | null>;
   stageBgControllerRef: React.MutableRefObject<StageBgController | null>;
   shatterSystemsRef: React.MutableRefObject<ShatterSystemItem[]>;
   bloomComposerRef: React.MutableRefObject<BloomComposerState | null>;
@@ -256,10 +258,12 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
     defaultSkinOuterAlphaRef,
     projectionLeadRef,
     effectTogglesRef,
+    ultraWallsRef,
     ultraLightPoolRef,
     activeBurstsRef,
     particleFieldRef,
     particleVelRef,
+    classicBgRef,
     stageBgControllerRef,
     shatterSystemsRef,
     bloomComposerRef,
@@ -819,10 +823,12 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
       scene,
       camera,
       renderer,
+      ultraWalls: ultraWallsRef.current,
       ultraLightPool: ultraLightPoolRef.current,
       activeBursts: activeBurstsRef.current,
       particleField: particleFieldRef.current,
       particleVel: particleVelRef.current,
+      classicBg: classicBgRef.current,
       stageBgController: stageBgControllerRef.current,
       chartBgColors: currentBgRef.current,
       runtime: runtimeRef.current,

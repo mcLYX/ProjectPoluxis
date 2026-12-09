@@ -17,8 +17,7 @@ function makeMeta(bpm = 120, offset = 0): ChartMetadata {
     noteColor: '#22d3ee',
     effectToggles: {
       bloom: true,
-      dynamicBackground: true,
-      particles: true,
+      dynamicBg: true, particles: true,
       projection: true,
       gridLines: true,
     },

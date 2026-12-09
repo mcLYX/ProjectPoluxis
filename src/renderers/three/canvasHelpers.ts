@@ -192,6 +192,8 @@ export interface SlideMeshSet {
     gSig: number[] | null;
     gEasing: string | null;
     mid: THREE.Vector3;
+    start: THREE.Vector3;
+    end: THREE.Vector3;
   }>;
 }
 

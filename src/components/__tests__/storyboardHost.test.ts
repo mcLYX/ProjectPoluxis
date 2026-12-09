@@ -34,7 +34,7 @@ function mkChart(): ChartData {
       offset: -0.16,
       bgScheme: { gradientStart: '#050c1e', gradientEnd: '#1b072c', accentColor: '#00f0ff' },
       noteColor: '#00f0ff',
-      effectToggles: { bloom: true, dynamicBackground: true, particles: true, projection: true, gridLines: true },
+      effectToggles: { bloom: true, dynamicBg: true, particles: true, projection: true, gridLines: true },
     },
     notes: [
       { id: 'b', beat: 8, x: 2.4, y: 1.5, type: 'tap' },

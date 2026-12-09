@@ -66,9 +66,11 @@ export function createStageBgController(
     createPalette(),
   );
 
+  const useNoteLights = Boolean(opts.allowDynamicLighting);
+
   // 2-triangle clip-space atmospheric haze backdrop (renderOrder -40, after opaque silhouettes at -50)
   const skyGeo = new THREE.PlaneGeometry(2, 2);
-  const skyMat = createSkyBackdropMaterial(fog, lights);
+  const skyMat = createSkyBackdropMaterial(fog, lights, useNoteLights);
   const skyMesh = new THREE.Mesh(skyGeo, skyMat);
   skyMesh.frustumCulled = false;
   skyMesh.renderOrder = -40;
@@ -77,28 +79,28 @@ export function createStageBgController(
   let world: StageWorldInstance;
   if (mode.kind === 'story') {
     if (mode.trackId === 'neon-cyberspace') {
-      world = createNeonWorld(stageRoot, fog, lights, 'story');
+      world = createNeonWorld(stageRoot, fog, lights, 'story', useNoteLights);
     } else if (mode.trackId === 'nebula-drift') {
-      world = createNebulaWorld(stageRoot, fog, lights, 'story');
+      world = createNebulaWorld(stageRoot, fog, lights, 'story', useNoteLights);
     } else {
-      world = createCinderWorld(stageRoot, fog, lights, 'story');
+      world = createCinderWorld(stageRoot, fog, lights, 'story', useNoteLights);
     }
   } else {
     switch (mode.themeId) {
       case 'neon-avenue':
       case 'cyber-mainframe':
       case 'overdrive-horizon':
-        world = createNeonWorld(stageRoot, fog, lights, mode.themeId);
+        world = createNeonWorld(stageRoot, fog, lights, mode.themeId, useNoteLights);
         break;
       case 'nebula-canyon':
       case 'solar-sail':
       case 'zero-g-void':
-        world = createNebulaWorld(stageRoot, fog, lights, mode.themeId);
+        world = createNebulaWorld(stageRoot, fog, lights, mode.themeId, useNoteLights);
         break;
       case 'ember-rift':
       case 'crucible-fracture':
       case 'prism-sanctuary':
-        world = createCinderWorld(stageRoot, fog, lights, mode.themeId);
+        world = createCinderWorld(stageRoot, fog, lights, mode.themeId, useNoteLights);
         break;
     }
   }
@@ -151,27 +153,34 @@ export function createStageBgController(
 
   let lastBgStartHex = initBgStart;
   let lastBgEndHex = initBgEnd;
+  let bgColorSettled = true;
+  let lastEvalTime = Number.NaN;
+  let lastEvalBeat = Number.NaN;
+  let lastEvalFlowDist = Number.NaN;
+  let lastEvalDbgVersion = -1;
+  let schemeDirty = true;
 
   function setDynamicNoteLights(
     positions: readonly THREE.Vector4[],
     colors: readonly THREE.Vector4[],
     count: number,
     shapes?: readonly THREE.Vector4[],
+    ends?: readonly THREE.Vector4[],
   ): void {
     const n = Math.min(8, Math.max(0, count));
-    for (let i = 0; i < 8; i++) {
-      if (i < n) {
-        lights.uNoteLightPos.value[i].copy(positions[i]);
-        lights.uNoteLightCol.value[i].copy(colors[i]);
-        if (shapes && shapes[i]) {
-          lights.uNoteLightShape.value[i].copy(shapes[i]);
-        } else {
-          lights.uNoteLightShape.value[i].set(3.84, 1, 0, -1);
-        }
+    lights.uNoteLightCount.value = n;
+    for (let i = 0; i < n; i++) {
+      lights.uNoteLightPos.value[i].copy(positions[i]);
+      lights.uNoteLightCol.value[i].copy(colors[i]);
+      if (shapes && shapes[i]) {
+        lights.uNoteLightShape.value[i].copy(shapes[i]);
       } else {
-        lights.uNoteLightPos.value[i].set(0, 0, 0, 0);
-        lights.uNoteLightCol.value[i].set(0, 0, 0, 0);
         lights.uNoteLightShape.value[i].set(3.84, 1, 0, -1);
+      }
+      if (ends && ends[i]) {
+        lights.uNoteLightEnd.value[i].copy(ends[i]);
+      } else {
+        lights.uNoteLightEnd.value[i].set(0, 0, 0, 0);
       }
     }
   }
@@ -187,6 +196,28 @@ export function createStageBgController(
     chartBgColors?: { gradientStart: string; gradientEnd: string } | null;
   }): void {
     const dt = Math.min(0.1, Math.max(0, args.dt));
+    const bgSrc = args.chartBgColors;
+    const dbgVer = stageBgDebugStore.version;
+
+    const bgSrcChanged = Boolean(
+      bgSrc && (bgSrc.gradientStart !== lastBgStartHex || bgSrc.gradientEnd !== lastBgEndHex),
+    );
+    const sameFrameInputs =
+      !schemeDirty &&
+      !bgSrcChanged &&
+      bgColorSettled &&
+      args.curTime === lastEvalTime &&
+      args.beat === lastEvalBeat &&
+      args.flowDist === lastEvalFlowDist &&
+      dbgVer === lastEvalDbgVersion;
+    if (sameFrameInputs) return;
+
+    lastEvalTime = args.curTime;
+    lastEvalBeat = args.beat;
+    lastEvalFlowDist = args.flowDist;
+    lastEvalDbgVersion = dbgVer;
+    schemeDirty = false;
+
     frameCtx.curTime = args.curTime;
     frameCtx.beat = args.beat;
     frameCtx.measure = args.beat * 0.25 + 1;
@@ -198,33 +229,43 @@ export function createStageBgController(
     frameCtx.scrollTime = args.flowDist;
     frameCtx.playing = args.playing;
 
-    const bgSrc = args.chartBgColors;
     if (bgSrc) {
       frameCtx.hasChartBg = true;
       if (bgSrc.gradientStart !== lastBgStartHex) {
         lastBgStartHex = bgSrc.gradientStart;
         _targetStart.set(bgSrc.gradientStart);
-      } else {
-        _targetStart.set(lastBgStartHex);
+        bgColorSettled = false;
       }
       if (bgSrc.gradientEnd !== lastBgEndHex) {
         lastBgEndHex = bgSrc.gradientEnd;
         _targetEnd.set(bgSrc.gradientEnd);
-      } else {
-        _targetEnd.set(lastBgEndHex);
+        bgColorSettled = false;
       }
-      const colorDamp = dt > 0 ? 1 - Math.exp(-3.8 * dt) : 1;
-      frameCtx.chartBgStart.lerp(_targetStart, colorDamp);
-      frameCtx.chartBgEnd.lerp(_targetEnd, colorDamp);
-
-      // Follow bg_change events too: the loop themes read this palette every
-      // frame, while the built-in story worlds use their authored palettes.
-      deriveAdaptivePaletteFromBackground(
-        frameCtx.chartBgStart,
-        frameCtx.chartBgEnd,
-        accentColor,
-        frameCtx.adaptivePalette,
-      );
+      if (!bgColorSettled) {
+        const colorDamp = dt > 0 ? 1 - Math.exp(-3.8 * dt) : 1;
+        frameCtx.chartBgStart.lerp(_targetStart, colorDamp);
+        frameCtx.chartBgEnd.lerp(_targetEnd, colorDamp);
+        const diff =
+          Math.abs(frameCtx.chartBgStart.r - _targetStart.r) +
+          Math.abs(frameCtx.chartBgStart.g - _targetStart.g) +
+          Math.abs(frameCtx.chartBgStart.b - _targetStart.b) +
+          Math.abs(frameCtx.chartBgEnd.r - _targetEnd.r) +
+          Math.abs(frameCtx.chartBgEnd.g - _targetEnd.g) +
+          Math.abs(frameCtx.chartBgEnd.b - _targetEnd.b);
+        if (diff < 1e-4) {
+          frameCtx.chartBgStart.copy(_targetStart);
+          frameCtx.chartBgEnd.copy(_targetEnd);
+          bgColorSettled = true;
+        }
+        // Follow bg_change events too: the loop themes read this palette every
+        // frame, while the built-in story worlds use their authored palettes.
+        deriveAdaptivePaletteFromBackground(
+          frameCtx.chartBgStart,
+          frameCtx.chartBgEnd,
+          accentColor,
+          frameCtx.adaptivePalette,
+        );
+      }
     }
 
     world.update(frameCtx);
@@ -284,6 +325,8 @@ export function createStageBgController(
     frameCtx.chartBgStart.copy(_targetStart);
     frameCtx.chartBgEnd.copy(_targetEnd);
     frameCtx.hasChartBg = true;
+    bgColorSettled = true;
+    schemeDirty = true;
     deriveAdaptivePaletteFromBackground(
       frameCtx.chartBgStart,
       frameCtx.chartBgEnd,

@@ -3,7 +3,7 @@
  *
  * 三条硬红线（对应设计文档 §2.6 / §5）：
  *  1. **单根图层的导出兼容旧格式**：不写 `layers`、不写 `layerId`、不写 `schemaVersion`；
- *     `effectToggles` 过渡期额外双写 `dynamicBackground` 与旧 `particles`；
+ *     `effectToggles` 过渡期双写 `dynamicBg` 与旧 `particles`；
  *  2. **round-trip 稳定**：export → parse → export 两次结果完全一致，且二次解析无 warning；
  *  3. **扩展字段透传**：`layerId` / `fake` / `noScore` 必须活下来，废弃的 `speedMul` 必须被丢掉。
  *
@@ -74,8 +74,8 @@ describe('旧谱（单根图层）：导出逐字等同旧格式', () => {
     expect(chart.notes[2].nodes?.length).toBe(2);
     expect(chart.events?.map((e) => e.eventType)).toEqual(['speed_change', 'bg_change', 'text_display']);
     expect(chart.metadata.bpm).toBe(120);
-    expect(chart.metadata.effectToggles?.dynamicBackground).toBe(false);
-    // Legacy alias stays for old readers, but new code reads dynamicBackground.
+    expect(chart.metadata.effectToggles?.dynamicBg).toBe(false);
+    // Legacy alias stays in sync for old readers; new code reads dynamicBg.
     expect(chart.metadata.effectToggles?.particles).toBe(false);
   });
 
@@ -87,20 +87,20 @@ describe('旧谱（单根图层）：导出逐字等同旧格式', () => {
     expect(once).not.toContain('"schemaVersion"');
   });
 
-  it('新 dynamicBackground 优先于旧 particles，并双写兼容字段', () => {
+  it('dynamicBg 优先于旧 particles，并双写兼容字段', () => {
     const input = oldChart();
     input.metadata.effectToggles = {
       bloom: true,
       particles: true,
-      dynamicBackground: false,
+      dynamicBg: false,
       projection: true,
       gridLines: true,
     };
     const { once, chart } = roundTrip(input);
 
-    expect(chart.metadata.effectToggles?.dynamicBackground).toBe(false);
+    expect(chart.metadata.effectToggles?.dynamicBg).toBe(false);
     expect(chart.metadata.effectToggles?.particles).toBe(false);
-    expect(once).toContain('"dynamicBackground": false');
+    expect(once).toContain('"dynamicBg": false');
     expect(once).toContain('"particles": false');
   });
 });

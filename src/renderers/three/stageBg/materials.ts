@@ -16,7 +16,8 @@ const ATMOSPHERE_GLSL = /* glsl */ `
   vec3 evalStageAtmosphere(vec2 uv) {
     float xDist = abs(uv.x - 0.5) * 2.0;
     float upperPlume = smoothstep(0.06, 0.94, uv.y) * (1.0 - xDist * xDist * 0.56);
-    float horizonGlow = exp(-pow((uv.y - 0.56) * 2.5, 2.0) - xDist * xDist * 1.35);
+    float hy = (uv.y - 0.56) * 2.5;
+    float horizonGlow = exp(-hy * hy - xDist * xDist * 1.35);
     vec3 col = mix(uFogBottom, uFogHorizon, clamp(uv.y * 0.9 + 0.08, 0.0, 1.0));
     col = mix(col, uFogTop, clamp((upperPlume * 0.72 + horizonGlow * 0.34) * uSkyHazeBoost, 0.0, 1.0));
     return col * uFogBrightness;
@@ -29,10 +30,13 @@ const ATMOSPHERE_GLSL = /* glsl */ `
  * Obsidian surfaces (maxDist = distance to surface) for 100% seamless depth occlusion.
  */
 const FOG_SCATTER_GLSL = /* glsl */ `
+  #ifdef USE_NOTE_LIGHTS
   uniform float uFogDensity;
+  uniform int uNoteLightCount;
   uniform vec4 uNoteLightPos[8];
   uniform vec4 uNoteLightCol[8];
   uniform vec4 uNoteLightShape[8];
+  uniform vec4 uNoteLightEnd[8];
 
   // Shortest 2D distance from a local XY offset to the hollow note wireframe.
   // shape = (halfSize, cos(-rot), sin(-rot), +/- (1.0 + fogWeight))
@@ -52,34 +56,62 @@ const FOG_SCATTER_GLSL = /* glsl */ `
   }
 
   vec3 evalNoteFogScatter(vec3 rayDir, float maxDist) {
+    if (uNoteLightCount <= 0) return vec3(0.0);
     vec3 fogGlow = vec3(0.0);
     float densityScale = clamp(uFogDensity * 74.0, 0.55, 1.35);
     for (int i = 0; i < 8; i++) {
+      if (i >= uNoteLightCount) break;
       float radius = uNoteLightPos[i].w;
       float intensity = uNoteLightCol[i].a;
       float fogWeight = clamp(abs(uNoteLightShape[i].w) - 1.0, 0.0, 1.0);
       if (radius > 0.01 && intensity > 0.001 && fogWeight > 0.001) {
-        vec3 relLight = uNoteLightPos[i].xyz - cameraPosition;
-        float tClosest = dot(relLight, rayDir);
-        if (tClosest > 0.0) {
-          float tPlane = relLight.z / min(-0.05, rayDir.z);
-          vec2 hitXY = (rayDir * tPlane - relLight).xy;
-          float wireDist = evalWireframeDist2D(hitXY, uNoteLightShape[i]);
-          // Subtle Bloom-like mist halo tight around the glowing wireframe border (0 at judge plane)
-          float sizeScale = clamp(uNoteLightShape[i].x / 3.84, 0.55, 1.35);
-          float fogRad = mix(1.4, 5.2, fogWeight) * sizeScale;
-          if (wireDist < fogRad) {
-            float perp = wireDist / fogRad;
-            float scatter = exp(-perp * perp * 4.2) * (1.0 - perp);
-            float pathFrac = smoothstep(tPlane - fogRad * 1.4, tPlane + fogRad * 0.6, maxDist);
-            float farFade = exp(-max(0.0, tClosest - 95.0) * 0.003);
-            fogGlow += uNoteLightCol[i].rgb * (intensity * scatter * pathFrac * fogWeight * farFade * densityScale * 0.15);
+        if (uNoteLightEnd[i].w > 0.5) {
+          vec3 segV = uNoteLightEnd[i].xyz - uNoteLightPos[i].xyz;
+          vec3 w0 = cameraPosition - uNoteLightPos[i].xyz;
+          float b = dot(rayDir, segV);
+          float c = dot(segV, segV);
+          float d = dot(rayDir, w0);
+          float e = dot(segV, w0);
+          float denom = max(1e-4, c - b * b);
+          float sN = clamp((e - b * d) / denom, 0.0, 1.0);
+          float tN = max(0.0, b * sN - d);
+          if (tN > 0.0) {
+            vec3 cRay = cameraPosition + rayDir * tN;
+            vec3 cSeg = uNoteLightPos[i].xyz + segV * sN;
+            float segDist = length(cRay - cSeg);
+            float fogRad = mix(1.4, 4.4, fogWeight) * 0.85;
+            if (segDist < fogRad && tN < maxDist + fogRad) {
+              float perp = segDist / fogRad;
+              float scatter = exp(-perp * perp * 3.8) * (1.0 - perp);
+              float pathFrac = smoothstep(tN - fogRad * 1.4, tN + fogRad * 0.6, maxDist);
+              float farFade = exp(-max(0.0, tN - 95.0) * 0.003);
+              fogGlow += uNoteLightCol[i].rgb * (intensity * scatter * pathFrac * fogWeight * farFade * densityScale * 0.12);
+            }
+          }
+        } else {
+          vec3 relLight = uNoteLightPos[i].xyz - cameraPosition;
+          float tClosest = dot(relLight, rayDir);
+          if (tClosest > 0.0) {
+            float tPlane = relLight.z / min(-0.05, rayDir.z);
+            vec2 hitXY = (rayDir * tPlane - relLight).xy;
+            float wireDist = evalWireframeDist2D(hitXY, uNoteLightShape[i]);
+            // Subtle Bloom-like mist halo tight around the glowing wireframe border (0 at judge plane)
+            float sizeScale = clamp(uNoteLightShape[i].x / 3.84, 0.55, 1.35);
+            float fogRad = mix(1.4, 5.2, fogWeight) * sizeScale;
+            if (wireDist < fogRad) {
+              float perp = wireDist / fogRad;
+              float scatter = exp(-perp * perp * 4.2) * (1.0 - perp);
+              float pathFrac = smoothstep(tPlane - fogRad * 1.4, tPlane + fogRad * 0.6, maxDist);
+              float farFade = exp(-max(0.0, tClosest - 95.0) * 0.003);
+              fogGlow += uNoteLightCol[i].rgb * (intensity * scatter * pathFrac * fogWeight * farFade * densityScale * 0.15);
+            }
           }
         }
       }
     }
     return fogGlow;
   }
+  #endif
 `;
 
 // ============================================================================
@@ -88,9 +120,12 @@ const FOG_SCATTER_GLSL = /* glsl */ `
 
 const SKY_VERTEX = /* glsl */ `
   varying vec2 vScreenUv;
+  #ifdef USE_NOTE_LIGHTS
   varying vec3 vWorldDir;
+  #endif
   void main() {
     vScreenUv = position.xy * 0.5 + 0.5;
+    #ifdef USE_NOTE_LIGHTS
     vec3 viewDir = vec3(
       position.x / max(0.0001, projectionMatrix[0][0]),
       position.y / max(0.0001, projectionMatrix[1][1]),
@@ -101,6 +136,7 @@ const SKY_VERTEX = /* glsl */ `
       dot(viewMatrix[1].xyz, viewDir),
       dot(viewMatrix[2].xyz, viewDir)
     );
+    #endif
     // Place at far clip plane (z = 0.99999) so hardware Early-Z skips every pixel occluded by buildings!
     gl_Position = vec4(position.xy, 0.99999, 1.0);
   }
@@ -110,10 +146,15 @@ const SKY_FRAGMENT = /* glsl */ `
   ${ATMOSPHERE_GLSL}
   ${FOG_SCATTER_GLSL}
   varying vec2 vScreenUv;
+  #ifdef USE_NOTE_LIGHTS
   varying vec3 vWorldDir;
+  #endif
   void main() {
+    vec3 col = evalStageAtmosphere(vScreenUv);
+    #ifdef USE_NOTE_LIGHTS
     vec3 rayDir = normalize(vWorldDir);
-    vec3 col = evalStageAtmosphere(vScreenUv) + evalNoteFogScatter(rayDir, 10000.0);
+    col += evalNoteFogScatter(rayDir, 10000.0);
+    #endif
     gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -127,8 +168,10 @@ const SKY_FRAGMENT = /* glsl */ `
 export function createSkyBackdropMaterial(
   fog: StageFogUniforms,
   lights: StageLightUniforms,
+  useNoteLights = true,
 ): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
+    defines: useNoteLights ? { USE_NOTE_LIGHTS: 1 } : undefined,
     uniforms: {
       uFogTop: fog.uFogTop,
       uFogHorizon: fog.uFogHorizon,
@@ -136,9 +179,11 @@ export function createSkyBackdropMaterial(
       uFogBrightness: fog.uFogBrightness,
       uSkyHazeBoost: fog.uSkyHazeBoost,
       uFogDensity: fog.uFogDensity,
+      uNoteLightCount: lights.uNoteLightCount,
       uNoteLightPos: lights.uNoteLightPos,
       uNoteLightCol: lights.uNoteLightCol,
       uNoteLightShape: lights.uNoteLightShape,
+      uNoteLightEnd: lights.uNoteLightEnd,
     },
     vertexShader: SKY_VERTEX,
     fragmentShader: SKY_FRAGMENT,
@@ -167,6 +212,8 @@ export interface ObsidianMaterialOpts {
   underGlowHeight?: number;
   /** Side rendering (default FrontSide). */
   side?: THREE.Side;
+  /** Compile note dynamic lighting + fog scatter loops (Ultra only). */
+  useNoteLights?: boolean;
 }
 
 const OBSIDIAN_VERTEX = /* glsl */ `
@@ -195,8 +242,10 @@ const OBSIDIAN_VERTEX = /* glsl */ `
   varying vec3 vLitColor;
   varying float vDepth;
   varying vec4 vClipPos;
+  #ifdef USE_NOTE_LIGHTS
   varying vec3 vWorldPos;
   varying vec3 vWorldNormal;
+  #endif
 
   void main() {
     vec4 localPos = vec4(position, 1.0);
@@ -234,8 +283,9 @@ const OBSIDIAN_VERTEX = /* glsl */ `
     vec3 hemi = mix(uHemiGround, uHemiSky, hemiT) * (0.04 + uObsidianAlbedo * 0.22);
 
     // Restrained planar facet separation (evaluated once per vertex on flat Low-Poly faces!)
-    float rawA = dot(N, normalize(uLightADir));
-    float rawB = dot(N, normalize(uLightBDir));
+    // uLightADir / uLightBDir are pre-normalized on CPU.
+    float rawA = dot(N, uLightADir);
+    float rawB = dot(N, uLightBDir);
     float fA = max(0.0, rawA);
     float fB = max(0.0, rawB);
     vec3 facet = (uLightAColor * fA + uLightBColor * fB) * (0.14 * uFacetContrast * uFacetScale);
@@ -253,8 +303,10 @@ const OBSIDIAN_VERTEX = /* glsl */ `
     vec3 underGlow = uUnderGlowColor * underFactor * uUnderGlowIntensity * 0.35;
 
     vLitColor = base + hemi + facet + rim + underGlow + uEmissive * uEmissiveIntensity;
+    #ifdef USE_NOTE_LIGHTS
     vWorldPos = worldPos.xyz;
     vWorldNormal = N;
+    #endif
 
     vec4 mvPos = viewMatrix * worldPos;
     vDepth = max(0.0, -mvPos.z);
@@ -267,31 +319,69 @@ const OBSIDIAN_FRAGMENT = /* glsl */ `
   ${ATMOSPHERE_GLSL}
   ${FOG_SCATTER_GLSL}
   uniform float uMistWash;
+  #ifndef USE_NOTE_LIGHTS
+  uniform float uFogDensity;
+  #endif
 
   varying vec3 vLitColor;
   varying float vDepth;
   varying vec4 vClipPos;
+  #ifdef USE_NOTE_LIGHTS
   varying vec3 vWorldPos;
   varying vec3 vWorldNormal;
+  #endif
 
   void main() {
     vec2 screenUv = (vClipPos.xy / max(0.0001, vClipPos.w)) * 0.5 + 0.5;
     vec3 sky = evalStageAtmosphere(screenUv);
 
+    // Pure physical exponential distance fog (zero artificial center alpha smudge!)
+    float fArg = vDepth * uFogDensity;
+    float fogFactor = clamp(1.0 - exp(-fArg * fArg), 0.0, 1.0);
+    float blend = clamp(max(fogFactor, uMistWash), 0.0, 1.0);
+
+    #ifdef USE_NOTE_LIGHTS
     vec3 localGlow = vec3(0.0);
-    vec3 nrm = normalize(vWorldNormal);
-    for (int i = 0; i < 8; i++) {
-      float radius = uNoteLightPos[i].w;
-      if (radius > 0.01) {
-        vec3 toLight = uNoteLightPos[i].xyz - vWorldPos;
-        float wire2D = evalWireframeDist2D(-toLight.xy, uNoteLightShape[i]);
-        float wireDist = sqrt(wire2D * wire2D + toLight.z * toLight.z);
-        if (wireDist < radius) {
-          float falloff = 1.0 - wireDist / radius;
-          float atten = falloff * falloff * sqrt(falloff);
-          vec3 lDir = toLight / max(0.001, length(toLight));
-          float ndl = pow(max(0.0, dot(nrm, lDir)), 1.2);
-          localGlow += uNoteLightCol[i].rgb * (uNoteLightCol[i].a * atten * ndl * 0.36);
+    if (uNoteLightCount > 0 && blend < 0.985) {
+      vec3 nrm = normalize(vWorldNormal);
+      for (int i = 0; i < 8; i++) {
+        if (i >= uNoteLightCount) break;
+        float radius = uNoteLightPos[i].w;
+        if (radius > 0.01) {
+          if (uNoteLightEnd[i].w > 0.5) {
+            vec3 segA = uNoteLightPos[i].xyz;
+            vec3 segB = uNoteLightEnd[i].xyz;
+            float minZ = min(segA.z, segB.z) - radius;
+            float maxZ = max(segA.z, segB.z) + radius;
+            if (vWorldPos.z >= minZ && vWorldPos.z <= maxZ) {
+              vec3 ab = segB - segA;
+              float abLenSq = max(1e-4, dot(ab, ab));
+              float segT = clamp(dot(vWorldPos - segA, ab) / abLenSq, 0.0, 1.0);
+              vec3 closestPt = segA + ab * segT;
+              vec3 toLight = closestPt - vWorldPos;
+              float wireDist = length(toLight);
+              if (wireDist < radius) {
+                float falloff = 1.0 - wireDist / radius;
+                float atten = falloff * falloff * sqrt(falloff);
+                vec3 lDir = toLight / max(0.001, wireDist);
+                float ndl = pow(max(0.0, dot(nrm, lDir)), 1.2);
+                localGlow += uNoteLightCol[i].rgb * (uNoteLightCol[i].a * atten * ndl * 0.36);
+              }
+            }
+          } else {
+            vec3 toLight = uNoteLightPos[i].xyz - vWorldPos;
+            if (abs(toLight.z) < radius) {
+              float wire2D = evalWireframeDist2D(-toLight.xy, uNoteLightShape[i]);
+              float wireDist = sqrt(wire2D * wire2D + toLight.z * toLight.z);
+              if (wireDist < radius) {
+                float falloff = 1.0 - wireDist / radius;
+                float atten = falloff * falloff * sqrt(falloff);
+                vec3 lDir = toLight / max(0.001, length(toLight));
+                float ndl = pow(max(0.0, dot(nrm, lDir)), 1.2);
+                localGlow += uNoteLightCol[i].rgb * (uNoteLightCol[i].a * atten * ndl * 0.36);
+              }
+            }
+          }
         }
       }
     }
@@ -301,12 +391,11 @@ const OBSIDIAN_FRAGMENT = /* glsl */ `
     vec3 rayDir = camToFrag / fragDist;
     vec3 fogGlow = evalNoteFogScatter(rayDir, fragDist);
 
-    // Pure physical exponential distance fog (zero artificial center alpha smudge!)
-    float fArg = vDepth * uFogDensity;
-    float fogFactor = clamp(1.0 - exp(-fArg * fArg), 0.0, 1.0);
-    float blend = clamp(max(fogFactor, uMistWash), 0.0, 1.0);
-
     vec3 col = mix(vLitColor + localGlow, sky, blend) + fogGlow;
+    #else
+    vec3 col = mix(vLitColor, sky, blend);
+    #endif
+
     gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -324,7 +413,9 @@ export function createObsidianMaterial(
   lights: StageLightUniforms,
   opts: ObsidianMaterialOpts,
 ): THREE.ShaderMaterial {
+  const useNoteLights = opts.useNoteLights ?? true;
   return new THREE.ShaderMaterial({
+    defines: useNoteLights ? { USE_NOTE_LIGHTS: 1 } : undefined,
     uniforms: {
       uBaseColor: { value: new THREE.Color(opts.color) },
       uEmissive: { value: new THREE.Color(opts.emissive ?? 0x000000) },
@@ -345,9 +436,11 @@ export function createObsidianMaterial(
       uHemiSky: lights.uHemiSky,
       uHemiGround: lights.uHemiGround,
       uRimStrength: lights.uRimStrength,
+      uNoteLightCount: lights.uNoteLightCount,
       uNoteLightPos: lights.uNoteLightPos,
       uNoteLightCol: lights.uNoteLightCol,
       uNoteLightShape: lights.uNoteLightShape,
+      uNoteLightEnd: lights.uNoteLightEnd,
 
       // Shared 3-stop atmosphere & real-time tuning uniforms
       uFogTop: fog.uFogTop,
@@ -418,7 +511,6 @@ const ACCENT_FRAGMENT = /* glsl */ `
     float mistKeep = exp(-fArg * fArg);
     float nearKeep = smoothstep(2.0, 8.0, vDepth);
     float alpha = uOpacity * uAccentOpacityMul * mistKeep * nearKeep;
-    if (alpha < 0.006) discard;
 
     gl_FragColor = vec4(uColor * vInstColor * uIntensity, alpha);
     #include <tonemapping_fragment>
@@ -472,7 +564,6 @@ const RAIN_FRAGMENT = /* glsl */ `
     float halo = exp(-dx * dx * 4.0) * 0.3;
     float streak = (core + halo) * head;
     float alpha = streak * uOpacity * uAccentOpacityMul * mistKeep * nearFade;
-    if (alpha < 0.004) discard;
 
     gl_FragColor = vec4(uColor * vInstColor * uIntensity, alpha);
     #include <tonemapping_fragment>
@@ -504,7 +595,7 @@ export function createRainMaterial(
     transparent: true,
     depthWrite: false,
     depthTest: true,
-    side: THREE.DoubleSide,
+    side: THREE.FrontSide,
   });
 }
 

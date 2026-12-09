@@ -590,7 +590,7 @@ export const ja: Record<string, string> = {
   'settings.custom.renderScaleHint': '解像度スケール：100%未満でFPS向上、100%超で精細に。',
   'settings.custom.antialias': 'アンチエイリアス',
   'settings.custom.bloom': 'ブルーム発光',
-  'settings.custom.dynamicBackground': '動的背景',
+  'settings.custom.dynamicBg': '動的背景',
   'settings.custom.dynamicLighting': '動的ライティング',
   'settings.custom.hitEffects': 'ヒット演出',
   'settings.effects': '画面エフェクト',

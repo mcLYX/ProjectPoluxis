@@ -83,6 +83,8 @@ export interface StageLightUniforms {
   uNoteLightPos: { value: THREE.Vector4[] };
   uNoteLightCol: { value: THREE.Vector4[] };
   uNoteLightShape: { value: THREE.Vector4[] };
+  uNoteLightEnd: { value: THREE.Vector4[] };
+  uNoteLightCount: { value: number };
 }
 
 export interface StageFrameContext {
@@ -150,6 +152,7 @@ export interface StageBgController {
     colors: readonly THREE.Vector4[],
     count: number,
     shapes?: readonly THREE.Vector4[],
+    ends?: readonly THREE.Vector4[],
   ) => void;
   setChartScheme?: (scheme: {
     gradientStart?: string;
@@ -180,7 +183,7 @@ export function resolveBuiltinStoryTrackId(
 
 /**
  * Resolves which 3D background mode is active:
- * 1. Dynamic Background toggle off (or chart effectToggles.dynamicBackground === false) -> 'none'
+ * 1. Dynamic Background toggle off (or chart effectToggles.dynamicBg === false) -> 'none'
  * 2. Authored story / image / video exists -> 'none' (附加内容优先，3D 背景完全不创建)
  * 3. One of the 3 built-in tracks AND !disableExtraContent -> full Story BGA
  * 4. Otherwise -> user's selected theme ('particle-flow' or one of the 9 looping 3D themes)

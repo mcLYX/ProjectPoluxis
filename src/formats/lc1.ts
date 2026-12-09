@@ -61,7 +61,7 @@ function cdParseMeta(p: any[], palette: string[]): any {
     noteColor: accent,
     effectToggles: {
       bloom: !!(fx & 1),
-      dynamicBackground: !!(fx & 2),
+      dynamicBg: !!(fx & 2),
       particles: !!(fx & 2),
       projection: !!(fx & 4),
       gridLines: !!(fx & 8),

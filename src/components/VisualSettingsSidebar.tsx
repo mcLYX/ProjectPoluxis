@@ -472,7 +472,7 @@ export const VisualSettingsSidebar: React.FC<VisualSettingsSidebarProps> = (p) =
                   onChange={(v) => editCustom({ customBloom: v })}
                 />
                 <CompactToggle
-                  label={t('settings.custom.dynamicBackground')}
+                  label={t('settings.custom.dynamicBg')}
                   checked={quality.customDynamicBackground}
                   disabled={customOptDisabled}
                   onChange={(v) => editCustom({ customDynamicBackground: v })}

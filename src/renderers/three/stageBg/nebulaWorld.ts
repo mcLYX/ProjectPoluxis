@@ -150,6 +150,7 @@ export function createNebulaWorld(
   fog: StageFogUniforms,
   lights: StageLightUniforms,
   variant: NebulaWorldVariant,
+  useNoteLights = true,
 ): StageWorldInstance {
   const root = new THREE.Group();
   root.name = `nebula-obsidian-${variant}`;
@@ -162,25 +163,29 @@ export function createNebulaWorld(
     color: '#080c17',
     rimScale: 1.55,
     facetScale: 0.85,
+    useNoteLights,
   });
 
   const planetMat = createObsidianMaterial(fog, lights, {
     color: '#070b15',
     rimScale: 1.7,
     facetScale: 0.9,
+    useNoteLights,
   });
 
   const planetRingMat = createObsidianMaterial(fog, lights, {
     color: '#0c1120',
     rimScale: 1.4,
     facetScale: 0.85,
-    side: THREE.DoubleSide,
+    side: THREE.FrontSide,
+    useNoteLights,
   });
 
   const sailMat = createObsidianMaterial(fog, lights, {
     color: '#060912',
     rimScale: 0.9,
     facetScale: 0.7,
+    useNoteLights,
   });
 
   const horizonRingMat = createObsidianMaterial(fog, lights, {
@@ -189,6 +194,7 @@ export function createNebulaWorld(
     facetScale: 0.95,
     emissive: '#3e2e4a',
     emissiveIntensity: 0.04,
+    useNoteLights,
   });
 
   const horizonEdgeMat = createAccentMatteMaterial(fog, {
@@ -388,12 +394,13 @@ export function createNebulaWorld(
   horizonArcInst.frustumCulled = false;
   horizonGroup.add(horizonArcInst);
 
-  const horizonEdgeHalos: THREE.Mesh[] = [];
-  for (let r = 0; r < HORIZON_RING_COUNT; r++) {
-    const halo = new THREE.Mesh(outerThinRingGeo, horizonEdgeMat);
-    horizonGroup.add(halo);
-    horizonEdgeHalos.push(halo);
-  }
+  const horizonEdgeInst = new THREE.InstancedMesh(
+    outerThinRingGeo,
+    horizonEdgeMat,
+    HORIZON_RING_COUNT,
+  );
+  horizonEdgeInst.frustumCulled = false;
+  horizonGroup.add(horizonEdgeInst);
 
   interface HorizonRingSpec {
     zBase: number;
@@ -670,6 +677,13 @@ export function createNebulaWorld(
     grainInst.visible = grainVis > 0.01;
     if (grainInst.visible) {
       grainMat.uniforms.uOpacity.value = (0.28 + grainStreamBlend * 0.12) * grainVis;
+      const grainColDirty =
+        lastGrainHiR !== _pal.highlight.r ||
+        lastGrainHiG !== _pal.highlight.g ||
+        lastGrainHiB !== _pal.highlight.b ||
+        lastGrainPriR !== _pal.primary.r ||
+        lastGrainPriG !== _pal.primary.g ||
+        lastGrainPriB !== _pal.primary.b;
       for (let i = 0; i < GRAIN_COUNT; i++) {
         const g = grains[i];
         const z = NEAR_Z - 4 - posMod(g.zBase - travel * grainSpeedMul, CORRIDOR_LEN);
@@ -689,10 +703,20 @@ export function createNebulaWorld(
         _dummy.scale.set(streakWidth, streakLen, 1);
         _dummy.updateMatrix();
         grainInst.setMatrixAt(i, _dummy.matrix);
-        grainInst.setColorAt(i, g.warm ? _pal.highlight : _pal.primary);
+        if (grainColDirty) {
+          grainInst.setColorAt(i, g.warm ? _pal.highlight : _pal.primary);
+        }
       }
       grainInst.instanceMatrix.needsUpdate = true;
-      if (grainInst.instanceColor) grainInst.instanceColor.needsUpdate = true;
+      if (grainColDirty && grainInst.instanceColor) {
+        grainInst.instanceColor.needsUpdate = true;
+        lastGrainHiR = _pal.highlight.r;
+        lastGrainHiG = _pal.highlight.g;
+        lastGrainHiB = _pal.highlight.b;
+        lastGrainPriR = _pal.primary.r;
+        lastGrainPriG = _pal.primary.g;
+        lastGrainPriB = _pal.primary.b;
+      }
     }
 
     // ---- 5. Peripheral Glass-Bell Star Sparks ----
@@ -739,14 +763,13 @@ export function createNebulaWorld(
 
       for (let r = 0; r < HORIZON_RING_COUNT; r++) {
         const spec = horizonSpecs[r];
-        const halo = horizonEdgeHalos[r];
         if (r >= horizonActiveCount) {
-          halo.visible = false;
+          _segPos.set(0, 0, -9999);
+          _segScale.setScalar(0);
+          _segQuat.identity();
+          _segMat4.compose(_segPos, _segQuat, _segScale);
+          horizonEdgeInst.setMatrixAt(r, _segMat4);
           for (let i = 0; i < HORIZON_SEGS; i++) {
-            _segPos.set(0, 0, -9999);
-            _segScale.setScalar(0);
-            _segQuat.identity();
-            _segMat4.compose(_segPos, _segQuat, _segScale);
             horizonArcInst.setMatrixAt(r * HORIZON_SEGS + i, _segMat4);
           }
           continue;
@@ -768,10 +791,9 @@ export function createNebulaWorld(
         _ringScale.setScalar(ringScale);
         _ringMat4.compose(_ringPos, _ringQuat, _ringScale);
 
-        halo.visible = passFade > 0.02;
-        halo.position.copy(_ringPos);
-        halo.quaternion.copy(_ringQuat);
-        halo.scale.setScalar(spec.radiusScale);
+        _segScale.setScalar(passFade > 0.02 ? spec.radiusScale : 0.0);
+        _segMat4.compose(_ringPos, _ringQuat, _segScale);
+        horizonEdgeInst.setMatrixAt(r, _segMat4);
 
         for (let i = 0; i < HORIZON_SEGS; i++) {
           const a = (i / HORIZON_SEGS) * Math.PI * 2;
@@ -785,6 +807,7 @@ export function createNebulaWorld(
         }
       }
       horizonArcInst.instanceMatrix.needsUpdate = true;
+      horizonEdgeInst.instanceMatrix.needsUpdate = true;
     }
   }
 
@@ -810,6 +833,13 @@ export function createNebulaWorld(
     for (const sm of sparkMats) sm.dispose();
     for (const em of echoMats) em.dispose();
   }
+
+  let lastGrainHiR = -1;
+  let lastGrainHiG = -1;
+  let lastGrainHiB = -1;
+  let lastGrainPriR = -1;
+  let lastGrainPriG = -1;
+  let lastGrainPriB = -1;
 
   return { update, dispose };
 }

@@ -313,7 +313,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         onChange={(v) => editCustom({ customBloom: v })}
       />
       <QualityToggle
-        label={t('settings.custom.dynamicBackground')}
+        label={t('settings.custom.dynamicBg')}
         checked={quality.customDynamicBackground}
         disabled={customOptDisabled}
         onChange={(v) => editCustom({ customDynamicBackground: v })}

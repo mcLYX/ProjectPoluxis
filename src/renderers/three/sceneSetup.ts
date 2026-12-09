@@ -1,10 +1,9 @@
 import type React from 'react';
 import * as THREE from 'three';
 import type { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import type { ChartData } from '../../types/game';
 import type { JudgeProjector, StoryboardPointerBridge } from '../../types/storyboard';
-import { BLOOM_LAYER, JUDGE_Z } from '../../gameplayConstants';
+import { JUDGE_Z } from '../../gameplayConstants';
 import { createSceneGroups, disposeSceneGroups, type SceneGroups } from './sceneGroups';
 import { createFrameGate } from '../../utils/frameLimiter';
 import { qualityStore } from '../../stores/qualityStore';
@@ -28,7 +27,6 @@ import { resolveStageBgMode, type StageBgController } from './stageBg/types';
 export interface BloomComposerState {
   bloomCam: THREE.PerspectiveCamera;
   bloomRT: THREE.WebGLRenderTarget;
-  bloomPass: UnrealBloomPass;
   overlayScene: THREE.Scene;
   overlayCam: THREE.OrthographicCamera;
   overlayMat: THREE.ShaderMaterial;
@@ -39,6 +37,330 @@ export interface ShatterSystemItem {
   velocities: Float32Array;
   startMs: number;
   duration: number;
+}
+
+export const PARTICLE_NEAR_Z = 2.5;
+export const PARTICLE_LINEAR_DENSITY = 1.6;
+export const PARTICLE_MAX_COUNT = 256;
+
+export function calcParticleActiveCount(renderDist: number): number {
+  const len = Math.max(1, PARTICLE_NEAR_Z + renderDist);
+  return Math.min(PARTICLE_MAX_COUNT, Math.max(32, Math.round(len * PARTICLE_LINEAR_DENSITY)));
+}
+
+export interface UltraPipeLightUniforms {
+  uPipeLightCount: { value: number };
+  uPipeLightStart: { value: THREE.Vector4[] };
+  uPipeLightEnd: { value: THREE.Vector4[] };
+  uPipeLightCol: { value: THREE.Vector4[] };
+  uPipeZFadeInv: { value: number };
+}
+
+export interface ClassicBgState {
+  mesh: THREE.Mesh;
+  uStartSrgb: THREE.Vector3;
+  uEndSrgb: THREE.Vector3;
+  uResolution: THREE.Vector2;
+  lastStart: string;
+  lastEnd: string;
+}
+
+const _classicColorTmp = new THREE.Color();
+const _classicRgbTmp = { r: 0, g: 0, b: 0 };
+
+export function setClassicBgColors(
+  classicBg: ClassicBgState | null,
+  gradientStart: string,
+  gradientEnd: string,
+): void {
+  if (!classicBg) return;
+  if (classicBg.lastStart !== gradientStart) {
+    classicBg.lastStart = gradientStart;
+    _classicColorTmp.set(gradientStart).getRGB(_classicRgbTmp, THREE.SRGBColorSpace);
+    classicBg.uStartSrgb.set(_classicRgbTmp.r, _classicRgbTmp.g, _classicRgbTmp.b);
+  }
+  if (classicBg.lastEnd !== gradientEnd) {
+    classicBg.lastEnd = gradientEnd;
+    _classicColorTmp.set(gradientEnd).getRGB(_classicRgbTmp, THREE.SRGBColorSpace);
+    classicBg.uEndSrgb.set(_classicRgbTmp.r, _classicRgbTmp.g, _classicRgbTmp.b);
+  }
+}
+
+export interface SyncStageBgLayerOpts {
+  groups: SceneGroups;
+  chart: ChartData;
+  stageBgMode: ReturnType<typeof resolveStageBgMode>;
+  hasAuthoredBg: boolean;
+  viewportWidth: number;
+  viewportHeight: number;
+  useBloom: boolean;
+  allowDynamicLighting: boolean;
+  renderDist: number;
+  particleSprite: THREE.CanvasTexture | null;
+  particleFieldRef: React.MutableRefObject<THREE.Points | null>;
+  particleVelRef: React.MutableRefObject<Float32Array | null>;
+  classicBgRef: React.MutableRefObject<ClassicBgState | null>;
+  stageBgControllerRef: React.MutableRefObject<StageBgController | null>;
+  ultraWallsRef: React.MutableRefObject<THREE.Group | null>;
+  ultraLightPoolRef: React.MutableRefObject<THREE.PointLight[]>;
+}
+
+/**
+ * Mounts or hot-swaps the 3D background layer (`particle-flow` / `story` / `theme` / `none`)
+ * and classic tunnel lighting without destroying the WebGLRenderer or note meshes.
+ */
+export function syncStageBgLayer(opts: SyncStageBgLayerOpts): void {
+  const {
+    groups,
+    chart,
+    stageBgMode,
+    hasAuthoredBg,
+    viewportWidth,
+    viewportHeight,
+    useBloom,
+    allowDynamicLighting,
+    renderDist,
+    particleSprite,
+    particleFieldRef,
+    particleVelRef,
+    classicBgRef,
+    stageBgControllerRef,
+    ultraWallsRef,
+    ultraLightPoolRef,
+  } = opts;
+
+  if (classicBgRef.current) {
+    classicBgRef.current.mesh.removeFromParent();
+    classicBgRef.current.mesh.geometry.dispose();
+    (classicBgRef.current.mesh.material as THREE.Material).dispose();
+    classicBgRef.current = null;
+  }
+
+  if (particleFieldRef.current) {
+    particleFieldRef.current.removeFromParent();
+    particleFieldRef.current.geometry.dispose();
+    (particleFieldRef.current.material as THREE.Material).dispose();
+    particleFieldRef.current = null;
+    particleVelRef.current = null;
+  }
+  if (stageBgControllerRef.current) {
+    stageBgControllerRef.current.dispose();
+    stageBgControllerRef.current = null;
+  }
+  if (ultraWallsRef.current) {
+    ultraWallsRef.current.removeFromParent();
+    ultraWallsRef.current.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.geometry.dispose();
+        if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+        else obj.material.dispose();
+      }
+    });
+    ultraWallsRef.current = null;
+  }
+  if (ultraLightPoolRef.current.length > 0 || groups.lighting.children.length > 0) {
+    for (const pl of ultraLightPoolRef.current) pl.removeFromParent();
+    ultraLightPoolRef.current = [];
+    for (let i = groups.lighting.children.length - 1; i >= 0; i--) {
+      groups.lighting.children[i].removeFromParent();
+    }
+  }
+
+  if (stageBgMode.kind === 'particle-flow') {
+    const activeCount = calcParticleActiveCount(renderDist);
+    const pos = new Float32Array(PARTICLE_MAX_COUNT * 3);
+    const vel = new Float32Array(PARTICLE_MAX_COUNT * 3);
+    const span = PARTICLE_NEAR_Z + renderDist;
+    for (let i = 0; i < PARTICLE_MAX_COUNT; i++) {
+      pos[i * 3] = (Math.random() - 0.5) * 7.0;
+      pos[i * 3 + 1] = (Math.random() - 0.5) * 4.5;
+      pos[i * 3 + 2] = PARTICLE_NEAR_Z - Math.random() * span;
+      vel[i * 3] = (Math.random() - 0.5) * 0.012;
+      vel[i * 3 + 1] = (Math.random() - 0.5) * 0.012;
+      vel[i * 3 + 2] = 0;
+    }
+    const pGeo = new THREE.BufferGeometry();
+    const posAttr = new THREE.BufferAttribute(pos, 3);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    pGeo.setAttribute('position', posAttr);
+    pGeo.setDrawRange(0, activeCount);
+    const pMat = new THREE.PointsMaterial({
+      color: new THREE.Color(chart.metadata.bgScheme.accentColor || '#00f0ff'),
+      size: PARTICLE_DUST_SIZE,
+      map: particleSprite,
+      transparent: true,
+      opacity: 1.0,
+      sizeAttenuation: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const field = new THREE.Points(pGeo, pMat);
+    field.userData.particleRenderDist = renderDist;
+    field.userData.particleActiveCount = activeCount;
+    groups.fx.add(field);
+    particleFieldRef.current = field;
+    particleVelRef.current = vel;
+  } else if (stageBgMode.kind === 'story' || stageBgMode.kind === 'theme') {
+    stageBgControllerRef.current = createStageBgController({
+      groups,
+      chart,
+      mode: stageBgMode,
+      allowBloom: useBloom,
+      allowDynamicLighting,
+    });
+  }
+
+  const isClassicTunnelBg =
+    stageBgMode.kind === 'particle-flow' || stageBgMode.kind === 'none';
+
+  if (isClassicTunnelBg && !hasAuthoredBg) {
+    const uStartSrgb = new THREE.Vector3();
+    const uEndSrgb = new THREE.Vector3();
+    const uResolution = new THREE.Vector2(Math.max(1, viewportWidth), Math.max(1, viewportHeight));
+    const classicGeo = new THREE.PlaneGeometry(2, 2);
+    const classicMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uStartSrgb: { value: uStartSrgb },
+        uEndSrgb: { value: uEndSrgb },
+        uResolution: { value: uResolution },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = position.xy * 0.5 + 0.5;
+          gl_Position = vec4(position.xy, 0.99999, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uStartSrgb;
+        uniform vec3 uEndSrgb;
+        uniform vec2 uResolution;
+        varying vec2 vUv;
+        void main() {
+          vec2 delta = (vUv - 0.5) * uResolution;
+          float rNorm = length(delta) / (0.5 * max(1.0, length(uResolution)));
+          float t = clamp((rNorm - 0.216) / 0.684, 0.0, 1.0);
+          vec3 srgb = mix(uEndSrgb, uStartSrgb, t);
+          srgb = mix(vec3(0.0392, 0.0510, 0.0706), srgb, 0.75);
+          gl_FragColor = vec4(srgb, 1.0);
+        }
+      `,
+      depthTest: true,
+      depthWrite: false,
+      transparent: false,
+    });
+    const classicMesh = new THREE.Mesh(classicGeo, classicMat);
+    classicMesh.frustumCulled = false;
+    classicMesh.renderOrder = -50;
+    groups.bg.add(classicMesh);
+    const state: ClassicBgState = {
+      mesh: classicMesh,
+      uStartSrgb,
+      uEndSrgb,
+      uResolution,
+      lastStart: '',
+      lastEnd: '',
+    };
+    const gs = chart.metadata.bgScheme?.gradientStart || '#050c1e';
+    const ge = chart.metadata.bgScheme?.gradientEnd || '#0c182c';
+    setClassicBgColors(state, gs, ge);
+    classicBgRef.current = state;
+  }
+
+  if (allowDynamicLighting && isClassicTunnelBg) {
+    const walls = new THREE.Group();
+    const tunnelLen = renderDist + 10;
+    const pipeLights: UltraPipeLightUniforms = {
+      uPipeLightCount: { value: 0 },
+      uPipeLightStart: { value: Array.from({ length: 8 }, () => new THREE.Vector4(0, 0, 0, 0)) },
+      uPipeLightEnd: { value: Array.from({ length: 8 }, () => new THREE.Vector4(0, 0, 0, 0)) },
+      uPipeLightCol: { value: Array.from({ length: 8 }, () => new THREE.Vector4(0, 0, 0, 0)) },
+      uPipeZFadeInv: { value: 1.0 / Math.max(12.0, renderDist * 0.45) },
+    };
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: 0x1a2440,
+      roughness: 0.85,
+      metalness: 0.05,
+      side: THREE.BackSide,
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
+    });
+    wallMat.customProgramCacheKey = () => 'ultra-walls-pipe-seg-v1';
+    wallMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uPipeLightCount = pipeLights.uPipeLightCount;
+      shader.uniforms.uPipeLightStart = pipeLights.uPipeLightStart;
+      shader.uniforms.uPipeLightEnd = pipeLights.uPipeLightEnd;
+      shader.uniforms.uPipeLightCol = pipeLights.uPipeLightCol;
+      shader.uniforms.uPipeZFadeInv = pipeLights.uPipeZFadeInv;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          'void main() {',
+          'varying vec3 vWallWorldPos;\nvoid main() {',
+        )
+        .replace(
+          '#include <begin_vertex>',
+          '#include <begin_vertex>\nvWallWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;',
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          'void main() {',
+          `uniform int uPipeLightCount;
+uniform vec4 uPipeLightStart[8];
+uniform vec4 uPipeLightEnd[8];
+uniform vec4 uPipeLightCol[8];
+uniform float uPipeZFadeInv;
+varying vec3 vWallWorldPos;
+void main() {`,
+        )
+        .replace(
+          '#include <lights_fragment_end>',
+          `#include <lights_fragment_end>
+for (int i = 0; i < 8; i++) {
+  if (i >= uPipeLightCount) break;
+  float radius = uPipeLightStart[i].w;
+  if (radius > 0.01) {
+    vec3 a = uPipeLightStart[i].xyz;
+    vec3 ab = uPipeLightEnd[i].xyz - a;
+    float abLenSq = max(1e-4, dot(ab, ab));
+    float segT = clamp(dot(vWallWorldPos - a, ab) / abLenSq, 0.0, 1.0);
+    vec3 lightPt = a + ab * segT;
+    vec3 lVecView = (viewMatrix * vec4(lightPt - vWallWorldPos, 0.0)).xyz;
+    float lDist = length(lVecView);
+    IncidentLight pipeDirectLight;
+    pipeDirectLight.direction = lVecView / max(lDist, 0.0001);
+    float pipeAtten = getDistanceAttenuation(lDist, radius, 1.6);
+    float zNorm = abs(lightPt.z) * uPipeZFadeInv;
+    float zAtten = exp(-zNorm * zNorm * 1.8);
+    pipeDirectLight.color = uPipeLightCol[i].rgb * (uPipeLightCol[i].a * pipeAtten * zAtten);
+    pipeDirectLight.visible = (pipeDirectLight.color != vec3(0.0));
+    RE_Direct(pipeDirectLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
+  }
+}`,
+        );
+    };
+    const roomGeo = new THREE.BoxGeometry(8, 5.5, tunnelLen);
+    const room = new THREE.Mesh(roomGeo, wallMat);
+    room.position.set(0, 0, -tunnelLen / 2 + 2);
+    // Always draw tunnel walls before transparent gameplay notes/pipes (renderOrder 0)
+    // so notes crossing the room center (-tunnelLen/2 + 2) never flip draw order and pop.
+    room.renderOrder = -20;
+    walls.userData.pipeLights = pipeLights;
+    walls.add(room);
+    groups.gameplay.add(walls);
+    ultraWallsRef.current = walls;
+
+    groups.lighting.add(new THREE.AmbientLight(0x3a4870, 0.6));
+
+    const lightPool: THREE.PointLight[] = [];
+    for (let i = 0; i < 8; i++) {
+      const pl = new THREE.PointLight(0xffffff, 0, 1800, 1.6);
+      pl.position.set(0, 0, -100);
+      groups.lighting.add(pl);
+      lightPool.push(pl);
+    }
+    ultraLightPoolRef.current = lightPool;
+  }
 }
 
 export interface SetupThreeSceneDeps {
@@ -63,6 +385,7 @@ export interface SetupThreeSceneDeps {
   particleFieldRef: React.MutableRefObject<THREE.Points | null>;
   particleVelRef: React.MutableRefObject<Float32Array | null>;
   particleSpriteRef: React.MutableRefObject<THREE.CanvasTexture | null>;
+  classicBgRef: React.MutableRefObject<ClassicBgState | null>;
   stageBgControllerRef: React.MutableRefObject<StageBgController | null>;
   ultraWallsRef: React.MutableRefObject<THREE.Group | null>;
   ultraLightPoolRef: React.MutableRefObject<THREE.PointLight[]>;
@@ -116,6 +439,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     particleFieldRef,
     particleVelRef,
     particleSpriteRef,
+    classicBgRef,
     stageBgControllerRef,
     ultraWallsRef,
     ultraLightPoolRef,
@@ -240,7 +564,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
 
   const toggles = chart.metadata.effectToggles || {
     bloom: true,
-    dynamicBackground: true,
+    dynamicBg: true,
     projection: true,
     gridLines: true,
   };
@@ -248,7 +572,12 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
   const gridColor = new THREE.Color(chart.metadata.bgScheme.accentColor || '#00f0ff');
   const tunnel = new THREE.Group();
   tunnel.name = 'tunnel-grid';
-  const dMat = new THREE.LineBasicMaterial({ color: gridColor, transparent: true, opacity: 0.18 });
+  const dMat = new THREE.LineBasicMaterial({
+    color: gridColor,
+    transparent: true,
+    opacity: 0.18,
+    depthWrite: false,
+  });
   dMat.userData.isTunnelGrid = true;
   [
     [-3.6, -2.4],
@@ -260,28 +589,33 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     [1.8, 1.2],
     [-1.8, 1.2],
   ].forEach(([cx, cy]) => {
-    tunnel.add(
-      new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(cx * 1.8, cy * 1.8, -90),
-          new THREE.Vector3(cx, cy, 0),
-        ]),
-        dMat,
-      ),
-    );
-  });
-  tunnel.add(
-    new THREE.Line(
+    const line = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(-3.8, -2.5, 0),
-        new THREE.Vector3(3.8, -2.5, 0),
-        new THREE.Vector3(3.8, 2.5, 0),
-        new THREE.Vector3(-3.8, 2.5, 0),
-        new THREE.Vector3(-3.8, -2.5, 0),
+        new THREE.Vector3(cx * 1.8, cy * 1.8, -90),
+        new THREE.Vector3(cx, cy, 0),
       ]),
-      new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35 }),
-    ),
+      dMat,
+    );
+    line.renderOrder = -10;
+    tunnel.add(line);
+  });
+  const judgeBorder = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(-3.8, -2.5, 0),
+      new THREE.Vector3(3.8, -2.5, 0),
+      new THREE.Vector3(3.8, 2.5, 0),
+      new THREE.Vector3(-3.8, 2.5, 0),
+      new THREE.Vector3(-3.8, -2.5, 0),
+    ]),
+    new THREE.LineBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.35,
+      depthWrite: false,
+    }),
   );
+  judgeBorder.renderOrder = -10;
+  tunnel.add(judgeBorder);
   tunnel.visible = toggles.gridLines !== false;
 
   const gizmoMat = new THREE.LineBasicMaterial({
@@ -403,43 +737,11 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
   scene.add(groups.lighting);
   groups.gameplay.add(tunnel);
 
-  const useBloom = allowBloomRef.current && toggles.bloom !== false;
-  if (useBloom) {
-    scene.background = null;
-    camera.layers.enable(BLOOM_LAYER);
-    const bloomCam = camera.clone();
-    bloomCam.layers.set(BLOOM_LAYER);
-    const bloomRT = new THREE.WebGLRenderTarget(w, h, {
-      type: THREE.HalfFloatType,
-      format: THREE.RGBAFormat,
-    });
-    const bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.0, 0.7, 0.0);
-    const overlayScene = new THREE.Scene();
-    const overlayCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    const overlayMat = new THREE.ShaderMaterial({
-      uniforms: { tDiffuse: { value: null } },
-      vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
-      fragmentShader: `uniform sampler2D tDiffuse; varying vec2 vUv; void main() { gl_FragColor = texture2D(tDiffuse, vUv); }`,
-      transparent: true,
-      depthTest: false,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    overlayScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), overlayMat));
-    bloomComposerRef.current = {
-      bloomCam,
-      bloomRT,
-      bloomPass,
-      overlayScene,
-      overlayCam,
-      overlayMat,
-    };
-    composerRef.current = null;
-  } else {
-    scene.background = null;
-    bloomComposerRef.current = null;
-    composerRef.current = null;
-  }
+  const useBloom = false;
+  void allowBloomRef;
+  scene.background = null;
+  bloomComposerRef.current = null;
+  composerRef.current = null;
 
   const sc = document.createElement('canvas');
   sc.width = 32;
@@ -457,7 +759,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
 
   const stageBgMode = resolveStageBgMode({
     allowDynamicBackground: allowDynamicBackgroundRef.current,
-    chartDynamicBackgroundToggle: toggles.dynamicBackground,
+    chartDynamicBackgroundToggle: toggles.dynamicBg,
     disableExtraContent: disableExtraContentRef.current,
     hasAuthoredBg,
     hasCustomAudio,
@@ -466,89 +768,24 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     songId: songIdRef.current,
   });
 
-  if (stageBgMode.kind === 'particle-flow') {
-    stageBgControllerRef.current = null;
-    const renderDist = renderDistRef.current;
-    const PCOUNT = Math.min(180, Math.max(40, Math.round(renderDist * 1.6)));
-    const pos = new Float32Array(PCOUNT * 3);
-    const vel = new Float32Array(PCOUNT * 3);
-    for (let i = 0; i < PCOUNT; i++) {
-      pos[i * 3] = (Math.random() - 0.5) * 7.0;
-      pos[i * 3 + 1] = (Math.random() - 0.5) * 4.5;
-      pos[i * 3 + 2] = 5 - Math.random() * (renderDist + 5);
-      vel[i * 3] = (Math.random() - 0.5) * 0.012;
-      vel[i * 3 + 1] = (Math.random() - 0.5) * 0.012;
-      vel[i * 3 + 2] = 0;
-    }
-    const pGeo = new THREE.BufferGeometry();
-    pGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const pMat = new THREE.PointsMaterial({
-      color: new THREE.Color(chart.metadata.bgScheme.accentColor || '#00f0ff'),
-      size: PARTICLE_DUST_SIZE,
-      map: particleSpriteRef.current,
-      transparent: true,
-      opacity: 0.5,
-      sizeAttenuation: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    const field = new THREE.Points(pGeo, pMat);
-    field.layers.enable(BLOOM_LAYER);
-    groups.fx.add(field);
-    particleFieldRef.current = field;
-    particleVelRef.current = vel;
-  } else if (stageBgMode.kind === 'story' || stageBgMode.kind === 'theme') {
-    particleFieldRef.current = null;
-    particleVelRef.current = null;
-    stageBgControllerRef.current = createStageBgController({
-      groups,
-      chart,
-      mode: stageBgMode,
-      allowBloom: useBloom,
-      allowDynamicLighting: allowDynamicLightingRef.current,
-    });
-  } else {
-    particleFieldRef.current = null;
-    particleVelRef.current = null;
-    stageBgControllerRef.current = null;
-  }
-
-  const isClassicTunnelBg =
-    stageBgMode.kind === 'particle-flow' || stageBgMode.kind === 'none';
-
-  if (allowDynamicLightingRef.current && isClassicTunnelBg) {
-    const walls = new THREE.Group();
-    const wallMat = new THREE.MeshStandardMaterial({
-      color: 0x1a2440,
-      roughness: 0.85,
-      metalness: 0.05,
-      side: THREE.BackSide,
-      transparent: true,
-      opacity: 0.55,
-      depthWrite: false,
-    });
-    const tunnelLen = renderDistRef.current + 10;
-    const roomGeo = new THREE.BoxGeometry(8, 5.5, tunnelLen);
-    const room = new THREE.Mesh(roomGeo, wallMat);
-    room.position.set(0, 0, -tunnelLen / 2 + 2);
-    walls.add(room);
-    groups.gameplay.add(walls);
-    ultraWallsRef.current = walls;
-
-    groups.lighting.add(new THREE.AmbientLight(0x3a4870, 0.6));
-
-    const lightPool: THREE.PointLight[] = [];
-    for (let i = 0; i < 8; i++) {
-      const pl = new THREE.PointLight(0xffffff, 0, 1800, 1.6);
-      pl.position.set(0, 0, -100);
-      groups.lighting.add(pl);
-      lightPool.push(pl);
-    }
-    ultraLightPoolRef.current = lightPool;
-  } else {
-    ultraWallsRef.current = null;
-    ultraLightPoolRef.current = [];
-  }
+  syncStageBgLayer({
+    groups,
+    chart,
+    stageBgMode,
+    hasAuthoredBg,
+    viewportWidth: w,
+    viewportHeight: h,
+    useBloom,
+    allowDynamicLighting: allowDynamicLightingRef.current,
+    renderDist: renderDistRef.current,
+    particleSprite: particleSpriteRef.current,
+    particleFieldRef,
+    particleVelRef,
+    classicBgRef,
+    stageBgControllerRef,
+    ultraWallsRef,
+    ultraLightPoolRef,
+  });
 
   let resizeDisposed = false;
   const applyViewportSize = () => {
@@ -565,11 +802,13 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     cameraRef.current.updateProjectionMatrix();
     rendererRef.current.setPixelRatio(Math.min(window.devicePixelRatio, 1.25) * renderScaleRef.current);
     rendererRef.current.setSize(ww, hh, false);
+    if (classicBgRef.current) {
+      classicBgRef.current.uResolution.set(ww, hh);
+    }
     if (composerRef.current) composerRef.current.setSize(ww, hh);
     if (bloomComposerRef.current) {
       const bc = bloomComposerRef.current;
       bc.bloomRT.setSize(ww, hh);
-      bc.bloomPass.setSize(ww, hh);
       bc.bloomCam.aspect = aspect;
       bc.bloomCam.updateProjectionMatrix();
     }
@@ -641,7 +880,6 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     if (bloomComposerRef.current) {
       const bc = bloomComposerRef.current;
       bc.bloomRT.dispose();
-      bc.bloomPass.dispose();
       bc.overlayMat.dispose();
       bc.overlayScene.children.forEach((c) => {
         if (c instanceof THREE.Mesh) c.geometry.dispose();
@@ -654,6 +892,12 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
       (particleFieldRef.current.material as THREE.Material).dispose();
       particleFieldRef.current = null;
       particleVelRef.current = null;
+    }
+    if (classicBgRef.current) {
+      classicBgRef.current.mesh.removeFromParent();
+      classicBgRef.current.mesh.geometry.dispose();
+      (classicBgRef.current.mesh.material as THREE.Material).dispose();
+      classicBgRef.current = null;
     }
     if (stageBgControllerRef.current) {
       stageBgControllerRef.current.dispose();

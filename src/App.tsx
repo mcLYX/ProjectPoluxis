@@ -1696,17 +1696,6 @@ export function App() {
         onEditorWheel={handleEditorWheel}
       />
 
-      {/* 黑场过渡在背景层：只在“切到菜单”时出现，盖住游戏画布，
-          但在 HUD / 菜单下面。菜单从这块黑底上淡入；进入游戏时没有黑场。 */}
-      <div
-        aria-hidden
-        className="absolute inset-0 z-[5] bg-black pointer-events-none"
-        style={{
-          opacity: gameState === 'menu' && transitionPhase === 'fade-in' ? 1 : 0,
-          transition: 'none',
-        }}
-      />
-
       {/* ── UI 层：游戏内 / 编辑器 UI 全屏铺满，仅靠 safe-area 避开刘海/灵动岛；不再有 2:1 强行限制 ── */}
       <div
         ref={hudLayerRef}

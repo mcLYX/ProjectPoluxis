@@ -315,8 +315,8 @@ export interface ChartMetadata {
   effectToggles: {
     bloom: boolean;
     /** 动态背景开关（3D 舞台 / 粒子流 / 内置故事 BGA）。 */
-    dynamicBackground: boolean;
-    /** @deprecated 旧谱面字段，仅用于兼容读取；新代码使用 dynamicBackground。 */
+    dynamicBg: boolean;
+    /** @deprecated 旧谱面字段，仅用于兼容读取/导出；新代码使用 dynamicBg。 */
     particles?: boolean;
     projection: boolean;
     gridLines: boolean;

@@ -34,6 +34,7 @@ class StageBgDebugStore {
   /** Direct mutable reference read inside the Three.js render loop (zero GC). */
   readonly params: StageBgDebugParams = { ...DEFAULT_STAGE_BG_DEBUG };
   private _active = false;
+  version = 0;
   private _snapshot: { active: boolean; params: StageBgDebugParams } = {
     active: false,
     params: { ...DEFAULT_STAGE_BG_DEBUG },
@@ -69,6 +70,7 @@ class StageBgDebugStore {
   }
 
   private _emit(): void {
+    this.version++;
     this._snapshot = { active: this._active, params: { ...this.params } };
     for (const fn of this._listeners) fn();
   }

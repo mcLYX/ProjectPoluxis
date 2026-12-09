@@ -38,7 +38,7 @@ export function exportChartJson(chart: ChartData): string {
   //  - 没有显式图层 → 不加 layers / schemaVersion；
   //  - 有显式图层 → 标记为 v2；
   //  - layers 是空数组 → 直接剥掉，不留无意义的键。
-  // effectToggles 是唯一例外：过渡期同时写 dynamicBackground 与旧 particles。
+  // effectToggles 是唯一例外：过渡期同时写 dynamicBg 与旧 particles。
   if (Array.isArray(chart.layers) && chart.layers.length > 0) {
     out = { ...chart, metadata: { ...chart.metadata, schemaVersion: 'v2' } };
   } else if (Array.isArray(chart.layers)) {
@@ -49,9 +49,9 @@ export function exportChartJson(chart: ChartData): string {
   // Keep the legacy `particles` key in sync while old readers still depend on it.
   const toggles = out.metadata?.effectToggles;
   if (toggles) {
-    const dynamicBackground =
-      typeof toggles.dynamicBackground === 'boolean'
-        ? toggles.dynamicBackground
+    const dynamicBg =
+      typeof toggles.dynamicBg === 'boolean'
+        ? toggles.dynamicBg
         : toggles.particles !== false;
     out = {
       ...out,
@@ -59,8 +59,8 @@ export function exportChartJson(chart: ChartData): string {
         ...out.metadata,
         effectToggles: {
           ...toggles,
-          dynamicBackground,
-          particles: dynamicBackground,
+          dynamicBg,
+          particles: dynamicBg,
         },
       },
     };

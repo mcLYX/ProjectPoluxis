@@ -13,7 +13,7 @@ function buildMidStartChart(): ChartData {
       offset: 0,
       noteColor: '#00f0ff',
       bgScheme: { gradientStart: '#050c1e', gradientEnd: '#1b072c', accentColor: '#00f0ff' },
-      effectToggles: { bloom: true, dynamicBackground: true, projection: true, gridLines: true },
+      effectToggles: { bloom: true, dynamicBg: true, projection: true, gridLines: true },
     },
     notes: [
       { id: 'tap-early', type: 'tap', beat: 4, x: 0, y: 0 },

@@ -236,8 +236,6 @@ export const SongSelect: React.FC<SongSelectProps> = React.memo(({
   const [bgLayers, setBgLayers] = useState<{ a: string; b: string }>({ a: '', b: '' });
   const [activeBgLayer, setActiveBgLayer] = useState<'a' | 'b'>('a');
   const activeBgLayerRef = useRef<'a' | 'b'>('a');
-  /** 封面层显隐都延迟 500ms，再走 600ms 淡入/淡出。 */
-  const [bgRevealed, setBgRevealed] = useState(false);
 
   const notifyStateChange = useCallback(() => {
     onStateChange?.({
@@ -430,18 +428,6 @@ export const SongSelect: React.FC<SongSelectProps> = React.memo(({
     if (item.cover) return `url("${resolveBeatmapUrl(item.cover)}")`;
     return dimAccentGradient(item.accentColor || DEFAULT_ACCENT);
   })();
-
-  useEffect(() => {
-    let timer: number | undefined;
-    if (activeBgCoverItemId) {
-      if (!bgRevealed) timer = window.setTimeout(() => setBgRevealed(true), BG_FADE_DELAY_MS);
-    } else if (bgRevealed) {
-      timer = window.setTimeout(() => setBgRevealed(false), BG_FADE_DELAY_MS);
-    }
-    return () => {
-      if (timer) window.clearTimeout(timer);
-    };
-  }, [activeBgCoverItemId, bgRevealed]);
 
   useEffect(() => {
     if (!targetBg) return;
@@ -1072,7 +1058,7 @@ export const SongSelect: React.FC<SongSelectProps> = React.memo(({
       <div
         aria-hidden
         className="absolute inset-0 z-0 overflow-hidden pointer-events-none"
-        style={{ opacity: bgRevealed ? 1 : 0, transition: 'opacity 600ms ease' }}
+        style={{ opacity: activeBgCoverItemId ? 1 : 0, transition: `opacity 600ms ease ${BG_FADE_DELAY_MS}ms` }}
       >
         <div
           className="absolute inset-0 bg-cover bg-center"

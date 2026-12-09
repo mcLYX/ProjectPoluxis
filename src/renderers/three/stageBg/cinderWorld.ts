@@ -104,6 +104,9 @@ interface BasaltSlot {
   radius: number;
   height: number;
   rotY: number;
+  shadeR: number;
+  shadeG: number;
+  shadeB: number;
   hasSpike: boolean;
   spikeYFrac: number;
   spikeTilt: number;
@@ -124,6 +127,9 @@ interface WingSlot {
   len: number;
   baseTiltZ: number;
   phase: number;
+  shadeR: number;
+  shadeG: number;
+  shadeB: number;
 }
 
 interface SparkSlot {
@@ -156,6 +162,7 @@ export function createCinderWorld(
   fog: StageFogUniforms,
   lights: StageLightUniforms,
   variant: CinderWorldVariant,
+  useNoteLights = true,
 ): StageWorldInstance {
   const root = new THREE.Group();
   root.name = `cinder-obsidian-${variant}`;
@@ -171,12 +178,14 @@ export function createCinderWorld(
     underGlowColor: '#8c280e',
     underGlowIntensity: 0.3,
     underGlowHeight: 0.36,
+    useNoteLights,
   });
 
   const beamMat = createObsidianMaterial(fog, lights, {
     color: '#09060c',
     rimScale: 0.9,
     facetScale: 0.75,
+    useNoteLights,
   });
 
   const spikeMat = createObsidianMaterial(fog, lights, {
@@ -185,6 +194,7 @@ export function createCinderWorld(
     facetScale: 1.15,
     emissive: '#26789c',
     emissiveIntensity: 0.14,
+    useNoteLights,
   });
 
   const crystalWingMat = createObsidianMaterial(fog, lights, {
@@ -193,6 +203,7 @@ export function createCinderWorld(
     facetScale: 1.25,
     emissive: '#247399',
     emissiveIntensity: 0.08,
+    useNoteLights,
   });
 
   const fissureMat = createAccentMatteMaterial(fog, {
@@ -257,6 +268,9 @@ export function createCinderWorld(
       radius,
       height,
       rotY: rand() * Math.PI,
+      shadeR: shade,
+      shadeG: shade * 0.96,
+      shadeB: shade * 0.98,
       hasSpike,
       spikeYFrac: 0.42 + rand() * 0.34,
       spikeTilt: 0.48 + rand() * 0.45,
@@ -267,6 +281,7 @@ export function createCinderWorld(
       shatterSpin: (rand() - 0.5) * 3.8,
     });
   }
+  basaltSlots.sort((a, b) => a.zBase - b.zBase);
   if (basaltInst.instanceColor) basaltInst.instanceColor.needsUpdate = true;
 
   const spikeInst = new THREE.InstancedMesh(spikeGeo, spikeMat, Math.max(1, spikeCount));
@@ -277,21 +292,19 @@ export function createCinderWorld(
   fissureInst.frustumCulled = false;
   basaltGroup.add(fissureInst);
 
-  // ---- 2. High-Pressure Top/Bottom Stone Beams ----
+  // ---- 2. High-Pressure Top/Bottom Stone Beams (Instanced) ----
   const beamGroup = new THREE.Group();
   root.add(beamGroup);
 
-  const beams: Array<{ mesh: THREE.Mesh; signY: -1 | 1; zBase: number }> = [];
+  const beamInst = new THREE.InstancedMesh(beamGeo, beamMat, BEAM_PAIRS * 2);
+  beamInst.frustumCulled = false;
+  beamGroup.add(beamInst);
+
+  const beams: Array<{ signY: -1 | 1; zBase: number }> = [];
   for (let i = 0; i < BEAM_PAIRS; i++) {
     const zBase = -22 - i * 16;
-    const topBeam = new THREE.Mesh(beamGeo, beamMat);
-    beamGroup.add(topBeam);
-    beams.push({ mesh: topBeam, signY: 1, zBase });
-
-    const botBeam = new THREE.Mesh(beamGeo, beamMat);
-    botBeam.rotation.z = Math.PI;
-    beamGroup.add(botBeam);
-    beams.push({ mesh: botBeam, signY: -1, zBase });
+    beams.push({ signY: 1, zBase });
+    beams.push({ signY: -1, zBase });
   }
 
   // ---- 3. Symmetrical Outer Crystal Wings ----
@@ -324,6 +337,9 @@ export function createCinderWorld(
       len: 11.0 + (pairIdx % 4) * 2.8,
       baseTiltZ,
       phase: pairIdx * 0.52,
+      shadeR: shade * 0.92,
+      shadeG: shade * 1.0,
+      shadeB: shade * 1.08,
     });
   }
   if (wingInst.instanceColor) wingInst.instanceColor.needsUpdate = true;
@@ -558,11 +574,17 @@ export function createCinderWorld(
       fissureInst.visible = fissureVis > 0.01;
 
       const shatterEase = 1 - Math.pow(1 - basaltShatter, 2.3);
+      const uBasalt = posMod(travel, CORRIDOR_LEN);
+      let basaltSplit = 0;
+      while (basaltSplit < BASALT_COUNT && basaltSlots[basaltSplit].zBase < uBasalt) basaltSplit++;
+      const basaltSplitChanged = basaltSplit !== lastBasaltSplit;
+      lastBasaltSplit = basaltSplit;
+
       let sIdx = 0;
       let fIdx = 0;
 
-      for (let i = 0; i < BASALT_COUNT; i++) {
-        const bs = basaltSlots[i];
+      for (let k = 0; k < BASALT_COUNT; k++) {
+        const bs = basaltSlots[(basaltSplit + k) % BASALT_COUNT];
         const z = NEAR_Z - posMod(bs.zBase - travel, CORRIDOR_LEN);
         const x =
           bs.xBase -
@@ -578,7 +600,10 @@ export function createCinderWorld(
         );
         _dummy.scale.set(bs.radius, bs.height, bs.radius);
         _dummy.updateMatrix();
-        basaltInst.setMatrixAt(i, _dummy.matrix);
+        basaltInst.setMatrixAt(k, _dummy.matrix);
+        if (basaltSplitChanged) {
+          basaltInst.setColorAt(k, _tmpColor.setRGB(bs.shadeR, bs.shadeG, bs.shadeB));
+        }
 
         if (bs.hasSpike) {
           if (spikeInst.visible) {
@@ -609,6 +634,7 @@ export function createCinderWorld(
       }
 
       basaltInst.instanceMatrix.needsUpdate = true;
+      if (basaltSplitChanged && basaltInst.instanceColor) basaltInst.instanceColor.needsUpdate = true;
       if (spikeInst.visible) spikeInst.instanceMatrix.needsUpdate = true;
       if (fissureInst.visible) fissureInst.instanceMatrix.needsUpdate = true;
     }
@@ -622,8 +648,13 @@ export function createCinderWorld(
         const bm = beams[i];
         const yRest = 15.2;
         const yPos = bm.signY * (yRest - beamInsetY + (1 - beamVis) * 8.0 + shatterEase * 32.0);
-        bm.mesh.position.set(0, yPos, bm.zBase);
+        _dummy.position.set(0, yPos, bm.zBase);
+        _dummy.rotation.set(0, 0, bm.signY < 0 ? Math.PI : 0);
+        _dummy.scale.set(1, 1, 1);
+        _dummy.updateMatrix();
+        beamInst.setMatrixAt(i, _dummy.matrix);
       }
+      beamInst.instanceMatrix.needsUpdate = true;
     }
 
     // ---- 3. Symmetrical Outer Crystal Wings ----
@@ -631,8 +662,14 @@ export function createCinderWorld(
     if (wingGroup.visible) {
       crystalWingMat.uniforms.uMistWash.value = 1 - wingVis;
       const wingBreath = Math.sin(b * 0.785) * wingClimax;
-      for (let i = 0; i < WING_COUNT; i++) {
-        const ws = wingSlots[i];
+      const uWing = posMod(travel * 1.05, CORRIDOR_LEN);
+      let wingSplit = 0;
+      while (wingSplit < WING_COUNT && wingSlots[wingSplit].zBase < uWing) wingSplit++;
+      const wingSplitChanged = wingSplit !== lastWingSplit;
+      lastWingSplit = wingSplit;
+
+      for (let k = 0; k < WING_COUNT; k++) {
+        const ws = wingSlots[(wingSplit + k) % WING_COUNT];
         const z = NEAR_Z - posMod(ws.zBase - travel * 1.05, CORRIDOR_LEN);
         const spreadOffset = (1 - wingSpread) * 26.0 + wingDisperse * 32.0;
         const flutterX = ws.side * (Math.sin(t * 2.2 + ws.phase) * 0.85 * wingClimax);
@@ -648,9 +685,13 @@ export function createCinderWorld(
         const s = 0.65 + wingSpread * 0.35;
         _dummy.scale.set(ws.radius * s, ws.len * s, ws.radius * s);
         _dummy.updateMatrix();
-        wingInst.setMatrixAt(i, _dummy.matrix);
+        wingInst.setMatrixAt(k, _dummy.matrix);
+        if (wingSplitChanged) {
+          wingInst.setColorAt(k, _tmpColor.setRGB(ws.shadeR, ws.shadeG, ws.shadeB));
+        }
       }
       wingInst.instanceMatrix.needsUpdate = true;
+      if (wingSplitChanged && wingInst.instanceColor) wingInst.instanceColor.needsUpdate = true;
     }
 
     // ---- 4. Outer Forging Sparks ----
@@ -708,6 +749,9 @@ export function createCinderWorld(
     sparkMat.dispose();
     dustMat.dispose();
   }
+
+  let lastBasaltSplit = -1;
+  let lastWingSplit = -1;
 
   return { update, dispose };
 }

@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useMemo } from 'react';
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ChartData, ResolvedEvent, JudgementFeedback, SkinTextureSet } from '../types/game';
 import type { JudgeProjector, StoryboardPointerBridge } from '../types/storyboard';
 import { getScrollDistance, secondsToBeatMultiBpm } from '../utils/beatTime';
@@ -56,7 +55,7 @@ import {
   updatePlaneHintGizmos as updatePlaneHintGizmosHelper,
   type TimePlaneFrame,
 } from '../renderers/three/timePlane';
-import { setupThreeScene } from '../renderers/three/sceneSetup';
+import { setupThreeScene, syncStageBgLayer, setClassicBgColors, type ClassicBgState } from '../renderers/three/sceneSetup';
 import {
   resetAmbientBg as resetAmbientBgHelper,
   applyBgEvent as applyBgEventHelper,
@@ -95,7 +94,7 @@ interface GameCanvasProps {
   antialias?: boolean;
   /** 是否允许 Bloom 辉光（仍会受谱面 effectToggles.bloom 进一步约束）。 */
   allowBloom?: boolean;
-  /** 是否允许动态背景（仍会受谱面 effectToggles.dynamicBackground 进一步约束）。 */
+  /** 是否允许动态背景（仍会受谱面 effectToggles.dynamicBg 进一步约束）。 */
   allowDynamicBackground?: boolean;
   /** 是否允许极高档的动态光照（音符点亮隧道墙体与光源池）。 */
   allowDynamicLighting?: boolean;
@@ -328,8 +327,11 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   const bgMediaPropRef = useRef(bgMedia);
   bgMediaPropRef.current = bgMedia;
   /** 媒体铺满方式 → CSS object-fit。 */
-  const resetAmbientBg = () =>
+  const resetAmbientBg = () => {
     resetAmbientBgHelper({ ambientBgEl: ambientBgRef?.current, bgMediaState: bgMediaRef.current, chart: chartRef.current, bgMediaProp: bgMediaPropRef.current });
+    const bg = chartRef.current?.metadata.bgScheme;
+    if (bg) setClassicBgColors(classicBgRef.current, bg.gradientStart, bg.gradientEnd);
+  };
   const applyBgEvent = (evt: { gradientStart?: string; gradientEnd?: string; duration?: number }) =>
     applyBgEventHelper({ ambientBgEl: ambientBgRef?.current, bgMediaState: bgMediaRef.current, chart: chartRef.current, currentBgRef, evt });
   const eventTextRef = useRef<HTMLDivElement>(null);
@@ -367,19 +369,18 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
    *  chart.metadata.effectToggles.bloom is true. Otherwise null and the renderer
    *  falls back to a direct `renderer.render(scene, camera)` call. */
   const composerRef = useRef<EffectComposer | null>(null);
-  /** SelectiveBloom state — bloom camera, offscreen RT, UnrealBloomPass, and
-   *  the additive overlay quad. Used in place of composerRef when bloom is on.
+  /** SelectiveBloom state — bloom camera, offscreen RT, and the additive
+   *  overlay quad. Used in place of composerRef when bloom is on.
    *  Only note meshes (BLOOM_LAYER) participate in the bloom input, so tunnel
    *  lines / bursts / projections never over-expose. */
   const bloomComposerRef = useRef<{
     bloomCam: THREE.PerspectiveCamera;
     bloomRT: THREE.WebGLRenderTarget;
-    bloomPass: UnrealBloomPass;
     overlayScene: THREE.Scene;
     overlayCam: THREE.OrthographicCamera;
     overlayMat: THREE.ShaderMaterial;
   } | null>(null);
-  /** Ambient particle field for allowDynamicBackground when chart.effectToggles.dynamicBackground. */
+  /** Ambient particle field for allowDynamicBackground when chart.effectToggles.dynamicBg. */
   const particleFieldRef = useRef<THREE.Points | null>(null);
   /** Particle velocity buffer (one vec3 per point) for the ambient field. */
   const particleVelRef = useRef<Float32Array | null>(null);
@@ -544,18 +545,19 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   const bgThemeRef = useRef<BgThemeId>(bgTheme);
   const disableExtraContentRef = useRef<boolean>(disableExtraContent);
   const songIdRef = useRef<string | undefined>(songId);
+  const classicBgRef = useRef<ClassicBgState | null>(null);
   const stageBgControllerRef = useRef<StageBgController | null>(null);
   /** Chart effect toggles mirror — when false, projection/gridLines are
    *  forcibly disabled regardless of `projectionLeadMs` / tunnel.visible.
    *  Default to all-true if the chart omits effectToggles (see chartParser). */
   const chartEffectToggles = chart.metadata.effectToggles;
   const effectTogglesRef = useRef({
-    bloom: true, dynamicBackground: true, projection: true, gridLines: true,
+    bloom: true, dynamicBg: true, projection: true, gridLines: true,
     ...((chartEffectToggles || {}) as Partial<NonNullable<ChartData['metadata']['effectToggles']>>),
   });
   useEffect(() => {
     effectTogglesRef.current = {
-      bloom: true, dynamicBackground: true, projection: true, gridLines: true,
+      bloom: true, dynamicBg: true, projection: true, gridLines: true,
       ...((chartEffectToggles || {}) as Partial<NonNullable<ChartData['metadata']['effectToggles']>>),
     };
   }, [chartEffectToggles]);
@@ -671,18 +673,11 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
 
   // 返回菜单 / 结算（非 暂停、非编辑器）时保留最后一帧场景状态作为静态背景。
   // 不在这里 reset：新一局会在 playSession/chart 变化时清场。
-  // 渲染这一帧时必须临时按“暂停”处理：renderNotesFrame 的音符可见性依赖
-  // playing || paused || editor；若以 isPlaying=false 直接 tick，它会先隐藏
-  // 所有音符再画，菜单的全屏模糊就会从游戏帧闪成空场景。
+  // 基线行为：这一帧按 isPlaying=false 渲染，音符/演出元素会退出，背景自然压暗，
+  // 形成退菜单时的黑场过渡；不要再临时改成 paused，否则会把这层黑场消掉。
   useEffect(() => {
     if (!isPlaying && !isPaused && !isEditorMode) {
-      const wasPaused = isPausedRef.current;
-      isPausedRef.current = true;
-      try {
-        renderOnceRef.current();
-      } finally {
-        isPausedRef.current = wasPaused;
-      }
+      renderOnceRef.current();
     }
   }, [isPlaying, isPaused, isEditorMode]);
 
@@ -734,23 +729,21 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  const stageBgModeKey = useMemo(
+  const stageBgMode = useMemo(
     () =>
-      JSON.stringify(
-        resolveStageBgMode({
-          allowDynamicBackground,
-          chartDynamicBackgroundToggle: chart.metadata.effectToggles?.dynamicBackground !== false,
-          disableExtraContent,
-          hasAuthoredBg,
-          hasCustomAudio,
-          selectedTheme: bgTheme,
-          synthScoreId: chart.metadata.synthScoreId,
-          songId,
-        }),
-      ),
+      resolveStageBgMode({
+        allowDynamicBackground,
+        chartDynamicBackgroundToggle: chart.metadata.effectToggles?.dynamicBg !== false,
+        disableExtraContent,
+        hasAuthoredBg,
+        hasCustomAudio,
+        selectedTheme: bgTheme,
+        synthScoreId: chart.metadata.synthScoreId,
+        songId,
+      }),
     [
       allowDynamicBackground,
-      chart.metadata.effectToggles?.dynamicBackground,
+      chart.metadata.effectToggles?.dynamicBg,
       disableExtraContent,
       hasAuthoredBg,
       hasCustomAudio,
@@ -759,6 +752,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       songId,
     ],
   );
+  const stageBgModeKey = useMemo(() => JSON.stringify(stageBgMode), [stageBgMode]);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -766,7 +760,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       container: containerRef.current,
       chart, projectorRef, storyboardBridge, gameCanvasRef, hasAuthoredBg, hasStoryboard, hasCustomAudio,
       sceneRef, cameraRef, rendererRef, groupsRef, composerRef, bloomComposerRef,
-      particleFieldRef, particleVelRef, particleSpriteRef, stageBgControllerRef, ultraWallsRef, ultraLightPoolRef,
+      particleFieldRef, particleVelRef, particleSpriteRef, classicBgRef, stageBgControllerRef, ultraWallsRef, ultraLightPoolRef,
       shatterSystemsRef, selectionGizmoRef, beatPlaneFillRef, timePlaneEdgeRef, timePlaneFillRef,
       timePlaneCandidatesRef, multiGizmosRef, planeHintGizmosRef,
       antialiasRef, renderScaleRef, allowBloomRef, allowDynamicBackgroundRef, allowDynamicLightingRef,
@@ -776,7 +770,47 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       tick, resetPlayState,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [antialias, allowBloom, chart.metadata.effectToggles?.bloom, allowDynamicLighting, stageBgModeKey]);
+  }, [antialias, allowDynamicLighting]);
+
+  // 3D 动态背景主题/开关热切换：仅替换背景层，不重建 WebGL 上下文。
+  useEffect(() => {
+    const groups = groupsRef.current;
+    if (!groups) return;
+    syncStageBgLayer({
+      groups,
+      chart: chartRef.current,
+      stageBgMode,
+      hasAuthoredBg,
+      viewportWidth: containerRef.current?.clientWidth || 1,
+      viewportHeight: containerRef.current?.clientHeight || 1,
+      useBloom: Boolean(allowBloomRef.current && chartRef.current.metadata.effectToggles?.bloom !== false),
+      allowDynamicLighting: allowDynamicLightingRef.current,
+      renderDist: renderDistRef.current,
+      particleSprite: particleSpriteRef.current,
+      particleFieldRef,
+      particleVelRef,
+      classicBgRef,
+      stageBgControllerRef,
+      ultraWallsRef,
+      ultraLightPoolRef,
+    });
+    const ctrl = stageBgControllerRef.current;
+    if (ctrl && currentBgRef.current) {
+      ctrl.setChartScheme?.({
+        gradientStart: currentBgRef.current.gradientStart,
+        gradientEnd: currentBgRef.current.gradientEnd,
+        accentColor: chartRef.current.metadata.bgScheme.accentColor,
+      });
+    }
+    if (classicBgRef.current && currentBgRef.current) {
+      setClassicBgColors(
+        classicBgRef.current,
+        currentBgRef.current.gradientStart,
+        currentBgRef.current.gradientEnd,
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stageBgModeKey, hasAuthoredBg]);
 
   // 渲染倍率热更新：直接复用 applyViewportSize，不重建 WebGL 上下文。
   useEffect(() => {
@@ -789,7 +823,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   useEffect(() => {
     const tunnel = groupsRef.current?.gameplay.getObjectByName('tunnel-grid');
     if (tunnel) tunnel.visible = gridLinesEnabled;
-  }, [gridLinesEnabled, antialias, allowBloom, chart.metadata.effectToggles?.bloom, allowDynamicLighting, stageBgModeKey]);
+  }, [gridLinesEnabled, antialias, allowDynamicLighting]);
 
   // 配色热更新（accentColor / gradientStart / gradientEnd / noteColor）：
   // 不重建 WebGL 场景，仅原地更新隧道线框、粒子颜色、StageBg 调色板与环境背景。
@@ -1079,8 +1113,8 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     slideMeshesRef, noteMeshesRef, slideStateRef, touchTrackRef, groupsRef,
     defaultSkinInnerEnabledRef, defaultSkinOuterEnabledRef,
     defaultSkinOuterColorRef, defaultSkinOuterAlphaRef, projectionLeadRef,
-    effectTogglesRef, ultraLightPoolRef, activeBurstsRef, particleFieldRef,
-    particleVelRef, stageBgControllerRef, shatterSystemsRef, bloomComposerRef, songEndedRef,
+    effectTogglesRef, ultraWallsRef, ultraLightPoolRef, activeBurstsRef, particleFieldRef,
+    particleVelRef, classicBgRef, stageBgControllerRef, shatterSystemsRef, bloomComposerRef, songEndedRef,
     totalNotesRef, judgedCountRef, lastNoteTimeRef, songEndTimerRef,
     onSongEndRef, firstFrameReportedRef, onFirstFrameRef,
     rebuildEventState, handleEvent, computeTimePlaneFrame,

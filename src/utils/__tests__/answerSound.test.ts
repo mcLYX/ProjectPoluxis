@@ -12,7 +12,7 @@ function makeTestChart(): ChartData {
       noteColor: '#ffffff',
       difficulty: 'Normal',
       bgScheme: { gradientStart: '#000', gradientEnd: '#111', accentColor: '#22d3ee' },
-      effectToggles: { bloom: false, dynamicBackground: false, particles: false, projection: true, gridLines: true },
+      effectToggles: { bloom: false, dynamicBg: false, particles: false, projection: true, gridLines: true },
     },
     notes: [
       {

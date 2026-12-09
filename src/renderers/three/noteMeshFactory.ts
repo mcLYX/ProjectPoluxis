@@ -71,6 +71,12 @@ export function retireNoteMeshes(
   }
 }
 
+/** Shared uniforms driving per-fragment far-end fade-out on Slide pipes. */
+export const slidePipeFadeUniforms = {
+  uPipeSpawnLimit: { value: -70 },
+  uPipeFadeZone: { value: 12 },
+};
+
 export interface NoteMeshFactoryDeps {
   sceneRef: React.MutableRefObject<THREE.Scene | null>;
   groupsRef: React.MutableRefObject<SceneGroups | null>;
@@ -306,6 +312,29 @@ export function createNoteMeshFactory(deps: NoteMeshFactoryDeps) {
         side: THREE.DoubleSide,
         depthWrite: false,
       });
+      mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uPipeSpawnLimit = slidePipeFadeUniforms.uPipeSpawnLimit;
+        shader.uniforms.uPipeFadeZone = slidePipeFadeUniforms.uPipeFadeZone;
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', '#include <common>\nvarying float vPipeWorldZ;')
+          .replace(
+            '#include <project_vertex>',
+            '#include <project_vertex>\nvPipeWorldZ = (modelMatrix * vec4(transformed, 1.0)).z;',
+          );
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            '#include <common>\nuniform float uPipeSpawnLimit;\nuniform float uPipeFadeZone;\nvarying float vPipeWorldZ;',
+          )
+          .replace(
+            '#include <dithering_fragment>',
+            `#include <dithering_fragment>
+            if (uPipeFadeZone > 0.001) {
+              gl_FragColor.a *= clamp((vPipeWorldZ - uPipeSpawnLimit) / uPipeFadeZone, 0.0, 1.0);
+            }`,
+          );
+      };
+      mat.customProgramCacheKey = () => 'slide-pipe-far-fade';
       const geo = new THREE.BufferGeometry();
       const mesh = new THREE.Mesh(geo, mat);
       mesh.layers.enable(BLOOM_LAYER);
@@ -325,6 +354,8 @@ export function createNoteMeshFactory(deps: NoteMeshFactoryDeps) {
         gSig: null,
         gEasing: null,
         mid: new THREE.Vector3(),
+        start: new THREE.Vector3(),
+        end: new THREE.Vector3(),
       });
     }
     sm = { nodes, pipes };

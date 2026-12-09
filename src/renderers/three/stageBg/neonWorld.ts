@@ -177,6 +177,9 @@ interface TowerSlot {
   d: number;
   h: number;
   rotY: number;
+  shadeR: number;
+  shadeG: number;
+  shadeB: number;
   hasSign: boolean;
   signHFrac: number;
   signW: number;
@@ -242,6 +245,7 @@ export function createNeonWorld(
   fog: StageFogUniforms,
   lights: StageLightUniforms,
   variant: NeonWorldVariant,
+  useNoteLights = true,
 ): StageWorldInstance {
   const root = new THREE.Group();
   root.name = `neon-obsidian-${variant}`;
@@ -257,18 +261,21 @@ export function createNeonWorld(
     underGlowColor: '#122c3d',
     underGlowIntensity: 0.14,
     underGlowHeight: 0.22,
+    useNoteLights,
   });
 
   const highwayMat = createObsidianMaterial(fog, lights, {
     color: '#050a11',
     rimScale: 0.45,
     facetScale: 0.65,
+    useNoteLights,
   });
 
   const gantryMat = createObsidianMaterial(fog, lights, {
     color: '#060c14',
     rimScale: 1.1,
     facetScale: 0.85,
+    useNoteLights,
   });
 
   const matrixMat = createObsidianMaterial(fog, lights, {
@@ -277,6 +284,7 @@ export function createNeonWorld(
     facetScale: 1.0,
     emissive: '#174f66',
     emissiveIntensity: 0.04,
+    useNoteLights,
   });
 
   const firewallMat = createObsidianMaterial(fog, lights, {
@@ -285,12 +293,14 @@ export function createNeonWorld(
     facetScale: 0.9,
     emissive: '#6e2038',
     emissiveIntensity: 0.07,
+    useNoteLights,
   });
 
   const cloudMat = createObsidianMaterial(fog, lights, {
     color: '#110d20',
     rimScale: 0.65,
     facetScale: 0.5,
+    useNoteLights,
   });
 
   // ---- Restrained Minimal Accents ----
@@ -457,6 +467,9 @@ export function createNeonWorld(
       d,
       h,
       rotY: Math.floor(rand() * 4) * (Math.PI * 0.5),
+      shadeR: shade,
+      shadeG: shade * 1.02,
+      shadeB: shade * 1.06,
       hasSign,
       signHFrac: 0.42 + rand() * 0.3,
       signW: 0.2,
@@ -466,6 +479,7 @@ export function createNeonWorld(
       roofWarm: rand() > 0.32,
     });
   }
+  towers.sort((a, b) => a.zBase - b.zBase);
   for (const inst of towerInsts) {
     if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
   }
@@ -478,28 +492,24 @@ export function createNeonWorld(
   roofInst.frustumCulled = false;
   cityGroup.add(roofInst);
 
-  // ---- 4. Algorithm Matrix Rings ----
+  // ---- 4. Algorithm Matrix Rings (Instanced) ----
   const matrixGroup = new THREE.Group();
   root.add(matrixGroup);
-  const matrixRings: THREE.Mesh[] = [];
-  for (let i = 0; i < MATRIX_RING_COUNT; i++) {
-    const mesh = new THREE.Mesh(matrixRingGeo, matrixMat);
-    mesh.rotation.z = (i % 2) * (Math.PI / 6);
-    matrixGroup.add(mesh);
-    matrixRings.push(mesh);
-  }
+  const matrixInst = new THREE.InstancedMesh(matrixRingGeo, matrixMat, MATRIX_RING_COUNT);
+  matrixInst.frustumCulled = false;
+  matrixGroup.add(matrixInst);
 
-  // ---- 5. Firewall Lockdown Frame ----
+  // ---- 5. Firewall Lockdown Frame (Instanced) ----
   const firewallGroup = new THREE.Group();
   firewallGroup.position.set(0, 0, -24);
   root.add(firewallGroup);
-  const firewallSegs: Array<{ mesh: THREE.Mesh; angle: number; spinX: number; spinY: number }> = [];
+  const firewallInst = new THREE.InstancedMesh(firewallSegGeo, firewallMat, 8);
+  firewallInst.frustumCulled = false;
+  firewallGroup.add(firewallInst);
+  const firewallSegs: Array<{ angle: number; spinX: number; spinY: number }> = [];
   for (let i = 0; i < 8; i++) {
     const angle = (i / 8) * Math.PI * 2 + Math.PI / 8;
-    const mesh = new THREE.Mesh(firewallSegGeo, firewallMat);
-    firewallGroup.add(mesh);
     firewallSegs.push({
-      mesh,
       angle,
       spinX: (rand() - 0.5) * 4.5,
       spinY: (rand() - 0.5) * 4.5,
@@ -742,6 +752,13 @@ export function createNeonWorld(
       trafficInst.visible = trafficVis > 0.01;
       trafficMat.uniforms.uOpacity.value = 0.38 * trafficVis;
       if (trafficInst.visible) {
+        const trafficColDirty =
+          lastTrafficSecR !== _pal.secondary.r ||
+          lastTrafficSecG !== _pal.secondary.g ||
+          lastTrafficSecB !== _pal.secondary.b ||
+          lastTrafficHiR !== _pal.highlight.r ||
+          lastTrafficHiG !== _pal.highlight.g ||
+          lastTrafficHiB !== _pal.highlight.b;
         for (let i = 0; i < TRAFFIC_COUNT; i++) {
           const td = trafficDashes[i];
           const z = NEAR_Z - posMod(td.zBase - travel * td.speedMul, CORRIDOR_LEN);
@@ -750,10 +767,20 @@ export function createNeonWorld(
           _dummy.scale.set(0.15, 0.05, td.len);
           _dummy.updateMatrix();
           trafficInst.setMatrixAt(i, _dummy.matrix);
-          trafficInst.setColorAt(i, td.warm ? _pal.secondary : _pal.highlight);
+          if (trafficColDirty) {
+            trafficInst.setColorAt(i, td.warm ? _pal.secondary : _pal.highlight);
+          }
         }
         trafficInst.instanceMatrix.needsUpdate = true;
-        if (trafficInst.instanceColor) trafficInst.instanceColor.needsUpdate = true;
+        if (trafficColDirty && trafficInst.instanceColor) {
+          trafficInst.instanceColor.needsUpdate = true;
+          lastTrafficSecR = _pal.secondary.r;
+          lastTrafficSecG = _pal.secondary.g;
+          lastTrafficSecB = _pal.secondary.b;
+          lastTrafficHiR = _pal.highlight.r;
+          lastTrafficHiG = _pal.highlight.g;
+          lastTrafficHiB = _pal.highlight.b;
+        }
       }
 
       gantryMat.uniforms.uMistWash.value = 1 - gantryVis;
@@ -801,10 +828,27 @@ export function createNeonWorld(
       signInst.visible = signMat.uniforms.uOpacity.value > 0.01;
       roofInst.visible = roofLightsVis > 0.01;
 
+      const uTravel = posMod(travel, CORRIDOR_LEN);
+      let splitIdx = 0;
+      while (splitIdx < TOTAL_TOWERS && towers[splitIdx].zBase < uTravel) splitIdx++;
+      const splitChanged = splitIdx !== lastTowerSplit;
+      lastTowerSplit = splitIdx;
+
+      const towerWriteIdx = [0, 0, 0];
       let sIdx = 0;
       let rIdx = 0;
-      for (let i = 0; i < TOTAL_TOWERS; i++) {
-        const tw = towers[i];
+      const updateSigns = signInst.visible;
+      const updateRoofs = roofInst.visible;
+      const accentColDirty =
+        lastAccentPriR !== _pal.primary.r ||
+        lastAccentPriG !== _pal.primary.g ||
+        lastAccentPriB !== _pal.primary.b ||
+        lastAccentSecR !== _pal.secondary.r ||
+        lastAccentSecG !== _pal.secondary.g ||
+        lastAccentSecB !== _pal.secondary.b;
+
+      for (let k = 0; k < TOTAL_TOWERS; k++) {
+        const tw = towers[(splitIdx + k) % TOTAL_TOWERS];
         const z = NEAR_Z - posMod(tw.zBase - travel, CORRIDOR_LEN);
         const xPos = tw.x + tw.side * citySpreadX;
         const hEff = tw.h * towerHScale;
@@ -813,9 +857,13 @@ export function createNeonWorld(
         _dummy.rotation.set(0, tw.rotY, 0);
         _dummy.scale.set(tw.w, hEff, tw.d);
         _dummy.updateMatrix();
-        towerInsts[tw.variant].setMatrixAt(tw.idxInVariant, _dummy.matrix);
+        const wIdx = towerWriteIdx[tw.variant]++;
+        towerInsts[tw.variant].setMatrixAt(wIdx, _dummy.matrix);
+        if (splitChanged) {
+          towerInsts[tw.variant].setColorAt(wIdx, _tmpColor.setRGB(tw.shadeR, tw.shadeG, tw.shadeB));
+        }
 
-        if (tw.hasSign) {
+        if (updateSigns && tw.hasSign) {
           _dummy.position.set(
             xPos - tw.side * (tw.w * 0.56),
             cityY + hEff * tw.signHFrac,
@@ -825,29 +873,44 @@ export function createNeonWorld(
           _dummy.scale.set(tw.signW, tw.signH * towerHScale, tw.d * 0.45);
           _dummy.updateMatrix();
           signInst.setMatrixAt(sIdx, _dummy.matrix);
-          signInst.setColorAt(sIdx, tw.signWarm ? _pal.secondary : _pal.primary);
+          if (splitChanged || accentColDirty) {
+            signInst.setColorAt(sIdx, tw.signWarm ? _pal.secondary : _pal.primary);
+          }
           sIdx++;
         }
 
-        if (tw.hasRoofLight) {
+        if (updateRoofs && tw.hasRoofLight) {
           _dummy.position.set(xPos, cityY + hEff + 0.35, z);
           _dummy.rotation.set(0, 0, 0);
           _dummy.scale.set(0.68, 0.32, 0.68);
           _dummy.updateMatrix();
           roofInst.setMatrixAt(rIdx, _dummy.matrix);
-          roofInst.setColorAt(rIdx, tw.roofWarm ? _pal.primary : _pal.secondary);
+          if (splitChanged || accentColDirty) {
+            roofInst.setColorAt(rIdx, tw.roofWarm ? _pal.primary : _pal.secondary);
+          }
           rIdx++;
         }
       }
 
-      for (const inst of towerInsts) inst.instanceMatrix.needsUpdate = true;
-      if (signInst.visible) {
-        signInst.instanceMatrix.needsUpdate = true;
-        if (signInst.instanceColor) signInst.instanceColor.needsUpdate = true;
+      for (const inst of towerInsts) {
+        inst.instanceMatrix.needsUpdate = true;
+        if (splitChanged && inst.instanceColor) inst.instanceColor.needsUpdate = true;
       }
-      if (roofInst.visible) {
+      if (updateSigns) {
+        signInst.instanceMatrix.needsUpdate = true;
+        if ((splitChanged || accentColDirty) && signInst.instanceColor) signInst.instanceColor.needsUpdate = true;
+      }
+      if (updateRoofs) {
         roofInst.instanceMatrix.needsUpdate = true;
-        if (roofInst.instanceColor) roofInst.instanceColor.needsUpdate = true;
+        if ((splitChanged || accentColDirty) && roofInst.instanceColor) roofInst.instanceColor.needsUpdate = true;
+      }
+      if (accentColDirty && (updateSigns || updateRoofs)) {
+        lastAccentPriR = _pal.primary.r;
+        lastAccentPriG = _pal.primary.g;
+        lastAccentPriB = _pal.primary.b;
+        lastAccentSecR = _pal.secondary.r;
+        lastAccentSecG = _pal.secondary.g;
+        lastAccentSecB = _pal.secondary.b;
       }
     }
 
@@ -857,15 +920,17 @@ export function createNeonWorld(
       matrixMat.uniforms.uMistWash.value = 1 - matrixVis;
       const ringSpacing = CORRIDOR_LEN / MATRIX_RING_COUNT;
       for (let i = 0; i < MATRIX_RING_COUNT; i++) {
-        const ring = matrixRings[i];
         const z = NEAR_Z - 6 - posMod(i * ringSpacing - travel * 0.92, CORRIDOR_LEN);
         const dir = i % 2 === 0 ? 1 : -1;
         const spin = t * (0.07 + matrixWarmth * 0.12) * dir;
-        ring.position.set(0, 0, z);
-        ring.rotation.z = (i % 2) * (Math.PI / 6) + spin;
         const sc = matrixExpand * (0.94 + (i % 3) * 0.08);
-        ring.scale.set(sc, sc, 1);
+        _dummy.position.set(0, 0, z);
+        _dummy.rotation.set(0, 0, (i % 2) * (Math.PI / 6) + spin);
+        _dummy.scale.set(sc, sc, 1);
+        _dummy.updateMatrix();
+        matrixInst.setMatrixAt(i, _dummy.matrix);
       }
+      matrixInst.instanceMatrix.needsUpdate = true;
     }
 
     // ---- 5. Firewall Lockdown Frame ----
@@ -884,17 +949,21 @@ export function createNeonWorld(
       for (let i = 0; i < firewallSegs.length; i++) {
         const seg = firewallSegs[i];
         const a = seg.angle + closing * 0.08 * (i % 2 === 0 ? 1 : -1);
-        seg.mesh.position.set(
+        _dummy.position.set(
           Math.cos(a) * radius,
           Math.sin(a) * radius * 0.78,
           burstEase * 12.0,
         );
-        seg.mesh.rotation.set(
+        _dummy.rotation.set(
           burstEase * seg.spinX,
           burstEase * seg.spinY,
           a + Math.PI * 0.5,
         );
+        _dummy.scale.set(1, 1, 1);
+        _dummy.updateMatrix();
+        firewallInst.setMatrixAt(i, _dummy.matrix);
       }
+      firewallInst.instanceMatrix.needsUpdate = true;
     }
 
     // ---- 6. Holo Rain: one volume, falling / lifting, ground respawn ----
@@ -972,6 +1041,19 @@ export function createNeonWorld(
   }
 
   let rainWarmed = false;
+  let lastTowerSplit = -1;
+  let lastTrafficSecR = -1;
+  let lastTrafficSecG = -1;
+  let lastTrafficSecB = -1;
+  let lastTrafficHiR = -1;
+  let lastTrafficHiG = -1;
+  let lastTrafficHiB = -1;
+  let lastAccentPriR = -1;
+  let lastAccentPriG = -1;
+  let lastAccentPriB = -1;
+  let lastAccentSecR = -1;
+  let lastAccentSecG = -1;
+  let lastAccentSecB = -1;
 
   return { update, dispose };
 }

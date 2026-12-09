@@ -21,7 +21,7 @@ function makeChart(): ChartData {
       difficulty: 'Normal',
       noteColor: '#00f0ff',
       bgScheme: { accentColor: '#06b6d4', gradientStart: '#050816', gradientEnd: '#02040c' },
-      effectToggles: { bloom: true, dynamicBackground: true, projection: true, gridLines: true },
+      effectToggles: { bloom: true, dynamicBg: true, projection: true, gridLines: true },
     },
     notes: [
       { id: 'n1', beat: 1, x: 0, y: 0, type: 'tap', nodes: [] },

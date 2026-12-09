@@ -224,13 +224,12 @@ export function parseAndValidateChart(input: unknown): {
       effectToggles: (() => {
         var rawToggles =
           meta.effectToggles && typeof meta.effectToggles === 'object' ? meta.effectToggles : {};
-        // Legacy charts serialize `particles`; new charts use `dynamicBackground`.
-        // Normalize to one boolean, then keep both keys for a compatibility window.
+        // 旧谱面用 `particles`；规范字段是 `dynamicBg`。兼容窗口内两者保持同步。
         var legacyParticles =
           typeof rawToggles.particles === 'boolean' ? rawToggles.particles : undefined;
-        var dynamicBackground =
-          typeof rawToggles.dynamicBackground === 'boolean'
-            ? rawToggles.dynamicBackground
+        var dynamicBg =
+          typeof rawToggles.dynamicBg === 'boolean'
+            ? rawToggles.dynamicBg
             : legacyParticles === undefined
               ? true
               : legacyParticles;
@@ -239,8 +238,8 @@ export function parseAndValidateChart(input: unknown): {
           projection: true,
           gridLines: true,
           ...rawToggles,
-          dynamicBackground: dynamicBackground,
-          particles: dynamicBackground,
+          dynamicBg: dynamicBg,
+          particles: dynamicBg,
         };
       })(),
     },

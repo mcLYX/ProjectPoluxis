@@ -590,7 +590,7 @@ export const en: Record<string, string> = {
   'settings.custom.renderScaleHint': 'Resolution scale: below 100% boosts FPS, above 100% is sharper.',
   'settings.custom.antialias': 'Anti-aliasing',
   'settings.custom.bloom': 'Bloom Glow',
-  'settings.custom.dynamicBackground': 'Dynamic Background',
+  'settings.custom.dynamicBg': 'Dynamic Background',
   'settings.custom.dynamicLighting': 'Dynamic Lighting',
   'settings.custom.hitEffects': 'Hit Effects',
   'settings.effects': 'Visual Effects',

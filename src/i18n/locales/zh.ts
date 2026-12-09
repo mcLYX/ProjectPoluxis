@@ -590,7 +590,7 @@ export const zh: Record<string, string> = {
   'settings.custom.renderScaleHint': '分辨率缩放：低于 100% 提升帧率，高于 100% 更清晰。',
   'settings.custom.antialias': '抗锯齿',
   'settings.custom.bloom': 'Bloom 辉光',
-  'settings.custom.dynamicBackground': '动态背景',
+  'settings.custom.dynamicBg': '动态背景',
   'settings.custom.dynamicLighting': '动态光照',
   'settings.custom.hitEffects': '打击特效',
   'settings.effects': '画面特效',
