@@ -7,6 +7,7 @@ import { getCompiledScore, ScoreReader, type ScoreFile } from './neonsynth/reade
 import { getCalibrationScore, getFallbackScore, getScoreByIdOrTitle } from './neonsynth/scoreCatalog';
 import { decodeLms1Score, isLms1Bytes, isLms1File } from '../utils/formatImport';
 import { renderHitSfx } from './hitSfxSynth';
+import { triggerHitVoice } from './neonsynth/soundbank/hitVoices';
 
 /** 主输出总效果的旁路默认值（= "什么都不做"）。 */
 export const MASTER_EFFECT_RESET: Required<StoryboardMasterEffect> = {
@@ -328,15 +329,11 @@ export class AudioManager {
   }
 
   /**
-   * Procedural fallback. Renders short hit buffers for any note-type slot
-   * that's still empty (tap / touch / slide) plus ui. The character of each
-   * sound is tuned to the mechanical identity of the note:
-   *   tap   = short hard click (triangle + noise burst, 70ms)
-   *   touch = softer sine ping (95ms)
-   *   slide = a gentle chirp (sine 480→880 over 140ms)
-   *   ui    = a crisp 2-note plink (sine 1240 + 1860 Hz, 65ms)
-   * Uses the same OfflineAudioContext optimisation as the old judgement-
-   * based implementation — no on-click node building.
+   * Pre-render short hit buffers for any note-type slot that's still empty
+   * (tap / touch / slide) plus ui. Waveforms come from the shared NeonSynth
+   * hit-voice module: filtered noise bursts with short attack and exponential
+   * decay, matching the sampled打击音 in public/sounds. Uses OfflineAudioContext
+   * so actual gameplay only starts an AudioBufferSourceNode per hit.
    */
   private preRenderHitSounds() {
     const sampleRate = this.ctx?.sampleRate ?? 44100;
@@ -1138,36 +1135,8 @@ export class AudioManager {
       return;
     }
     // Last-resort fallback if both URL load and OfflineAudioContext failed.
-    // Builds a tiny per-click graph — very rare path.
-    const now = this.ctx.currentTime;
-    const g = this.ctx.createGain();
-    g.connect(this.sfxGain);
-    const o = this.ctx.createOscillator();
-    if (type === 'tap') {
-      o.type = 'triangle';
-      o.frequency.setValueAtTime(980, now);
-      o.frequency.exponentialRampToValueAtTime(520, now + 0.045);
-      g.gain.setValueAtTime(0.55, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
-    } else if (type === 'touch') {
-      o.type = 'sine';
-      o.frequency.setValueAtTime(820, now);
-      o.frequency.exponentialRampToValueAtTime(1100, now + 0.04);
-      g.gain.setValueAtTime(0.45, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-    } else { // slide
-      o.type = 'sawtooth';
-      o.frequency.setValueAtTime(480, now);
-      o.frequency.exponentialRampToValueAtTime(880, now + 0.12);
-      g.gain.setValueAtTime(0.3, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-    }
-    o.connect(g);
-    o.onended = () => {
-      try { o.disconnect(); g.disconnect(); } catch { /* already disconnected */ }
-    };
-    o.start(now);
-    o.stop(now + 0.16);
+    // Uses the same NeonSynth hit-voice graph; this path is rare.
+    triggerHitVoice(type, this.ctx, this.sfxGain, this.ctx.currentTime);
   }
 
   /** Play the packaged ui sound for DOM button/card interactions. */
@@ -1189,20 +1158,8 @@ export class AudioManager {
       src.start();
       return;
     }
-    // Fallback
-    const now = this.ctx.currentTime;
-    const o1 = this.ctx.createOscillator();
-    const o2 = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    o1.type = 'sine'; o1.frequency.value = 1240;
-    o2.type = 'sine'; o2.frequency.value = 1860;
-    g.gain.setValueAtTime(0.35, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
-    o1.connect(g); o2.connect(g); g.connect(this.sfxGain);
-    o1.onended = () => {
-      try { o1.disconnect(); o2.disconnect(); g.disconnect(); } catch { /* already disconnected */ }
-    };
-    o1.start(now); o2.start(now); o1.stop(now + 0.06); o2.stop(now + 0.06);
+    // Last-resort fallback: use the same NeonSynth hit-voice graph.
+    triggerHitVoice('ui', this.ctx, this.sfxGain, this.ctx.currentTime);
   }
 
   private startSynthesizedMusic(startOffset: number, leadInSec = 0) {

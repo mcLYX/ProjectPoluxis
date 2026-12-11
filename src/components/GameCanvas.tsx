@@ -673,11 +673,19 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
 
   // 返回菜单 / 结算（非 暂停、非编辑器）时保留最后一帧场景状态作为静态背景。
   // 不在这里 reset：新一局会在 playSession/chart 变化时清场。
-  // 基线行为：这一帧按 isPlaying=false 渲染，音符/演出元素会退出，背景自然压暗，
-  // 形成退菜单时的黑场过渡；不要再临时改成 paused，否则会把这层黑场消掉。
+  // 这一帧临时按“暂停”渲染：renderNotesFrame 的可见性门控是
+  // playing || paused || editor，直接以 isPlaying=false 渲染会把 tap/touch 和
+  // slide 节点隐藏（只有 slide pipe 没有这个门控，所以会留下）。
+  // paused 只影响可见性：playing 仍为 false，不会推进判定/时间。
   useEffect(() => {
     if (!isPlaying && !isPaused && !isEditorMode) {
-      renderOnceRef.current();
+      const wasPaused = isPausedRef.current;
+      isPausedRef.current = true;
+      try {
+        renderOnceRef.current();
+      } finally {
+        isPausedRef.current = wasPaused;
+      }
     }
   }, [isPlaying, isPaused, isEditorMode]);
 

@@ -1091,10 +1091,10 @@ export const SongCard = React.memo(function SongCard({
                 <button
                   data-action="diff"
                   onClick={handleDiffClick}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold font-orbitron tracking-wider border transition ${
+                  className={`glass-btn px-3 py-1.5 rounded-lg text-xs font-bold font-orbitron tracking-wider ${
                     workDiffs.length > 1
-                      ? 'bg-white/10 backdrop-blur-sm border-white/30 text-white hover:bg-white/20 cursor-pointer'
-                      : 'bg-black/30 border-white/20 text-white/80 cursor-default'
+                      ? 'text-white cursor-pointer'
+                      : 'text-white/75 cursor-default'
                   }`}
                 >
                   {currentDiff.name}
@@ -1125,28 +1125,33 @@ export const SongCard = React.memo(function SongCard({
 
           {/* Difficulty dropdown (hidden in result mode) */}
           {!inResult && showDiffMenu && currentDiff && workDiffs.length > 1 && (
-            <div className="absolute bottom-full left-0 mb-2 bg-black/90 backdrop-blur-md border border-white/20 rounded-xl overflow-hidden min-w-[140px] shadow-2xl z-50">
-              {workDiffs.map((d, i) => (
-                <button
-                  key={`${d.name}-${i}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setShowDiffMenu(false);
-                    if (draftActive) setEditDiffIdx(i);
-                    else if (onChangeDifficulty) onChangeDifficulty(item, i);
-                  }}
-                  className={`w-full px-4 py-2 text-left text-xs font-bold transition ${
-                    i === workIdx
-                      ? 'bg-cyan-500/30 text-cyan-200'
-                      : 'text-white/70 hover:bg-white/10 hover:text-white'
-                  }`}
-                >
-                  <span className="font-orbitron">{d.name}</span>
-                  {d.level != null && d.level > 0 && (
-                    <span className="float-right text-white/50 font-mono">Lv.{d.level}</span>
-                  )}
-                </button>
-              ))}
+            <div
+              className="glass-panel absolute bottom-full left-0 mb-2 rounded-xl overflow-hidden min-w-[148px] z-50"
+              style={cssVars(hudAccentVars(accent))}
+            >
+              <div className="p-1">
+                {workDiffs.map((d, i) => (
+                  <button
+                    key={`${d.name}-${i}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowDiffMenu(false);
+                      if (draftActive) setEditDiffIdx(i);
+                      else if (onChangeDifficulty) onChangeDifficulty(item, i);
+                    }}
+                    className={`w-full px-3 py-2 rounded-lg text-left text-xs font-bold transition ${
+                      i === workIdx
+                        ? 'glass-accent text-white'
+                        : 'text-white/70 hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    <span className="font-orbitron">{d.name}</span>
+                    {d.level != null && d.level > 0 && (
+                      <span className="float-right text-white/50 font-mono">Lv.{d.level}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </div>

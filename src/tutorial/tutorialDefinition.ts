@@ -4,10 +4,10 @@ export const TUTORIAL_DEFINITION: TutorialDefinition = {
   id: 'poluxis-basics-v2',
   song: {
     title: 'Poluxis Tutorial',
-    artist: 'Poluxis',
+    artist: 'Minimax M4',
     bpm: 96,
     synthScoreId: 'tutorial-trance',
-    difficulty: 'Tutorial Lv.1',
+    difficulty: 'Easy Lv.1',
     noteColor: '#00f0ff',
     accentColor: '#67e8f9',
     gradientStart: '#04101f',

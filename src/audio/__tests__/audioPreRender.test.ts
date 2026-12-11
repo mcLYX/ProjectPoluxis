@@ -13,13 +13,19 @@ describe('AudioManager.preRenderHitSounds', () => {
       disconnect: vi.fn(),
       start: vi.fn(),
       stop: vi.fn(),
-      gain: { value: 1, setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+      gain: {
+        value: 1,
+        setValueAtTime: vi.fn(),
+        linearRampToValueAtTime: vi.fn(),
+        exponentialRampToValueAtTime: vi.fn(),
+      },
       frequency: {
         value: 440,
         setValueAtTime: vi.fn(),
         exponentialRampToValueAtTime: vi.fn(),
         linearRampToValueAtTime: vi.fn(),
       },
+      Q: { value: 1 },
       type: 'sine',
       buffer: null as AudioBuffer | null,
     });
