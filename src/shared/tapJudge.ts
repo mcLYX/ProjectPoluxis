@@ -66,6 +66,8 @@ export interface TouchJudgeEnv<TNote> {
   getEffectivePos(n: TNote): { x: number; y: number };
   /** 是否有活跃指针落在以 (x,y) 为中心、半宽 `half` 的盒内（悬停触发）。 */
   isAnyPointerInside(x: number, y: number, half: number): boolean;
+  /** 可选：在时间窗 [winStartSec, winEndSec] 内通过输入轨迹回溯帧间扫过的命中时刻。 */
+  findHitTimeInWindow?: (x: number, y: number, half: number, winStartSec: number, winEndSec: number) => number | null;
 }
 
 /** touch 的运行态（各端持久存储，核心就地改写）。 */
@@ -257,7 +259,30 @@ export function processTouchCore<TNote extends TapJudgeNote>(
       var j = evaluateJudgement(dt);
       if (j) return { judgement: j, dtMs: dt };
     }
-    if (dt > HIT_WINDOW_MS) return { judgement: 'Miss', dtMs: dt };
+    // 帧间轨迹回溯：若卡顿导致两帧之间手指曾扫过判定盒，按真实扫过时刻补判。
+    if (env.findHitTimeInWindow && dt <= HIT_WINDOW_MS) {
+      var winStart = note.timeSec - HIT_WINDOW_MS / 1000;
+      var winEnd = Math.min(curTime, note.timeSec + HIT_WINDOW_MS / 1000);
+      var sweptAt = env.findHitTimeInWindow(ep.x, ep.y, deps.touchHitHalf, winStart, winEnd);
+      if (sweptAt !== null) {
+        var sweptDt = (sweptAt - note.timeSec) * 1000;
+        var sweptJ = evaluateJudgement(sweptDt);
+        if (sweptJ) return { judgement: sweptJ, dtMs: sweptDt };
+      }
+    }
+    if (dt > HIT_WINDOW_MS) {
+      if (env.findHitTimeInWindow) {
+        var lateWinStart = note.timeSec - HIT_WINDOW_MS / 1000;
+        var lateWinEnd = note.timeSec + HIT_WINDOW_MS / 1000;
+        var lateSweptAt = env.findHitTimeInWindow(ep.x, ep.y, deps.touchHitHalf, lateWinStart, lateWinEnd);
+        if (lateSweptAt !== null) {
+          var lateSweptDt = (lateSweptAt - note.timeSec) * 1000;
+          var lateSweptJ = evaluateJudgement(lateSweptDt);
+          if (lateSweptJ) return { judgement: lateSweptJ, dtMs: lateSweptDt };
+        }
+      }
+      return { judgement: 'Miss', dtMs: dt };
+    }
   }
   return null;
 }

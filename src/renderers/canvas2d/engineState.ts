@@ -34,6 +34,14 @@ import {
 } from '../../systems/tapJudge';
 import { lerpHexColor, noteZPos2D } from '../../shared/perspective2d';
 import {
+  createPointerTimeline,
+  clearPointerTimeline,
+  eventToChartTime,
+  recordPointerSample,
+  prunePointerTimeline,
+  findPointerHitTimeInWindow,
+} from '../../shared/inputTimeline';
+import {
   JUDGE_Z,
   WORLD_UNITS_PER_SECOND,
   _slidePtrs,
@@ -119,6 +127,8 @@ export function createEngineState2D(deps: EngineState2DDeps) {
     pointers: {} as Record<string, PointerState>,
     slideStates: {} as Record<string, SlideRt>,
     touchStates: {} as Record<string, TouchRt>,
+    judgeCursor: 0,
+    lastJudgeTime: 0,
     accent: '#06b6d4',
     bgStart: '#050816',
     bgEnd: '#02040c',
@@ -131,6 +141,7 @@ export function createEngineState2D(deps: EngineState2DDeps) {
     layerTree: null as LayerTree | null,
     layerOffs: [{ x: 0, y: 0, angle: 0 }] as LayerOffset[],
   };
+  const pointerTimeline = createPointerTimeline();
 
   let noteLayerCache = new WeakMap<object, number>();
   const noteById = new Map<string, PreparedNote>();
@@ -342,6 +353,9 @@ export function createEngineState2D(deps: EngineState2DDeps) {
     game.pointers = {};
     game.slideStates = {};
     game.touchStates = {};
+    game.judgeCursor = 0;
+    game.lastJudgeTime = startSec;
+    clearPointerTimeline(pointerTimeline);
     if (startSec > 0) {
       for (const n of rt.notes) {
         if (n.fake) continue;
@@ -665,7 +679,33 @@ export function createEngineState2D(deps: EngineState2DDeps) {
   const touchEnv2D: TouchJudgeEnv<PreparedNote> = {
     getEffectivePos: effectivePos2D,
     isAnyPointerInside,
+    findHitTimeInWindow: (x, y, half, winStart, winEnd) =>
+      findPointerHitTimeInWindow(pointerTimeline, x, y, half, winStart, winEnd, false),
   };
+
+  function getLiveChartTime2D(): number {
+    return globalAudio.isRunning() ? globalAudio.getCurrentTime() : game.curTime;
+  }
+
+  function recordMoveSample(
+    sx: number,
+    sy: number,
+    pid: string,
+    down: boolean,
+    active: boolean,
+    timeStamp?: number,
+  ): void {
+    const p = getProps();
+    if (p.isEditorMode || !p.isPlaying) return;
+    const w = screenToWorld(sx, sy);
+    const rawT = eventToChartTime(
+      timeStamp,
+      performance.now(),
+      getLiveChartTime2D(),
+      globalAudio.getPlaybackRate(),
+    );
+    recordPointerSample(pointerTimeline, pid, w.x, w.y, down, active, applyJudgeOffset(rawT));
+  }
 
   function processTouchNote(note: PreparedNote, curTime: number): void {
     if (note.fake) return;
@@ -698,10 +738,46 @@ export function createEngineState2D(deps: EngineState2DDeps) {
   }
 
   function processAllNotes(curTime: number): void {
-    const win = timeWindow(curTime, -game.renderDist);
     const judgeTime = applyJudgeOffset(curTime);
-    for (let i = win.first; i < win.last; i++) {
+    if (judgeTime < game.lastJudgeTime - 0.5) {
+      game.judgeCursor = 0;
+      clearPointerTimeline(pointerTimeline);
+    }
+    game.lastJudgeTime = judgeTime;
+
+    const futureCutoff = judgeTime + HIT_WINDOW_MS / 1000 + 0.05;
+    let cursor = game.judgeCursor;
+    if (cursor < 0 || cursor > game.notes.length) cursor = 0;
+    while (cursor < game.notes.length) {
+      const cn = game.notes[cursor];
+      if (cn.fake) {
+        cursor++;
+        continue;
+      }
+      if (cn.type === 'slide') {
+        const count = 1 + (cn.resolvedNodes?.length ?? 0);
+        const rt = game.slideStates[cn.id];
+        let allDone = !!rt && rt.nodes.length === count;
+        if (allDone && rt) {
+          for (let k = 0; k < rt.nodes.length; k++) {
+            if (!rt.nodes[k].judged) {
+              allDone = false;
+              break;
+            }
+          }
+        }
+        if (!allDone) break;
+        cursor++;
+      } else {
+        if (!game.judged[cn.id]) break;
+        cursor++;
+      }
+    }
+    game.judgeCursor = cursor;
+
+    for (let i = cursor; i < game.notes.length; i++) {
       const n = game.notes[i];
+      if (n.timeSec > futureCutoff) break;
       if (n.fake) continue;
       if (n.type === 'slide') {
         processSlide(n, judgeTime);
@@ -724,6 +800,7 @@ export function createEngineState2D(deps: EngineState2DDeps) {
         }
       }
     }
+    prunePointerTimeline(pointerTimeline, judgeTime - 0.5);
   }
 
   let tapNotesCache: PreparedNote[] | null = null;
@@ -763,7 +840,7 @@ export function createEngineState2D(deps: EngineState2DDeps) {
     return { first, last: lo };
   }
 
-  function handleTapInput(sx: number, sy: number, pid: string, type: string): void {
+  function handleTapInput(sx: number, sy: number, pid: string, type: string, eventTimeStamp?: number): void {
     const p = getProps();
     if (p.isEditorMode) {
       getHandleEditorDown()(sx, sy, pid);
@@ -772,9 +849,15 @@ export function createEngineState2D(deps: EngineState2DDeps) {
     if (!p.isPlaying || game.autoPlay) return;
     const w = screenToWorld(sx, sy);
     game.pointers[pid] = { x: w.x, y: w.y, down: true, active: true, type };
-    const curTime = game.curTime;
+    const curTime = eventToChartTime(
+      eventTimeStamp,
+      performance.now(),
+      getLiveChartTime2D(),
+      globalAudio.getPlaybackRate(),
+    );
     const tapNotes = getTapNotes();
     const judgeTime = applyJudgeOffset(curTime);
+    recordPointerSample(pointerTimeline, pid, w.x, w.y, true, true, judgeTime);
     const win = timeWindowOf(tapNotes, curTime, -game.renderDist);
     const dec = judgeTapCore(
       tapNotes.slice(win.first, win.last),
@@ -839,6 +922,7 @@ export function createEngineState2D(deps: EngineState2DDeps) {
     processAllNotes,
     handleTapInput,
     handleReleaseInput,
+    recordMoveSample,
     flushPointerMoves,
   };
 }

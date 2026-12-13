@@ -44,7 +44,10 @@
   };
   var _touchEnvLite = {
     getEffectivePos: _effectivePosLite,
-    isAnyPointerInside: isAnyPointerInside
+    isAnyPointerInside: isAnyPointerInside,
+    findHitTimeInWindow: function (x, y, half, winStart, winEnd) {
+      return findPointerHitTimeInWindow(litePointerTimeline, x, y, half, winStart, winEnd, false);
+    }
   };
 
   /* Is any active pointer within square half-size `half` of (x,y)?
@@ -312,9 +315,39 @@
   }
 
   function processAllNotes(curTime) {
-    var win = findWindow(curTime, -game.renderDist);
-    for (var i = win.first; i < win.last; i++) {
+    if (curTime < game.lastJudgeTime - 0.5) {
+      game.judgeCursor = 0;
+      clearPointerTimeline(litePointerTimeline);
+    }
+    game.lastJudgeTime = curTime;
+
+    var futureCutoff = curTime + HIT_WINDOW_MS / 1000 + 0.05;
+    var cursor = game.judgeCursor || 0;
+    if (cursor < 0 || cursor > game.notes.length) cursor = 0;
+    while (cursor < game.notes.length) {
+      var cn = game.notes[cursor];
+      if (cn.fake) { cursor++; continue; }
+      if (cn.type === 'slide') {
+        var nodesCount = getAllSlideNodes(cn).length;
+        var rt = game.slideStates[cn.id];
+        var allDone = !!(rt && rt.nodes.length === nodesCount);
+        if (allDone && rt) {
+          for (var k = 0; k < rt.nodes.length; k++) {
+            if (!rt.nodes[k].judged) { allDone = false; break; }
+          }
+        }
+        if (!allDone) break;
+        cursor++;
+      } else {
+        if (!game.judged[cn.id]) break;
+        cursor++;
+      }
+    }
+    game.judgeCursor = cursor;
+
+    for (var i = cursor; i < game.notes.length; i++) {
       var n = game.notes[i];
+      if (n.timeSec > futureCutoff) break;
       if (n.fake) continue; /* 假音符：不判定（仍渲染） */
       if (n.type === 'slide') {
         processSlide(n, curTime);
@@ -337,4 +370,5 @@
         }
       }
     }
+    prunePointerTimeline(litePointerTimeline, curTime - 0.5);
   }

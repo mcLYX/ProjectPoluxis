@@ -164,6 +164,7 @@
       setLang(this.getAttribute('data-lang'));
       applyI18n();
       highlightLang();
+      renderLiteAbout();
       /* Cards are built by JS, so [data-i18n] alone can't re-localize them. */
       buildMenu();
     };

@@ -284,6 +284,7 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       layerOffAtIdx2D: engineRef.layerOffAtIdx2D,
       handleTapInput: engineRef.handleTapInput,
       handleReleaseInput: engineRef.handleReleaseInput,
+      recordMoveSample: engineRef.recordMoveSample,
     });
 
     const render = createRenderFrame2D({

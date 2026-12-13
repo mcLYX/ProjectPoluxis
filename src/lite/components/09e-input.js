@@ -18,12 +18,17 @@
   /* `type` is 'mouse'/'touch'/'pen'. For mouse, active=true always (hover works
    * for touch notes); for touch/pen, active = down (must be pressed). This
    * mirrors the full version's updatePointer active logic. */
-  function handleTapInput(sx, sy, pid, type) {
+  function getLiveInputTime(eventTimeStamp) {
+    var baseT = audio.isPlaying ? audio.getCurrentTime() : game.curTime;
+    return eventToChartTime(eventTimeStamp, now(), baseT, 1);
+  }
+  function handleTapInput(sx, sy, pid, type, eventTimeStamp) {
     if (game.state !== STATE.PLAYING || game.autoPlay) return;
     var w = screenToWorld(sx, sy);
     var isMouse = type === 'mouse';
     game.pointers[pid] = { x: w.x, y: w.y, down: true, active: true, type: type };
-    var curTime = game.curTime;
+    var curTime = getLiveInputTime(eventTimeStamp);
+    recordPointerSample(litePointerTimeline, pid, w.x, w.y, true, true, curTime);
     /* Tap notes are click-triggered (immediate judgment on pointerdown).
      * Slide/touch are hover-triggered and handled per-frame by processAllNotes.
      * 判定核心见 shared/tapJudge.judgeTapCore（同刻重叠合并「方案二」内含），
@@ -41,7 +46,7 @@
     applyLayerTransform(dec.note.x, dec.note.y, lo, _lp);
     audio.playHitSound('tap'); spawnBurst(_lp.x, _lp.y, dec.judgement, 'tap', (dec.note.angle || 0) + lo.angle);
   }
-  function handleMoveInput(sx, sy, pid, type) {
+  function handleMoveInput(sx, sy, pid, type, eventTimeStamp) {
     if (game.state !== STATE.PLAYING) return;
     /* Always track pointer position — slides (check down) & touch notes (check
      * active) read it per-frame. For mouse we track even when not pressing, so
@@ -50,7 +55,9 @@
     var w = screenToWorld(sx, sy);
     var isMouse = type === 'mouse';
     var down = existing ? existing.down : false;
-    game.pointers[pid] = { x: w.x, y: w.y, down: down, active: isMouse ? true : down, type: type };
+    var active = isMouse ? true : down;
+    game.pointers[pid] = { x: w.x, y: w.y, down: down, active: active, type: type };
+    recordPointerSample(litePointerTimeline, pid, w.x, w.y, down, active, getLiveInputTime(eventTimeStamp));
   }
   function handleReleaseInput(pid) { delete game.pointers[pid]; }
 
@@ -196,7 +203,7 @@
          * multiplier under 2+ fingers on weak Atoms). Also stops pointerleave
          * firing as the finger slides across child/edge regions. */
         try { canvasEl[capFn](e.pointerId); } catch (err) {}
-        handleTapInput(p.x, p.y, e.pointerId, pointerKind(e));
+        handleTapInput(p.x, p.y, e.pointerId, pointerKind(e), e.timeStamp);
         /* Store raw SCREEN coords in pendingMoves — defer screenToWorld to the
          * once-per-frame flush. On IE11 (no coalesced events) multi-touch floods
          * pointermove at ~100Hz/finger, and screenToWorld costs a matrix multiply
@@ -218,10 +225,16 @@
         if (uiHit(e)) return;
         var p = offset(e);
         var prev = pendingMoves[e.pointerId];
-        if (prev) { prev.sx = p.x; prev.sy = p.y; }       /* mutate in place — no per-event allocation, no per-event world transform */
+        var type = prev ? prev.type : pointerKind(e);
+        var down = prev ? prev.down : false;
+        var active = prev ? prev.active : (type === 'mouse');
+        if (prev) { prev.sx = p.x; prev.sy = p.y; }       /* mutate in place — no per-event allocation */
         else {
-          var type = pointerKind(e);
-          pendingMoves[e.pointerId] = { sx: p.x, sy: p.y, down: false, active: type === 'mouse', type: type };
+          pendingMoves[e.pointerId] = { sx: p.x, sy: p.y, down: false, active: active, type: type };
+        }
+        if (game.state === STATE.PLAYING) {
+          var w = screenToWorld(p.x, p.y);
+          recordPointerSample(litePointerTimeline, e.pointerId, w.x, w.y, down, active, getLiveInputTime(e.timeStamp));
         }
       };
       inputEl.addEventListener(PE.move, onMove, useDocInput);
@@ -245,14 +258,14 @@
       e.preventDefault();
       for (var i = 0; i < e.changedTouches.length; i++) {
         var p = touchOffset(e.changedTouches[i]);
-        handleTapInput(p.x, p.y, e.changedTouches[i].identifier, 'touch');
+        handleTapInput(p.x, p.y, e.changedTouches[i].identifier, 'touch', e.timeStamp);
       }
     }, false);
     canvasEl.addEventListener('touchmove', function (e) {
       e.preventDefault();
       for (var i = 0; i < e.changedTouches.length; i++) {
         var p = touchOffset(e.changedTouches[i]);
-        handleMoveInput(p.x, p.y, e.changedTouches[i].identifier, 'touch');
+        handleMoveInput(p.x, p.y, e.changedTouches[i].identifier, 'touch', e.timeStamp);
       }
     }, false);
     canvasEl.addEventListener('touchend', function (e) {
@@ -274,12 +287,12 @@
       if (e.preventDefault && !window._ie9NoPointerEvents) e.preventDefault();
       mouseDown = true;
       var p = offset(e);
-      handleTapInput(p.x, p.y, 'mouse', 'mouse');
+      handleTapInput(p.x, p.y, 'mouse', 'mouse', e.timeStamp);
     };
     var onMouseMove = function (e) {
       if (uiHit(e)) { handleReleaseInput('mouse'); return; }
       var p = offset(e);
-      handleMoveInput(p.x, p.y, 'mouse', 'mouse');
+      handleMoveInput(p.x, p.y, 'mouse', 'mouse', e.timeStamp);
     };
     var onMouseUp = function () { mouseDown = false; handleReleaseInput('mouse'); };
     if (window._ie9NoPointerEvents) {

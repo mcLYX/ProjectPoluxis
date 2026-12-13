@@ -15,9 +15,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build, transform } from 'esbuild';
 import ts from 'typescript';
+import { getDependencyVersions } from './dep-versions.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
+const rootPkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const depVersions = getDependencyVersions();
 const OUT_DIR = path.join(root, 'src', 'lite');
 const COMP_DIR = path.join(OUT_DIR, 'components');
 const STYLE_DIR = path.join(OUT_DIR, 'styles');
@@ -115,6 +118,7 @@ const SHARED_FILES = [
   'shared/triggers.ts',
   'shared/slideJudge.ts',
   'shared/tapJudge.ts',
+  'shared/inputTimeline.ts',
   'shared/urlPath.ts',
   'shared/perspective2d.ts',
   'shared/colors.ts',
@@ -196,7 +200,13 @@ const tutorialChart = tutorialModule.exports.createTutorialChart();
 if (!tutorialChart || !tutorialChart.notes || tutorialChart.notes.length === 0) {
   throw new Error('Tutorial chart generation returned no notes');
 }
+const liteMeta = {
+  version: rootPkg.version || '0.0.0',
+  esbuild: depVersions.esbuild || '',
+  typescript: depVersions.typescript || '',
+};
 const chartFragment =
+  'window.__LITE_META__=' + JSON.stringify(liteMeta) + ';\n' +
   'window.__LITE_CHART_TEXT__=' + jsString(chartText) + ';\n' +
   'window.LiteChartData=decodeLc1(window.__LITE_CHART_TEXT__);\n' +
   'window.LiteTutorialChart=' + jsString(tutorialChart) + ';\n' +

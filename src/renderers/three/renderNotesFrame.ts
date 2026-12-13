@@ -6,6 +6,7 @@ import { layerDistAt, type ChartRuntime, type PreparedNote } from '../../utils/c
 import { layerColorAt, applyLayerTransform, type LayerTree, type LayerOffset } from '../../utils/layers';
 import { easingXY } from '../../utils/easing';
 import { applyJudgeOffset } from '../../stores/judgeOffsetStore';
+import { prunePointerTimeline, type PointerTimeline } from '../../shared/inputTimeline';
 import { HIT_WINDOW_MS, JUDGE_Z, SLIDE_HIT_HALF } from '../../gameplayConstants';
 import {
   createTouchJudgeState,
@@ -61,6 +62,8 @@ export interface RenderNotesFrameOpts {
   isPausedRef: React.MutableRefObject<boolean>;
   autoPlayRef: React.MutableRefObject<boolean>;
   judgedNotesRef: React.MutableRefObject<Set<string>>;
+  judgeCursorRef: React.MutableRefObject<number>;
+  pointerTimeline?: PointerTimeline;
   slideMeshesRef: React.MutableRefObject<Map<string, SlideMeshSet>>;
   noteMeshesRef: React.MutableRefObject<Map<string, { group: THREE.Group; projectionGroup: THREE.Group }>>;
   slideStateRef: React.MutableRefObject<Map<string, SlideRt>>;
@@ -123,6 +126,8 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
     isPausedRef,
     autoPlayRef,
     judgedNotesRef,
+    judgeCursorRef,
+    pointerTimeline,
     slideMeshesRef,
     noteMeshesRef,
     slideStateRef,
@@ -166,9 +171,6 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
 
     if (note.type === 'slide') {
       const allNodes = getAllNodesEff(note);
-      if (playing && !isEditorModeRef.current) {
-        processSlide(note, applyJudgeOffset(curTime));
-      }
       const nliPre = note.layerIdx;
       let anyNodeInBand = false;
       for (let i = 0; i < allNodes.length; i++) {
@@ -604,38 +606,80 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
       entry.group.visible = false;
       entry.projectionGroup.visible = false;
     }
+  }
 
-    if (playing && !judged && !isEditorModeRef.current && !note.fake) {
-      const judgeTime = applyJudgeOffset(curTime);
-      if (autoPlayRef.current && note.type === 'tap') {
-        const dt = (judgeTime - note.timeSec) * 1000;
-        if (dt >= 0) {
-          commitJudgement(note, 'S-Perfect', dt);
-          continue;
-        }
+  // 帧率无关判定通道：与渲染窗口（pastThreshold / negativeWindowed）解耦，
+  // 通过单调递增的 judgeCursor 保证卡顿后恢复时绝不漏判任何音符。
+  if (playing && !isEditorModeRef.current) {
+    const judgeTime = applyJudgeOffset(curTime);
+    const futureCutoff = judgeTime + HIT_WINDOW_MS / 1000 + 0.05;
+    let cursor = judgeCursorRef.current;
+    if (cursor < 0 || cursor > notes.length || judgedNotesRef.current.size === 0) cursor = 0;
+
+    while (cursor < notes.length) {
+      const cn = notes[cursor];
+      if (cn.fake) {
+        cursor++;
+        continue;
       }
-      if (note.type === 'touch') {
-        let track = touchTrackRef.current.get(note.id);
+      if (cn.type === 'slide') {
+        const nodeCount = getAllNodesEff(cn).length;
+        const rt = slideStateRef.current.get(cn.id);
+        let allDone = !!rt && rt.nodes.length === nodeCount;
+        if (allDone && rt) {
+          for (let k = 0; k < rt.nodes.length; k++) {
+            if (!rt.nodes[k].judged) {
+              allDone = false;
+              break;
+            }
+          }
+        }
+        if (!allDone) break;
+        cursor++;
+      } else {
+        if (!judgedNotesRef.current.has(cn.id)) break;
+        cursor++;
+      }
+    }
+    judgeCursorRef.current = cursor;
+
+    for (let i = cursor; i < notes.length; i++) {
+      const n = notes[i];
+      if (n.timeSec > futureCutoff) break;
+      if (n.fake) continue;
+      if (n.type === 'slide') {
+        processSlide(n, judgeTime);
+        continue;
+      }
+      if (judgedNotesRef.current.has(n.id)) continue;
+      if (autoPlayRef.current && n.type === 'tap') {
+        const dt = (judgeTime - n.timeSec) * 1000;
+        if (dt >= 0) commitJudgement(n, 'S-Perfect', dt);
+        continue;
+      }
+      if (n.type === 'touch') {
+        let track = touchTrackRef.current.get(n.id);
         if (!track) {
           track = createTouchJudgeState();
-          touchTrackRef.current.set(note.id, track);
+          touchTrackRef.current.set(n.id, track);
         }
         const dec = processTouchCore(
-          note,
+          n,
           judgeTime,
           autoPlayRef.current,
           track,
           touchEnv,
           tapJudgeDeps,
         );
-        if (dec) {
-          commitJudgement(note, dec.judgement, dec.dtMs);
-          continue;
-        }
+        if (dec) commitJudgement(n, dec.judgement, dec.dtMs);
       } else {
-        const dt = (judgeTime - note.timeSec) * 1000;
-        if (dt > HIT_WINDOW_MS) commitJudgement(note, 'Miss', dt);
+        const dt = (judgeTime - n.timeSec) * 1000;
+        if (dt > HIT_WINDOW_MS) commitJudgement(n, 'Miss', dt);
       }
+    }
+
+    if (pointerTimeline) {
+      prunePointerTimeline(pointerTimeline, judgeTime - 0.5);
     }
   }
 

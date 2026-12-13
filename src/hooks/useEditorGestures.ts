@@ -11,6 +11,7 @@ import { selectionStore } from '../stores/selectionStore';
 import { timePlaneStore } from '../stores/timePlaneStore';
 // tap 命中检索 + 选中（方案二重叠合并）已下沉 shared/tapJudge，环境面在此注入。
 import { judgeTapCore, tapJudgeDeps } from '../systems/tapJudge';
+import { eventToChartTime } from '../shared/inputTimeline';
 import type { JudgeSystemContext } from './judgeContext';
 
 /** commitJudgement 的函数签名（与 useJudgeSystem 返回值一致）。 */
@@ -62,7 +63,7 @@ export const useEditorGestures = (ctx: JudgeSystemContext, commitJudgement: Comm
    * （故事板判定拦截，§3.7 v3）。收口点选在这里而不是调用处的原因：判定入口只有
    * 这一条，集中在判定层可避免"漏一处就能打出音"；编辑器分支天然不受影响。
    */
-  const handlePointerInteraction = (px: number, py: number, pointerId?: number): void => {
+  const handlePointerInteraction = (px: number, py: number, pointerId?: number, eventTimeStamp?: number): void => {
     if (ctx.isEditorModeRef.current) {
       const tool = ctx.activeToolRef.current;
       const placing = tool === 'place-tap' || tool === 'place-touch' || tool === 'place-slide';
@@ -160,7 +161,13 @@ export const useEditorGestures = (ctx: JudgeSystemContext, commitJudgement: Comm
     // ref stays at initial value → all notes appear outside the hit window →
     // taps never register. The tick() function uses the same source for motion,
     // so judgement and visuals are perfectly synchronized.
-    const curTime = globalAudio.getCurrentTime();
+    const rawTime = globalAudio.getCurrentTime();
+    const curTime = eventToChartTime(
+      eventTimeStamp,
+      performance.now(),
+      rawTime,
+      globalAudio.getPlaybackRate(),
+    );
     const judgeTime = applyJudgeOffset(curTime);
     const notes = ctx.resolvedRef.current;
     /* 方案二（overlap-aware tap judgment）已下沉 shared/tapJudge.judgeTapCore：

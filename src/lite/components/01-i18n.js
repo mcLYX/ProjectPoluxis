@@ -11,7 +11,7 @@
       endSong: '结束',
       fastForward: '快进',
       setTabGame: '游戏', setTabGraphics: '图形', setTabAudio: '音频', setTabAbout: '关于',
-      aboutIntro: 'Poluxis Lite 是一个可离线运行的单文件音乐节奏游戏，支持谱面导入与 Auto-Play。',
+      aboutIntro: 'Poluxis Lite 是一个可离线运行的单文件音乐节奏游戏。',
       edTitle: '导入和编辑', edHint: '粘贴 JSON 格式的谱面，或点「导入文件」直接选谱面 JSON / 音频 / zip（zip 取包内第一个 json 与第一个音频）。notes 支持 type: tap / touch / slide（slide 带 nodes 数组）。',
       edImportFile: '导入文件', edStart: '开始游戏', edClose: '关闭',
       resultAcc: 'Accuracy', resultRetry: '重试', resultBack: '返回菜单', resultClear: '关卡完成',
@@ -39,7 +39,7 @@
       endSong: 'End',
       fastForward: 'Fast Forward',
       setTabGame: 'Game', setTabGraphics: 'Graphics', setTabAudio: 'Audio', setTabAbout: 'About',
-      aboutIntro: 'Poluxis Lite is a single-file offline rhythm game with chart import and Auto-Play.',
+      aboutIntro: 'Poluxis Lite is a single-file offline rhythm game.',
       edTitle: 'Import & Edit', edHint: 'Paste a JSON chart, or use "Import File" to pick a chart JSON / audio / zip (zip: first json and first audio inside). notes support type: tap / touch / slide (slide carries a nodes array).',
       edImportFile: 'Import File', edStart: 'Start Game', edClose: 'Close',
       resultAcc: 'Accuracy', resultRetry: 'Retry', resultBack: 'Back to Menu', resultClear: 'Clear',
@@ -67,7 +67,7 @@
       endSong: '終了',
       fastForward: '早送り',
       setTabGame: 'ゲーム', setTabGraphics: '描画', setTabAudio: '音声', setTabAbout: '概要',
-      aboutIntro: 'Poluxis Lite は譜面インポートと Auto-Play に対応したオフライン音楽ゲームです。',
+      aboutIntro: 'Poluxis Lite はオフラインで動作する単一ファイル音楽ゲームです。',
       edTitle: 'インポートと編集', edHint: 'JSON 譜面を貼り付けるか、「ファイルを読み込む」で譜面 JSON / 音声 / zip を選択（zip は先頭の json と先頭の音声を使用）。notes は type: tap / touch / slide に対応（slide は nodes 配列を持つ）。',
       edImportFile: 'ファイルを読み込む', edStart: 'ゲーム開始', edClose: '閉じる',
       resultAcc: '精度', resultRetry: 'リトライ', resultBack: 'メニューへ戻る', resultClear: 'クリア',
@@ -126,6 +126,12 @@
     errZipRead: '压缩包读取失败: ', errZipNothing: '压缩包里没有找到谱面或音频',
     skinLabel: '皮肤', skinImport: '导入', skinImportHint: '仅本次有效；按槽位覆盖当前皮肤，未提供的槽位保持不变，刷新恢复默认',
     skinImporting: '导入中…', skinImportOk: '皮肤已生效', skinImportFail: '导入失败',
+    aboutEnvTitle: '运行环境', aboutCopy: '复制', aboutCopied: '已复制',
+    aboutLicTitle: '开源与许可', aboutBuildTools: '构建工具',
+    aboutToolEsbuild: 'JS / CSS 打包与压缩工具', aboutToolTs: 'JavaScript 静态类型编译器',
+    aboutEnvVer: '版本', aboutEnvDisplay: '屏幕', aboutEnvRender: '渲染', aboutEnvAudio: '音频', aboutEnvInput: '输入',
+    aboutAudioWeb: 'Web Audio', aboutAudioHtml5: 'HTML5 Audio', aboutAudioNone: '无音频',
+    aboutTouchYes: '触控 ({n}点)', aboutTouchNo: '指针/鼠标'
   });
   I18N.en = Object.assign(I18N.en, {
     errRootObj: 'Root object must be an object', errNoMeta: 'Missing metadata', errBpm: 'metadata.bpm must be positive',
@@ -137,6 +143,12 @@
     errZipRead: 'Failed to read archive: ', errZipNothing: 'No chart or audio found in the archive',
     skinLabel: 'Skin', skinImport: 'Import', skinImportHint: 'Session only; patches provided slots, keeps the rest, refresh restores default',
     skinImporting: 'Importing...', skinImportOk: 'Skin applied', skinImportFail: 'Import failed',
+    aboutEnvTitle: 'Environment', aboutCopy: 'Copy', aboutCopied: 'Copied',
+    aboutLicTitle: 'Open Source', aboutBuildTools: 'Build Tools',
+    aboutToolEsbuild: 'JavaScript & CSS bundler', aboutToolTs: 'Typed JavaScript compiler',
+    aboutEnvVer: 'Version', aboutEnvDisplay: 'Display', aboutEnvRender: 'Render', aboutEnvAudio: 'Audio', aboutEnvInput: 'Input',
+    aboutAudioWeb: 'Web Audio', aboutAudioHtml5: 'HTML5 Audio', aboutAudioNone: 'Unavailable',
+    aboutTouchYes: 'Touch ({n} pts)', aboutTouchNo: 'Mouse / Pointer'
   });
   I18N.ja = Object.assign(I18N.ja, {
     errRootObj: 'ルートオブジェクトはオブジェクトである必要があります', errNoMeta: 'metadata がありません', errBpm: 'metadata.bpm は正の数である必要があります',
@@ -148,4 +160,10 @@
     errZipRead: 'アーカイブ読取り失敗: ', errZipNothing: 'アーカイブに譜面も音声も見つかりません',
     skinLabel: 'スキン', skinImport: '読み込む', skinImportHint: '今回のみ有効。含まれる槽位だけ上書きし、未指定は維持。更新すると既定に戻ります',
     skinImporting: '読み込み中…', skinImportOk: 'スキン適用済み', skinImportFail: '読み込み失敗',
+    aboutEnvTitle: '動作環境', aboutCopy: 'コピー', aboutCopied: 'コピー済み',
+    aboutLicTitle: 'オープンソース', aboutBuildTools: 'ビルドツール',
+    aboutToolEsbuild: 'JS・CSS バンドラー', aboutToolTs: '静的型付き JS コンパイラ',
+    aboutEnvVer: 'バージョン', aboutEnvDisplay: '画面', aboutEnvRender: '描画', aboutEnvAudio: '音声', aboutEnvInput: '入力',
+    aboutAudioWeb: 'Web Audio', aboutAudioHtml5: 'HTML5 Audio', aboutAudioNone: '非対応',
+    aboutTouchYes: 'タッチ ({n}点)', aboutTouchNo: 'マウス / ポインタ'
   });

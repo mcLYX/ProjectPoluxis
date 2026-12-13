@@ -264,6 +264,42 @@ export class AudioManager {
     return this.musicVolume;
   }
 
+  /** 只读音频环境诊断快照（用于「设置 - 关于」；不会触发创建 AudioContext）。 */
+  public getDiagnostics(): {
+    webAudioSupported: boolean;
+    contextState: AudioContextState | 'uninitialized' | 'unsupported';
+    sampleRate: number | null;
+    baseLatencyMs: number | null;
+    outputLatencyMs: number | null;
+  } {
+    const hasWebAudio =
+      typeof window !== 'undefined' &&
+      Boolean(
+        window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext,
+      );
+    const ctx = this.ctx;
+    if (!ctx) {
+      return {
+        webAudioSupported: hasWebAudio,
+        contextState: hasWebAudio ? 'uninitialized' : 'unsupported',
+        sampleRate: null,
+        baseLatencyMs: null,
+        outputLatencyMs: null,
+      };
+    }
+    const extCtx = ctx as AudioContext & { baseLatency?: number; outputLatency?: number };
+    const toMs = (sec: unknown): number | null =>
+      typeof sec === 'number' && Number.isFinite(sec) && sec >= 0 ? Math.round(sec * 1000 * 10) / 10 : null;
+    return {
+      webAudioSupported: true,
+      contextState: ctx.state,
+      sampleRate: Number.isFinite(ctx.sampleRate) ? ctx.sampleRate : null,
+      baseLatencyMs: toMs(extCtx.baseLatency),
+      outputLatencyMs: toMs(extCtx.outputLatency),
+    };
+  }
+
   /**
    * 实时频谱能量（0~1），供**表现层**使用（§3.7 v2 故事板 `api.audio.levels()`）。
    *
@@ -953,6 +989,39 @@ export class AudioManager {
    *                     during the lead-in period) so note motion is smooth.
    *                     Only affects this play() call.
    */
+  /** 创建并启动一段 BGM AudioBufferSourceNode，统一挂载自然播完（onended）回调。 */
+  private startBgmBufferSource(when: number, offset: number): void {
+    if (!this.ctx || !this.bgmBuffer || !this.bgmGain) return;
+    if (this.bgmSource) {
+      try {
+        this.bgmSource.stop();
+        this.bgmSource.disconnect();
+      } catch {
+        /* already stopped */
+      }
+      this.bgmSource = null;
+    }
+    const safeOffset = Math.max(0, offset);
+    if (safeOffset >= this.bgmBuffer.duration) {
+      this.isPlaying = false;
+      this.bgmEndedCallback?.();
+      return;
+    }
+    const src = this.ctx.createBufferSource();
+    this.bgmSource = src;
+    src.buffer = this.bgmBuffer;
+    src.playbackRate.value = this.playbackRate;
+    src.connect(this.bgmGain);
+    src.onended = () => {
+      /* stop()/seek()/nudgeAudio() 会先把 this.bgmSource 置空或替换，因此这里只在自然播完时回调。 */
+      if (this.bgmSource !== src) return;
+      this.bgmSource = null;
+      this.isPlaying = false;
+      this.bgmEndedCallback?.();
+    };
+    src.start(when, safeOffset);
+  }
+
   public play(startChartSec = 0, leadInSec = 0) {
     this.init();
     if (!this.ctx) return;
@@ -988,22 +1057,10 @@ export class AudioManager {
        * If the song hasn't started yet (baseStart still in the future) we begin
        * it at offset 0 when the chart clock reaches the offset; otherwise we're
        * seeking into the middle and start now at the correct offset. */
-      const src = this.ctx.createBufferSource();
-      this.bgmSource = src;
-      src.buffer = this.bgmBuffer;
-      src.playbackRate.value = this.playbackRate;
-      src.connect(this.bgmGain);
-      src.onended = () => {
-        /* stop()/seek 会先把 this.bgmSource 置空，因此这里只在自然播完时回调。 */
-        if (this.bgmSource !== src) return;
-        this.bgmSource = null;
-        this.isPlaying = false;
-        this.bgmEndedCallback?.();
-      };
       if (baseStart >= this.ctx.currentTime) {
-        src.start(baseStart, 0);
+        this.startBgmBufferSource(baseStart, 0);
       } else {
-        src.start(this.ctx.currentTime, audioStartSec);
+        this.startBgmBufferSource(this.ctx.currentTime, audioStartSec);
       }
     } else {
       /* The synthesizer is a setInterval-based loop. We delay its first tick
@@ -1123,19 +1180,11 @@ export class AudioManager {
       // start (audioTarget < 0) the buffer begins silently at offset 0 when the
       // audio time reaches 0 (a future ctx time); otherwise start now at the
       // exact offset.
-      if (this.bgmSource) {
-        try { this.bgmSource.stop(); this.bgmSource.disconnect(); } catch {}
-        this.bgmSource = null;
-      }
       const when = audioTarget >= 0
         ? this.ctx.currentTime
         : this.ctx.currentTime + (-audioTarget) / this.playbackRate;
       const offset = Math.max(0, audioTarget);
-      this.bgmSource = this.ctx.createBufferSource();
-      this.bgmSource.buffer = this.bgmBuffer;
-      this.bgmSource.playbackRate.value = this.playbackRate;
-      this.bgmSource.connect(this.bgmGain);
-      this.bgmSource.start(when, offset);
+      this.startBgmBufferSource(when, offset);
     } else if (this.synthScore && this.bgmGain) {
       this.clearSynthEndTimer();
       const { scoreReader } = this.ensureNeonSynth();
@@ -1195,20 +1244,12 @@ export class AudioManager {
     if (!(this.hasUploadedAudio && !this.forceSynth && this.bgmBuffer)) return;
     if (!this.bgmGain) return;
     const audioTarget = this.toAudioTime(targetChartSec);
-    // 复用 seek 的 buffer 重建（stop 旧源 + 新源从 offset 播），但不改 chartWallMs。
-    if (this.bgmSource) {
-      try { this.bgmSource.stop(); this.bgmSource.disconnect(); } catch { /* 已停止/已断开 */ }
-      this.bgmSource = null;
-    }
+    // 复用 buffer 重建（stop 旧源 + 新源从 offset 播），但不改 chartWallMs。
     const when = audioTarget >= 0
       ? this.ctx.currentTime
       : this.ctx.currentTime + (-audioTarget) / this.playbackRate;
     const offset = Math.max(0, audioTarget);
-    this.bgmSource = this.ctx.createBufferSource();
-    this.bgmSource.buffer = this.bgmBuffer;
-    this.bgmSource.playbackRate.value = this.playbackRate;
-    this.bgmSource.connect(this.bgmGain);
-    this.bgmSource.start(when, offset);
+    this.startBgmBufferSource(when, offset);
   }
 
   /** Set the editor playback rate (0.25 / 0.5 / 1 / 2). The rate is applied
@@ -1241,19 +1282,11 @@ export class AudioManager {
     // userAudioOffset shifted anchoredAudioTime away from the old audioTime.
     const useBuffer = this.hasUploadedAudio && !this.forceSynth && this.bgmBuffer && this.bgmGain;
     if (useBuffer && Math.abs(prevOffsetRate - nextOffsetRate) > 1e-6) {
-      if (this.bgmSource) {
-        try { this.bgmSource.stop(); this.bgmSource.disconnect(); } catch {}
-        this.bgmSource = null;
-      }
       const when = anchoredAudioTime >= 0
         ? this.ctx.currentTime
         : this.ctx.currentTime + (-anchoredAudioTime) / clamped;
       const offset = Math.max(0, anchoredAudioTime);
-      this.bgmSource = this.ctx.createBufferSource();
-      this.bgmSource.buffer = this.bgmBuffer;
-      this.bgmSource.playbackRate.value = clamped;
-      this.bgmSource.connect(this.bgmGain!);
-      this.bgmSource.start(when, offset);
+      this.startBgmBufferSource(when, offset);
     } else if (this.bgmSource) {
       this.bgmSource.playbackRate.value = clamped;
     } else if (!useBuffer && this.synthScore) {

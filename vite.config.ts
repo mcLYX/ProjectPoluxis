@@ -6,6 +6,7 @@ import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 import { excludePublicContent } from "./scripts/exclude-public-content.mjs";
 import { formatRawTextPlugin } from "./scripts/format-raw-plugin.mjs";
+import { getDependencyVersions } from "./scripts/dep-versions.mjs";
 import packageJson from "./package.json" with { type: "json" };
 
 const __filename = fileURLToPath(import.meta.url);
@@ -232,9 +233,10 @@ function colorMixFallbackPlugin() {
 }
 
 export default defineConfig({
-  // 版本号注入（toy 构建在 vite.toy.config.ts 追加 `_toy` 后缀）。
+  // 版本号与关键依赖版本注入（toy 构建在 vite.toy.config.ts 追加 `_toy` 后缀）。
   define: {
     __APP_VERSION__: JSON.stringify(packageJson.version),
+    __DEP_VERSIONS__: JSON.stringify(getDependencyVersions()),
   },
   base: "./",
   // 颜色回退：oklch()/color-mix() → rgb()/rgba()（见上方两个 PostCSS 插件注释）。

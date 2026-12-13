@@ -587,7 +587,34 @@
     .settings-pane { display: none; margin-left: 116px; }
     .settings-pane.active { display: block; }
     #settings-modal .modal-body:after { content: ''; display: block; clear: both; }
-    .about-intro { margin: 4px 0 16px 0; }
+    .about-intro { margin: 4px 0 12px 0; }
+    .about-head { display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex; -webkit-box-align: center; -webkit-align-items: center; -ms-flex-align: center; align-items: center; -webkit-box-pack: justify; -webkit-justify-content: space-between; -ms-flex-pack: justify; justify-content: space-between; margin: 2px 0 6px 0; }
+    .about-brand { display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex; -webkit-box-align: center; -webkit-align-items: center; -ms-flex-align: center; align-items: center; }
+    .about-name { font-size: 14px; font-weight: 700; color: #67e8f9; margin-right: 6px; }
+    .about-badge { display: inline-block; font-size: 10px; font-family: monospace; color: #cbd5e1; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14); border-radius: 4px; padding: 1px 5px; margin-right: 4px; }
+    .about-badge--accent { color: #67e8f9; border-color: rgba(34,211,238,0.35); background: rgba(6,182,212,0.12); }
+    .about-link { text-decoration: none; font-size: 11px; padding: 3px 9px; margin-left: auto; }
+    .about-section { margin: 10px 0; }
+    .about-section-head { display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex; -webkit-box-align: center; -webkit-align-items: center; -ms-flex-align: center; align-items: center; -webkit-box-pack: justify; -webkit-justify-content: space-between; -ms-flex-pack: justify; justify-content: space-between; }
+    .about-section-toggle { display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex; -webkit-box-align: center; -webkit-align-items: center; -ms-flex-align: center; align-items: center; background: transparent; border: 0; padding: 2px 0; cursor: pointer; font-family: inherit; text-align: left; }
+    .about-arrow { color: #94a3b8; font-size: 11px; margin-right: 6px; }
+    .about-section-title { font-size: 13px; font-weight: 400; color: #cbd5e1; }
+    .about-section-toggle:hover .about-section-title { color: #f1f5f9; }
+    .about-copy-btn { font-size: 11px; padding: 2px 8px; margin-left: auto; }
+    .about-env-body { margin-top: 6px; padding-left: 14px; font-family: monospace; font-size: 11px; line-height: 1.55; color: #94a3b8; word-break: break-all; white-space: pre-wrap; }
+    .about-env-body.hidden { display: none; }
+    .about-lic-body { margin-top: 6px; padding-left: 14px; }
+    .about-lic-body.hidden { display: none; }
+    .about-subtitle { font-size: 11px; color: #94a3b8; margin-bottom: 4px; }
+    .about-tools-list { font-size: 11px; color: #cbd5e1; }
+    .about-tool-row { display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex; -webkit-box-align: center; -webkit-align-items: center; -ms-flex-align: center; align-items: center; -webkit-box-pack: justify; -webkit-justify-content: space-between; -ms-flex-pack: justify; justify-content: space-between; padding: 4px 0; text-decoration: none; color: inherit; }
+    .about-tool-row:hover .about-tool-name { color: #67e8f9; text-decoration: underline; }
+    .about-tool-name { color: #e2e8f0; font-weight: 600; }
+    .about-tool-desc { color: #94a3b8; font-size: 10px; margin-left: 6px; }
+    .about-tool-lic { font-family: monospace; font-size: 10px; color: #67e8f9; margin-left: auto; padding-left: 8px; }
+    .about-footer { display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex; -webkit-box-align: center; -webkit-align-items: center; -ms-flex-align: center; align-items: center; -webkit-box-pack: justify; -webkit-justify-content: space-between; -ms-flex-pack: justify; justify-content: space-between; margin-top: 12px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.1); font-size: 11px; color: #94a3b8; }
+    .about-lic-link { color: #67e8f9; text-decoration: none; margin-left: auto; }
+    .about-lic-link:hover { text-decoration: underline; }
     /* 顶栏里的标题只去掉默认下边距；右侧留出关闭按钮空间。 */
     #settings-modal .modal-title { margin: 0; font-size: 16px; padding-right: 32px; }
     /* 关闭按钮：完全扁平化，去掉基础按钮的底色/边框/过渡/焦点环/移动端 tap 高亮。 */

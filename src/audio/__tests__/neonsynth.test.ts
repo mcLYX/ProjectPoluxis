@@ -841,4 +841,53 @@ describe('NeonSynth scores, Soundbank, ScoreReader, and AudioManager integration
 
     am.dispose();
   });
+
+  it('preserves onended -> onBgmEnded across seek() and nudgeAudio() on PCM buffer tracks', async () => {
+    const am = new AudioManager();
+    const endedCb = vi.fn();
+    am.setOnBgmEnded(endedCb);
+    am.setCompatMode(true);
+
+    const buf = new MockAudioBuffer(2, 44100 * 10, 44100) as MockAudioBuffer & { duration: number };
+    buf.duration = 10;
+    const g = globalThis as unknown as { fetch: ReturnType<typeof vi.fn> };
+    g.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: null,
+      arrayBuffer: async () => new ArrayBuffer(16),
+    }));
+    // Inject decoded buffer via MockAudioContext.decodeAudioData
+    am.init();
+    const extCtx = (am as unknown as { ctx: MockAudioContext }).ctx;
+    extCtx.decodeAudioData = vi.fn(async () => buf);
+    await am.loadAudioURL('https://example.com/test.mp3', true);
+
+    am.play(0, 0);
+    const src1 = extCtx.createdBufferSources.at(-1)!;
+    expect(typeof src1.onended).toBe('function');
+
+    // seek() replaces bgmSource; old source's onended must be ignored, new source must fire endedCb
+    am.seek(3);
+    const src2 = extCtx.createdBufferSources.at(-1)!;
+    expect(src2).not.toBe(src1);
+    expect(typeof src2.onended).toBe('function');
+    src1.onended?.();
+    expect(endedCb).not.toHaveBeenCalled();
+
+    // nudgeAudio() replaces bgmSource; old source's onended ignored, new source fires endedCb
+    am.nudgeAudio(5);
+    const src3 = extCtx.createdBufferSources.at(-1)!;
+    expect(src3).not.toBe(src2);
+    expect(typeof src3.onended).toBe('function');
+    src2.onended?.();
+    expect(endedCb).not.toHaveBeenCalled();
+
+    src3.onended?.();
+    expect(endedCb).toHaveBeenCalledTimes(1);
+    expect(am.isRunning()).toBe(false);
+
+    am.dispose();
+  });
 });

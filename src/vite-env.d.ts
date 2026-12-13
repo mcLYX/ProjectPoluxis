@@ -21,4 +21,5 @@ declare module 'virtual:toy-platform' {
 declare module '*.mjs' {
   export const excludePublicContent: () => import('vite').Plugin;
   export const formatRawTextPlugin: () => import('vite').Plugin;
+  export const getDependencyVersions: () => Record<string, string>;
 }

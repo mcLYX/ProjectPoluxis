@@ -22,6 +22,7 @@ import {
 import { WORLD_UNITS_PER_SECOND } from '../../systems/judge';
 import { JUDGE_Z, TAP_SIZE } from '../../gameplayConstants';
 import type { TouchJudgeEnv, TouchJudgeState } from '../../systems/tapJudge';
+import { clearPointerTimeline, type PointerTimeline } from '../../shared/inputTimeline';
 import type { SceneGroups } from './sceneGroups';
 import { selectionStore } from '../../stores/selectionStore';
 import { noteAnchorStore } from '../../stores/noteAnchorStore';
@@ -127,6 +128,8 @@ export interface CreateRenderTickDeps {
   }>;
   autoPlayRef: React.MutableRefObject<boolean>;
   judgedNotesRef: React.MutableRefObject<Set<string>>;
+  judgeCursorRef: React.MutableRefObject<number>;
+  pointerTimelineRef: React.MutableRefObject<PointerTimeline>;
   slideMeshesRef: React.MutableRefObject<Map<string, SlideMeshSet>>;
   noteMeshesRef: React.MutableRefObject<
     Map<string, { group: THREE.Group; projectionGroup: THREE.Group }>
@@ -248,6 +251,8 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
     lastWindowRef,
     autoPlayRef,
     judgedNotesRef,
+    judgeCursorRef,
+    pointerTimelineRef,
     slideMeshesRef,
     noteMeshesRef,
     slideStateRef,
@@ -314,6 +319,10 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
 
     if (Math.abs(curTime - lastTickTimeRef.current) > 0.5 && eventsRef.current.length > 0) {
       rebuildEventState(curTime);
+    }
+    if (curTime < lastTickTimeRef.current - 0.5) {
+      judgeCursorRef.current = 0;
+      clearPointerTimeline(pointerTimelineRef.current);
     }
     lastTickTimeRef.current = curTime;
 
@@ -779,6 +788,8 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
       isPausedRef,
       autoPlayRef,
       judgedNotesRef,
+      judgeCursorRef,
+      pointerTimeline: pointerTimelineRef.current,
       slideMeshesRef,
       noteMeshesRef,
       slideStateRef,

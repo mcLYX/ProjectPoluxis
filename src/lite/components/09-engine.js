@@ -28,8 +28,11 @@
     slideStates: {},
     /* Touch note state (mirrors GameCanvas touchTrackRef): noteId →
      * {lastInsideTime, arrivalChecked}. Touch notes are hover-triggered. */
-    touchStates: {}
+    touchStates: {},
+    judgeCursor: 0,
+    lastJudgeTime: 0
   };
+  var litePointerTimeline = createPointerTimeline();
   /* Settings — persisted to localStorage when changed. Mirrors the full version's
    * SettingsModal defaults so both versions feel the same. */
   var settings = {
@@ -216,6 +219,8 @@
     game.counts = { 'S-Perfect': 0, 'Perfect': 0, 'Good': 0, 'Miss': 0 };
     game.bursts = []; game.songEnded = false; game.waitingForAudio = false; game.curTime = 0;
     game.pointers = {}; game.slideStates = {}; game.touchStates = {};
+    game.judgeCursor = 0; game.lastJudgeTime = 0;
+    clearPointerTimeline(litePointerTimeline);
     /* Clear per-game visual feedback so markers/bursts don't bleed across songs. */
     timingMarkers = []; comboBursts = [];
     /* Apply persisted settings to per-game runtime fields */

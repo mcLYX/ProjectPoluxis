@@ -189,6 +189,24 @@ export function processSlideCore<TId>(input: SlideJudgeInput<TId>, deps: SlideJu
   var commit = input.commit;
   var playStartTime = input.playStartTime !== undefined ? input.playStartTime : -Infinity;
 
+  // 0) AutoPlay：优先于任何手动 Miss/松手逻辑，在任意卡顿跨度下补判所有已到达节点（dt >= 0）。
+  if (input.autoPlay) {
+    for (var ai = 0; ai < allNodes.length; ai++) {
+      var ans = rt.nodes[ai];
+      if (ans.judged) continue;
+      if (allNodes[ai].timeSec < playStartTime) {
+        ans.judged = true;
+        continue;
+      }
+      var adt = (curTime - allNodes[ai].timeSec) * 1000;
+      if (adt >= 0) {
+        ans.judged = true;
+        commit(ai, 'S-Perfect', adt);
+      }
+    }
+    return;
+  }
+
   // 1) 超窗 Late Miss（含已红锁的节点）
   for (var i = 0; i < allNodes.length; i++) {
     var ns = rt.nodes[i];
@@ -232,146 +250,141 @@ export function processSlideCore<TId>(input: SlideJudgeInput<TId>, deps: SlideJu
     }
   }
 
-  /* --- 活跃节点：逐帧扫描 + 判定 --- */
-  // 找下一个未判定节点：原为 rt.nodes.findIndex(闭包)（每帧每 slide 新建闭包），改为就地循环。
-  var nextIdx = -1;
-  for (var i = 0; i < rt.nodes.length; i++) {
-    if (!rt.nodes[i].judged) { nextIdx = i; break; }
-  }
-  if (nextIdx < 0) return;
-  var ns = rt.nodes[nextIdx];
-  var nd = allNodes[nextIdx];
-  var dt = (curTime - nd.timeSec) * 1000;
-  var isTail = nextIdx === allNodes.length - 1;
-  var isHead = nextIdx === 0;
-
-  if (input.autoPlay) {
-    if (dt >= 0 && !ns.judged) {
-      ns.judged = true;
-      commit(nextIdx, 'S-Perfect', dt);
+  /* --- 活跃节点：单帧可连续推进多个已到达/可判节点（避免卡顿丢节点） --- */
+  var maxIter = rt.nodes.length;
+  while (maxIter-- > 0) {
+    var nextIdx = -1;
+    for (var i = 0; i < rt.nodes.length; i++) {
+      if (!rt.nodes[i].judged) { nextIdx = i; break; }
     }
-    return;
-  }
+    if (nextIdx < 0) return;
+    var ns = rt.nodes[nextIdx];
+    var nd = allNodes[nextIdx];
+    var dt = (curTime - nd.timeSec) * 1000;
+    var isTail = nextIdx === allNodes.length - 1;
+    var isHead = nextIdx === 0;
 
-  if (ns.missLocked) return;
+    if (ns.missLocked) return;
 
-  // 单遍扫描：维护绑定并对每根手指分类。
-  //   hadBinding : 帧首链上已有绑定（门控「松手→红锁」规则）
-  //   anyDown    : 是否有手指按住（尾节点自由绑定用）
-  //   allDown    : 所有按住的手指 id（尾节点自由绑定用）
-  //   onNode     : 落在当前节点判定盒内的手指
-  //                （已有绑定 → 仅已绑手指；无绑定 → 任意手指）
-  // 这三个数组改用模块级 scratch（见文件顶部），消除每帧每 slide 的数组分配。
-  var allDown = _allDown as TId[];
-  var onNode = _onNode as TId[];
-  var boundOffNode = _boundOffNode as TId[];
-  allDown.length = 0;
-  onNode.length = 0;
-  boundOffNode.length = 0;
-  var hadBinding = bound.size() > 0;
-  var anyDown = false;
-  var boundOnNode = 0;
-  for (var pi = 0; pi < pointers.length; pi++) {
-    var p = pointers[pi];
-    if (bound.has(p.id) && !p.down) { bound.delete(p.id); continue; }
-    if (!p.down) continue;
-    anyDown = true;
-    allDown.push(p.id);
-    var inBox = isWithinBox(p.x, p.y, nd.x, nd.y, SLIDE_HIT_HALF);
-    var isBound = bound.has(p.id);
-    if (inBox && (hadBinding ? isBound : true)) onNode.push(p.id);
-    if (isBound) { if (inBox) boundOnNode++; else boundOffNode.push(p.id); }
-  }
-  // 移除已抬起的手指：部分运行时会把抬起的手指从指针集合中整个删掉，
-  // 上面的扫描看不到它们，这里补删以便检测到「全部松手」（→ 红锁 / Miss）。
-  // 优先用无分配的 idsInto；适配器未实现时退回 ids()。
-  var boundIds = _boundIds as TId[];
-  boundIds.length = 0;
-  if (bound.idsInto) bound.idsInto(boundIds);
-  else { var tmp = bound.ids(); for (var i = 0; i < tmp.length; i++) boundIds.push(tmp[i]); }
-  for (var i = 0; i < boundIds.length; i++) {
-    var pid = boundIds[i];
-    if (!pointerDown(pointers, pid)) bound.delete(pid);
-  }
-  // 仅在「另有已绑手指已在当前节点上」时才剪枝离开节点的手指。
-  if (boundOnNode > 0) for (var i = 0; i < boundOffNode.length; i++) bound.delete(boundOffNode[i]);
-  var allReleased = bound.size() === 0;
-
-  // 尾节点放宽：窗口内有绑定手指按住、或（自由链）任意手指按住即锁 S-Perfect。
-  if (isTail && !ns.tailLockedSPerfect && dt >= -HIT_WINDOW_MS) {
-    if (bound.size() > 0 || anyDown) ns.tailLockedSPerfect = true;
-  }
-
-  // 红锁（尾节点豁免）。头节点特殊窗口内不立即落锤：只记录「发生过全松手」，
-  // 等窗口结束再裁定（期间允许目标手指自由加绑接管，避免划过的 A 抬起就误判 misslock）。
-  if (hadBinding && allReleased && nextIdx >= 0 && !ns.judged && !ns.tailLockedSPerfect) {
-    if (headSpecialActive) rt.headReleasePending = true;
-    else ns.missLocked = true;
-  }
-  if (!headSpecialActive && rt.headReleasePending) {
-    rt.headReleasePending = false;
-    // 窗口结束时仍无人绑定 → 链确已放弃，才红锁下一个未判定节点。
-    if (bound.size() === 0 && nextIdx >= 0 && !ns.judged && !ns.tailLockedSPerfect) {
-      ns.missLocked = true;
+    // 单遍扫描：维护绑定并对每根手指分类。
+    //   hadBinding : 帧首链上已有绑定（门控「松手→红锁」规则）
+    //   anyDown    : 是否有手指按住（尾节点自由绑定用）
+    //   allDown    : 所有按住的手指 id（尾节点自由绑定用）
+    //   onNode     : 落在当前节点判定盒内的手指
+    //                （已有绑定 → 仅已绑手指；无绑定 → 任意手指）
+    // 这三个数组改用模块级 scratch（见文件顶部），消除每帧每 slide 的数组分配。
+    var allDown = _allDown as TId[];
+    var onNode = _onNode as TId[];
+    var boundOffNode = _boundOffNode as TId[];
+    allDown.length = 0;
+    onNode.length = 0;
+    boundOffNode.length = 0;
+    var hadBinding = bound.size() > 0;
+    var anyDown = false;
+    var boundOnNode = 0;
+    for (var pi = 0; pi < pointers.length; pi++) {
+      var p = pointers[pi];
+      if (bound.has(p.id) && !p.down) { bound.delete(p.id); continue; }
+      if (!p.down) continue;
+      anyDown = true;
+      allDown.push(p.id);
+      var inBox = isWithinBox(p.x, p.y, nd.x, nd.y, SLIDE_HIT_HALF);
+      var isBound = bound.has(p.id);
+      if (inBox && (hadBinding ? isBound : true)) onNode.push(p.id);
+      if (isBound) { if (inBox) boundOnNode++; else boundOffNode.push(p.id); }
     }
-  }
-  if (ns.missLocked) return;
+    // 移除已抬起的手指：部分运行时会把抬起的手指从指针集合中整个删掉，
+    // 上面的扫描看不到它们，这里补删以便检测到「全部松手」（→ 红锁 / Miss）。
+    // 优先用无分配的 idsInto；适配器未实现时退回 ids()。
+    var boundIds = _boundIds as TId[];
+    boundIds.length = 0;
+    if (bound.idsInto) bound.idsInto(boundIds);
+    else { var tmp = bound.ids(); for (var i = 0; i < tmp.length; i++) boundIds.push(tmp[i]); }
+    for (var i = 0; i < boundIds.length; i++) {
+      var pid = boundIds[i];
+      if (!pointerDown(pointers, pid)) bound.delete(pid);
+    }
+    // 仅在「另有已绑手指已在当前节点上」时才剪枝离开节点的手指。
+    if (boundOnNode > 0) for (var i = 0; i < boundOffNode.length; i++) bound.delete(boundOffNode[i]);
+    var allReleased = bound.size() === 0;
 
-  // 记账。
-  if (bound.size() > 0 && onNode.length > 0) ns.everInZone = true;
-  if (withinHitWindow(dt, HIT_WINDOW_MS) && onNode.length > 0) {
-    ns.lastInsideTime = curTime;
-    ns.lastInsidePointerId = onNode[0];
-  }
+    // 尾节点放宽：窗口内有绑定手指按住、或（自由链）任意手指按住即锁 S-Perfect。
+    if (isTail && !ns.tailLockedSPerfect && dt >= -HIT_WINDOW_MS) {
+      if (bound.size() > 0 || anyDown) ns.tailLockedSPerfect = true;
+    }
 
-  // 早锁 S-Perfect（宽松早扫）：-HIT_WINDOW_MS <= dt < 0 期间盒内有手指即锁，
-  // 允许玩家提前扫过再离开（手指需保持按住；抬起仍判 Miss，尾节点豁免）。到 dt>=0 结算。
-  //   - 头节点（尚无绑定）：记录任意手指；
-  //   - 子节点：仅已绑手指（onNode 已体现）。
-  if (!ns.judged && !ns.earlySPLocked && dt < 0 && dt >= -HIT_WINDOW_MS && onNode.length > 0) {
-    ns.earlySPLocked = true;
-    if (isHead) {
-      for (var i = 0; i < onNode.length; i++) {
-        var pid = onNode[i];
-        if (ns.earlyTouchIds.indexOf(pid) < 0) ns.earlyTouchIds.push(pid);
+    // 红锁（尾节点豁免）。头节点特殊窗口内不立即落锤：只记录「发生过全松手」，
+    // 等窗口结束再裁定（期间允许目标手指自由加绑接管，避免划过的 A 抬起就误判 misslock）。
+    if (hadBinding && allReleased && nextIdx >= 0 && !ns.judged && !ns.tailLockedSPerfect) {
+      if (headSpecialActive) rt.headReleasePending = true;
+      else ns.missLocked = true;
+    }
+    if (!headSpecialActive && rt.headReleasePending) {
+      rt.headReleasePending = false;
+      // 窗口结束时仍无人绑定 → 链确已放弃，才红锁下一个未判定节点。
+      if (bound.size() === 0 && nextIdx >= 0 && !ns.judged && !ns.tailLockedSPerfect) {
+        ns.missLocked = true;
       }
     }
-  }
+    if (ns.missLocked) return;
 
-  if (dt >= 0 && !ns.judged) {
-    var sPerfect = false;
-    if (ns.earlySPLocked) {
+    // 记账。
+    if (bound.size() > 0 && onNode.length > 0) ns.everInZone = true;
+    if (withinHitWindow(dt, HIT_WINDOW_MS) && onNode.length > 0) {
+      ns.lastInsideTime = curTime;
+      ns.lastInsidePointerId = onNode[0];
+    }
+
+    // 早锁 S-Perfect（宽松早扫）：-HIT_WINDOW_MS <= dt < 0 期间盒内有手指即锁，
+    // 允许玩家提前扫过再离开（手指需保持按住；抬起仍判 Miss，尾节点豁免）。到 dt>=0 结算。
+    //   - 头节点（尚无绑定）：记录任意手指；
+    //   - 子节点：仅已绑手指（onNode 已体现）。
+    if (!ns.judged && !ns.earlySPLocked && dt < 0 && dt >= -HIT_WINDOW_MS && onNode.length > 0) {
+      ns.earlySPLocked = true;
       if (isHead) {
-        // 优先绑定「当前仍在判定盒内」的手指：这把真正在头节点处按下的手指（B）
-        // 以及仍停在盒内的合法早扫 / 拖入手指判给头节点，避免被只是扫过的 A 抢走。
-        // 仅当盒内当前无人时，才回退到宽松早锁（早扫过但手指仍按着）。
-        // 两种分支都保留 misslock（绑定到某指后该指抬起 → 强制 miss）。
-        if (onNode.length > 0) {
-          sPerfect = true;
-          applyJudge(bound, ns, nextIdx, 'S-Perfect', dt, onNode, commit);
-        } else {
-          var earlyAnyDown = false;
-          for (var i = 0; i < ns.earlyTouchIds.length; i++) {
-            if (pointerDown(pointers, ns.earlyTouchIds[i])) { earlyAnyDown = true; break; }
-          }
-          if (earlyAnyDown) { sPerfect = true; applyJudge(bound, ns, nextIdx, 'S-Perfect', dt, ns.earlyTouchIds, commit); }
-          else { ns.earlySPLocked = false; ns.earlyTouchIds = []; }
+        for (var i = 0; i < onNode.length; i++) {
+          var pid = onNode[i];
+          if (ns.earlyTouchIds.indexOf(pid) < 0) ns.earlyTouchIds.push(pid);
         }
-      } else {
-        sPerfect = true; applyJudge(bound, ns, nextIdx, 'S-Perfect', dt, _EMPTY_IDS, commit);
       }
     }
-    if (!ns.judged && !sPerfect) {
-      if (isTail && ns.tailLockedSPerfect) {
-        applyJudge(bound, ns, nextIdx, 'S-Perfect', dt, bound.size() > 0 ? _EMPTY_IDS : allDown, commit);
-      } else if (!ns.arrivalChecked) {
-        ns.arrivalChecked = true;
-        if (onNode.length > 0) applyJudge(bound, ns, nextIdx, 'S-Perfect', dt, onNode, commit);
-      } else if (onNode.length > 0 && dt <= HIT_WINDOW_MS) {
-        var j = evaluateJudgement(dt);
-        if (j) applyJudge(bound, ns, nextIdx, j, dt, onNode, commit);
+
+    if (dt >= 0 && !ns.judged) {
+      var sPerfect = false;
+      if (ns.earlySPLocked) {
+        if (isHead) {
+          // 优先绑定「当前仍在判定盒内」的手指：这把真正在头节点处按下的手指（B）
+          // 以及仍停在盒内的合法早扫 / 拖入手指判给头节点，避免被只是扫过的 A 抢走。
+          // 仅当盒内当前无人时，才回退到宽松早锁（早扫过但手指仍按着）。
+          // 两种分支都保留 misslock（绑定到某指后该指抬起 → 强制 miss）。
+          if (onNode.length > 0) {
+            sPerfect = true;
+            applyJudge(bound, ns, nextIdx, 'S-Perfect', dt, onNode, commit);
+          } else {
+            var earlyAnyDown = false;
+            for (var i = 0; i < ns.earlyTouchIds.length; i++) {
+              if (pointerDown(pointers, ns.earlyTouchIds[i])) { earlyAnyDown = true; break; }
+            }
+            if (earlyAnyDown) { sPerfect = true; applyJudge(bound, ns, nextIdx, 'S-Perfect', dt, ns.earlyTouchIds, commit); }
+            else { ns.earlySPLocked = false; ns.earlyTouchIds = []; }
+          }
+        } else {
+          sPerfect = true; applyJudge(bound, ns, nextIdx, 'S-Perfect', dt, _EMPTY_IDS, commit);
+        }
+      }
+      if (!ns.judged && !sPerfect) {
+        if (isTail && ns.tailLockedSPerfect) {
+          applyJudge(bound, ns, nextIdx, 'S-Perfect', dt, bound.size() > 0 ? _EMPTY_IDS : allDown, commit);
+        } else if (!ns.arrivalChecked) {
+          ns.arrivalChecked = true;
+          if (onNode.length > 0) applyJudge(bound, ns, nextIdx, 'S-Perfect', dt, onNode, commit);
+        } else if (onNode.length > 0 && dt <= HIT_WINDOW_MS) {
+          var j = evaluateJudgement(dt);
+          if (j) applyJudge(bound, ns, nextIdx, j, dt, onNode, commit);
+        }
       }
     }
+    if (!ns.judged) break;
   }
 }
 

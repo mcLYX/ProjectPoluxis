@@ -252,7 +252,14 @@
       </div>
 
       <div class="settings-pane" data-pane="about">
-        <p class="modal-hint about-intro" data-i18n="aboutIntro">Poluxis Lite 是一个可离线运行的单文件音乐节奏游戏，支持谱面导入与 Auto-Play。</p>
+        <div class="about-head">
+          <div class="about-brand">
+            <span class="about-name">Poluxis Lite</span>
+            <span class="about-badge" id="about-ver"></span>
+          </div>
+          <a href="https://github.com/mcLYX/ProjectPoluxis" target="_blank" rel="noopener noreferrer" class="btn-tool about-link">GitHub</a>
+        </div>
+        <p class="modal-hint about-intro" data-i18n="aboutIntro">Poluxis Lite 是一个可离线运行的单文件音乐节奏游戏。</p>
         <div class="modal-row" style="-webkit-box-align:center;-webkit-align-items:center;align-items:center;">
           <label data-i18n="lang" style="margin-right:8px;">语言</label>
           <div id="lang-switch" style="display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-orient:horizontal;gap:6px;">
@@ -267,6 +274,32 @@
           <input type="file" id="skin-import-file" accept=".zip" style="display:none;">
         </div>
         <!--LITE_SERVER-->
+        <div class="about-section">
+          <div class="about-section-head">
+            <button type="button" class="about-section-toggle" id="btn-about-env">
+              <span class="about-arrow" id="about-env-arrow">▸</span>
+              <span class="about-section-title" data-i18n="aboutEnvTitle">运行环境</span>
+            </button>
+            <button type="button" class="btn-tool about-copy-btn" id="btn-about-copy" data-i18n="aboutCopy">复制</button>
+          </div>
+          <div id="about-env-body" class="about-env-body hidden"></div>
+        </div>
+        <div class="about-section">
+          <div class="about-section-head">
+            <button type="button" class="about-section-toggle" id="btn-about-lic">
+              <span class="about-arrow" id="about-lic-arrow">▸</span>
+              <span class="about-section-title" data-i18n="aboutLicTitle">开源与许可</span>
+            </button>
+          </div>
+          <div id="about-lic-body" class="about-lic-body hidden">
+            <div class="about-subtitle" data-i18n="aboutBuildTools">构建工具</div>
+            <div id="about-tools-list" class="about-tools-list"></div>
+          </div>
+        </div>
+        <div class="about-footer">
+          <span class="about-copy-note">Project:Poluxis &copy; 2026 mcLYX</span>
+          <a href="https://github.com/mcLYX/ProjectPoluxis/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" class="about-lic-link">MIT License</a>
+        </div>
       </div>
       </div>
     </div>

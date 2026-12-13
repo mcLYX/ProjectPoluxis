@@ -71,6 +71,14 @@ import {
   createPlayStateController,
 } from '../renderers/three/playStateEvents';
 import { createCanvasPointerController } from '../renderers/three/pointerBridge';
+import {
+  createPointerTimeline,
+  clearPointerTimeline,
+  eventToChartTime,
+  recordPointerSample,
+  findPointerHitTimeInWindow,
+} from '../shared/inputTimeline';
+import { applyJudgeOffset } from '../stores/judgeOffsetStore';
 export type { SlideRt };
 export { _unitGeo, makeSoftRingTexture };
 
@@ -298,6 +306,8 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   const snapSubdivisionRef = useRef(snapSubdivision);
   const onApplyQuickCreateDeltaRef = useRef(onApplyQuickCreateDelta);
   const judgedNotesRef = useRef<Set<string>>(new Set());
+  const judgeCursorRef = useRef(0);
+  const pointerTimelineRef = useRef(createPointerTimeline());
   const songEndedRef = useRef(false);
   const songEndTimerRef = useRef<number | null>(null);
   /** 本局开始时的时间（秒）。从谱面中间试玩时>0，用于把起点之前的音符预先
@@ -657,6 +667,8 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       return;
     }
     resetPlayStateRef.current();
+    judgeCursorRef.current = 0;
+    clearPointerTimeline(pointerTimelineRef.current);
     firstFrameReportedRef.current = false; // 新的一局：重新等待首帧上报
   }, [playSession, chart, isEditorMode]);
 
@@ -1091,6 +1103,29 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   const touchEnv: TouchJudgeEnv<PreparedNote> = {
     getEffectivePos: effectivePos,
     isAnyPointerInside,
+    findHitTimeInWindow: (x, y, half, winStart, winEnd) =>
+      findPointerHitTimeInWindow(pointerTimelineRef.current, x, y, half, winStart, winEnd, false),
+  };
+
+  const recordGameplaySample = (pointerId: number, timeStamp?: number) => {
+    if (isEditorModeRef.current || !isPlayingRef.current || isPausedRef.current) return;
+    const p = pointersRef.current.get(pointerId);
+    if (!p) return;
+    const rawT = eventToChartTime(
+      timeStamp,
+      performance.now(),
+      globalAudio.getCurrentTime(),
+      globalAudio.getPlaybackRate(),
+    );
+    recordPointerSample(
+      pointerTimelineRef.current,
+      pointerId,
+      p.x,
+      p.y,
+      p.down,
+      p.active,
+      applyJudgeOffset(rawT),
+    );
   };
 
   const tick = createRenderTick({
@@ -1106,7 +1141,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     onMoveEditorNoteRef, selectionGizmoRef, speedPointsRef, beatPlaneFillRef,
     sizeScaleRef, multiGizmosRef, isMultiSelectRef, renderDistRef,
     maxSlideSpanRef, negativeStampRef, negativeCandRef, negativeCandSetRef,
-    negativeFrameRef, lastWindowRef, autoPlayRef, judgedNotesRef,
+    negativeFrameRef, lastWindowRef, autoPlayRef, judgedNotesRef, judgeCursorRef, pointerTimelineRef,
     slideMeshesRef, noteMeshesRef, slideStateRef, touchTrackRef, groupsRef,
     defaultSkinInnerEnabledRef, defaultSkinOuterEnabledRef,
     defaultSkinOuterColorRef, defaultSkinOuterAlphaRef, projectionLeadRef, noteGlowStrengthRef,
@@ -1171,6 +1206,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
         updatePointer(e.pointerId, e.clientX, e.clientY, true, e.pointerType);
         const p = pointersRef.current.get(e.pointerId);
         if (!p) return;
+        recordGameplaySample(e.pointerId, e.timeStamp);
         const inQC = isEditorModeRef.current && activeToolRef.current === 'quick-create';
         if (inQC) {
           // Read audio time so the gesture beat is precise.
@@ -1200,7 +1236,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
         (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
         /* pointerId 透传给判定层：故事板的判定拦截（§3.7 v3）在 tap 判定入口收口，
            指针本身仍留在 pointersRef 里（故事板要靠它画反馈），过滤只发生在判定侧。 */
-        handlePointerInteraction(p.x, p.y, e.pointerId);
+        handlePointerInteraction(p.x, p.y, e.pointerId, e.timeStamp);
       }}
       onContextMenu={(e) => {
         /* 编辑器内屏蔽系统右键菜单：右键已被赋予「取消选中」语义。
@@ -1224,7 +1260,15 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
           qc.move(track, beat);
           return;
         }
-        // 非 QC：rAF 节流合并同帧多次 move，避免触摸拖动时的高频分配 + layout 读。
+        if (!isEditorModeRef.current && isPlayingRef.current && !isPausedRef.current) {
+          // 游玩态立即记录带真实硬件时间戳的轨迹，避免 rAF 节流丢弃帧间扫过坐标。
+          const existing = pointersRef.current.get(e.pointerId);
+          const down = existing ? existing.down : false;
+          updatePointer(e.pointerId, e.clientX, e.clientY, down, e.pointerType);
+          recordGameplaySample(e.pointerId, e.timeStamp);
+          return;
+        }
+        // 编辑器非 QC：rAF 节流合并同帧多次 move，避免触摸拖动时的高频分配 + layout 读。
         // 判定（tap 在 down 同步处理）不受影响；slide 链在 tick 读 pointersRef，
         // move 延迟一帧（≤16ms）对判定窗口无感知差异。
         pendingMoveRef.current.set(e.pointerId, { cx: e.clientX, cy: e.clientY, pointerType: e.pointerType });
@@ -1272,6 +1316,26 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
           qc.up(track);
           qcTracksRef.current.delete(e.pointerId);
         }
+        if (isPlayingRef.current && !isPausedRef.current && !isEditorModeRef.current) {
+          const p = pointersRef.current.get(e.pointerId);
+          if (p) {
+            const rawT = eventToChartTime(
+              e.timeStamp,
+              performance.now(),
+              globalAudio.getCurrentTime(),
+              globalAudio.getPlaybackRate(),
+            );
+            recordPointerSample(
+              pointerTimelineRef.current,
+              e.pointerId,
+              p.x,
+              p.y,
+              false,
+              e.pointerType === 'mouse',
+              applyJudgeOffset(rawT),
+            );
+          }
+        }
         removePointer(e.pointerId);
         const host = e.currentTarget as HTMLElement;
         // pointerup 后浏览器通常已自动释放；只在仍捕获时显式释放，避免抛 NotFoundError。
@@ -1279,6 +1343,26 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       }}
       onPointerCancel={(e) => {
         qcTracksRef.current.delete(e.pointerId);
+        if (isPlayingRef.current && !isPausedRef.current && !isEditorModeRef.current) {
+          const p = pointersRef.current.get(e.pointerId);
+          if (p) {
+            const rawT = eventToChartTime(
+              e.timeStamp,
+              performance.now(),
+              globalAudio.getCurrentTime(),
+              globalAudio.getPlaybackRate(),
+            );
+            recordPointerSample(
+              pointerTimelineRef.current,
+              e.pointerId,
+              p.x,
+              p.y,
+              false,
+              e.pointerType === 'mouse',
+              applyJudgeOffset(rawT),
+            );
+          }
+        }
         removePointer(e.pointerId);
         const host = e.currentTarget as HTMLElement;
         if (host.hasPointerCapture?.(e.pointerId)) host.releasePointerCapture(e.pointerId);
@@ -1300,6 +1384,26 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
         if (pointersRef.current.get(e.pointerId)?.down) return;
         if (dragPointerIdRef.current === e.pointerId) return;
         qcTracksRef.current.delete(e.pointerId);
+        if (isPlayingRef.current && !isPausedRef.current && !isEditorModeRef.current) {
+          const p = pointersRef.current.get(e.pointerId);
+          if (p) {
+            const rawT = eventToChartTime(
+              e.timeStamp,
+              performance.now(),
+              globalAudio.getCurrentTime(),
+              globalAudio.getPlaybackRate(),
+            );
+            recordPointerSample(
+              pointerTimelineRef.current,
+              e.pointerId,
+              p.x,
+              p.y,
+              false,
+              e.pointerType === 'mouse',
+              applyJudgeOffset(rawT),
+            );
+          }
+        }
         removePointer(e.pointerId);
       }}
     >

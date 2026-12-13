@@ -53,8 +53,9 @@ export interface InputAndEditor2DDeps {
   layerIdxOf2D: (n: object) => number;
   offOf2D: (n: object) => LayerOffset;
   layerOffAtIdx2D: (idx: number, t: number) => LayerOffset;
-  handleTapInput: (sx: number, sy: number, pid: string, type: string) => void;
+  handleTapInput: (sx: number, sy: number, pid: string, type: string, eventTimeStamp?: number) => void;
   handleReleaseInput: (pid: string) => void;
+  recordMoveSample: (sx: number, sy: number, pid: string, down: boolean, active: boolean, timeStamp?: number) => void;
 }
 
 export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
@@ -73,6 +74,7 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
     layerOffAtIdx2D,
     handleTapInput,
     handleReleaseInput,
+    recordMoveSample,
   } = deps;
 
   let editorDragging = false;
@@ -324,7 +326,7 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
         } catch {
           /* ignore */
         }
-        handleTapInput(p.x, p.y, String(ev.pointerId), ev.pointerType || 'mouse');
+        handleTapInput(p.x, p.y, String(ev.pointerId), ev.pointerType || 'mouse', ev.timeStamp);
         pendingMoves[String(ev.pointerId)] = {
           sx: p.x,
           sy: p.y,
@@ -415,15 +417,18 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
         if (prev) {
           prev.sx = p.x;
           prev.sy = p.y;
+          recordMoveSample(p.x, p.y, String(ev.pointerId), prev.down, prev.active, ev.timeStamp);
         } else {
           const type = ev.pointerType || 'mouse';
+          const active = type === 'mouse';
           pendingMoves[String(ev.pointerId)] = {
             sx: p.x,
             sy: p.y,
             down: false,
-            active: type === 'mouse',
+            active,
             type,
           };
+          recordMoveSample(p.x, p.y, String(ev.pointerId), false, active, ev.timeStamp);
         }
       });
       const release = (pid: number): void => {
@@ -485,7 +490,7 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
         const t = ev.changedTouches[i];
         const r = rect();
         trackTpPointer(t.clientX - r.left, t.clientY - r.top);
-        handleTapInput(t.clientX - r.left, t.clientY - r.top, String(t.identifier), 'touch');
+        handleTapInput(t.clientX - r.left, t.clientY - r.top, String(t.identifier), 'touch', ev.timeStamp);
       }
     });
     add(el, 'touchmove', (e) => {
@@ -502,6 +507,7 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
           active: true,
           type: 'touch',
         };
+        recordMoveSample(t.clientX - r.left, t.clientY - r.top, String(t.identifier), true, true, ev.timeStamp);
       }
     });
     add(el, 'touchend', (e) => {
@@ -523,7 +529,7 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
       const ev = e as MouseEvent;
       const r = rect();
       trackTpPointer(ev.clientX - r.left, ev.clientY - r.top);
-      handleTapInput(ev.clientX - r.left, ev.clientY - r.top, 'mouse', 'mouse');
+      handleTapInput(ev.clientX - r.left, ev.clientY - r.top, 'mouse', 'mouse', ev.timeStamp);
     });
     add(el, 'mousemove', (e) => {
       const ev = e as MouseEvent;
@@ -536,6 +542,7 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
         active: true,
         type: 'mouse',
       };
+      recordMoveSample(ev.clientX - r.left, ev.clientY - r.top, 'mouse', false, true, ev.timeStamp);
     });
     add(el, 'mouseleave', () => handleReleaseInput('mouse'));
     add(document, 'mouseup', () => handleReleaseInput('mouse'));
