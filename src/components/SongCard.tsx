@@ -18,7 +18,7 @@ import { TEXT_SAFETY_SCENES } from '../utils/textSafety';
 import { Play, ChevronRight, Loader2, Award, ArrowLeft, Save, Trash2, RotateCcw, AudioLines, Image as ImageIcon, X } from 'lucide-react';
 import { DefaultCoverArt, type DefaultCoverVariant } from './DefaultCoverArt';
 import { ColorField } from './ColorField';
-import { BuiltinDynamicCover, resolveBuiltinDynamicCoverId } from './BuiltinDynamicCover';
+import { BuiltinDynamicCover, resolveBuiltinDynamicCoverId, type BuiltinDynamicCoverId } from './BuiltinDynamicCover';
 import { getHighScore, HighScoreEntry, ClearBadge } from '../utils/scoreStore';
 import { hasActiveMods, type ModsState } from '../stores/modsStore';
 import { GameStats } from '../types/game';
@@ -30,6 +30,8 @@ export interface SongCardResultData {
   badge: ClearBadge | null;
   isNewHighScore: boolean;
   isNewBadge: boolean;
+  /** 显式指定结算卡动态封面；优先级高于从 item 推断。 */
+  dynamicCoverId?: BuiltinDynamicCoverId | null;
   aborted?: boolean;
   mods?: ModsState;
 }
@@ -388,7 +390,7 @@ export const SongCard = React.memo(function SongCard({
         />
       )}
       {!showCover && (() => {
-        const dynamicTrackId = resolveBuiltinDynamicCoverId(item);
+        const dynamicTrackId = resultData?.dynamicCoverId || resolveBuiltinDynamicCoverId(item);
         return dynamicTrackId ? (
           <BuiltinDynamicCover
             trackId={dynamicTrackId}

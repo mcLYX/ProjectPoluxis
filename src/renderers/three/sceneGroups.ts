@@ -3,14 +3,14 @@ import * as THREE from 'three';
 /**
  * 命名场景图分组。把一次性静态对象与运行时动态对象按职责挂到各自的 Group，
  * 便于统一管理与一次性释放；分组本身仍挂载到 scene，不改变渲染顺序/可见性，
- * 也不影响 BLOOM_LAYER（仅对象所在层决定选择性辉光）。
+ * 也不影响 OUTLINE_BLOOM_LAYER（仅描边对象自身所在层参与辉光）。
  */
 export interface SceneGroups {
   /** 3D 舞台背景对象：内置故事 BGA 与可复用循环主题（独立外围场景）。 */
   bg: THREE.Group;
-  /** 玩法对象：note 网格、slide 管道等（含 BLOOM_LAYER）。 */
+  /** 玩法对象：note 网格、slide 管道等。 */
   gameplay: THREE.Group;
-  /** 特效对象：打击 burst、碎裂粒子（含 BLOOM_LAYER）。 */
+  /** 特效对象：打击 burst、碎裂粒子（不参与描边辉光）。 */
   fx: THREE.Group;
   /** 灯光对象：AmbientLight + PointLight 池。 */
   lighting: THREE.Group;

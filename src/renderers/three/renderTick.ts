@@ -139,6 +139,7 @@ export interface CreateRenderTickDeps {
   defaultSkinOuterColorRef: React.MutableRefObject<string>;
   defaultSkinOuterAlphaRef: React.MutableRefObject<number>;
   projectionLeadRef: React.MutableRefObject<number>;
+  noteGlowStrengthRef: React.MutableRefObject<number>;
   effectTogglesRef: React.MutableRefObject<{
     bloom: boolean;
     dynamicBg: boolean;
@@ -257,6 +258,7 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
     defaultSkinOuterColorRef,
     defaultSkinOuterAlphaRef,
     projectionLeadRef,
+    noteGlowStrengthRef,
     effectTogglesRef,
     ultraWallsRef,
     ultraLightPoolRef,
@@ -835,6 +837,7 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
       renderDist: renderDistRef.current,
       shatterSystems: shatterSystemsRef.current,
       bloomComposer: bloomComposerRef.current,
+      noteGlowStrength: noteGlowStrengthRef.current,
       songEndedRef,
       isEditorModeRef,
       totalNotesRef,

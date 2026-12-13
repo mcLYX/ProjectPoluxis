@@ -8,7 +8,7 @@ const SettingsModal = lazy(() => import('./components/SettingsModal').then(m => 
 import { createVisualSettingsChart } from './utils/visualSettingsChart';
 import type { BatchSelection } from './components/VisualChartEditor';
 import { GameStageViewports, loadRenderer2D, loadRenderer3D } from './components/GameStageViewports';
-import { GameplayHud, ClearBannerOverlay, WaitingEndButton } from './components/GameplayOverlay';
+import { GameplayHud, ClearBannerOverlay, WaitingEndButton, FastForwardButton } from './components/GameplayOverlay';
 import type { StoryboardHostHandle } from './components/StoryboardHost';
 import { createPointerBridge } from './utils/storyboardPointerBridge';
 import { dirOfUrl, isFetchableAssetBase, resolveAssetPath } from './utils/storyboardAssets';
@@ -223,7 +223,7 @@ export function App() {
     noteSizeScale, setNoteSizeScale,
     musicVolume, setMusicVolume,
     effectVolume, setEffectVolume,
-    selectedSkinId, setSelectedSkinId,
+    enabledSkinIds, setEnabledSkinIds,
     skinTextures, skinImages, ensureSkinAssets,
     defaultSkinInnerEnabled, setDefaultSkinInnerEnabled,
     defaultSkinOuterEnabled, setDefaultSkinOuterEnabled,
@@ -574,6 +574,8 @@ export function App() {
   const waitingForAudioRef = useRef(false);
   const [waitingForAudio, setWaitingForAudio] = useState(false);
   const [showEndButton, setShowEndButton] = useState(false);
+  const [showFastForwardButton, setShowFastForwardButton] = useState(false);
+  const fastForwardMetaRef = useRef<{ firstNoteTime: number; active: boolean }>({ firstNoteTime: 0, active: false });
   const [clearBannerExiting, setClearBannerExiting] = useState(false);
   const endButtonTimerRef = useRef<number | null>(null);
   const bannerExitTimerRef = useRef<number | null>(null);
@@ -889,6 +891,11 @@ export function App() {
     waitingForAudioRef.current = false;
     setWaitingForAudio(false);
     setShowEndButton(false);
+    const firstNoteTime = chartData.notes.length > 0 ? getFirstNoteTime(chartData) : 0;
+    const initialTime = tutorialBootstrap ? startSec - leadIn : -leadIn;
+    const canFastForward = chartData.notes.length > 0 && !isTutorialRun() && (firstNoteTime - initialTime > 5);
+    fastForwardMetaRef.current = { firstNoteTime, active: canFastForward };
+    setShowFastForwardButton(canFastForward);
     setClearBanner(null);
     setClearBannerExiting(false);
     if (endButtonTimerRef.current !== null) {
@@ -1021,6 +1028,8 @@ export function App() {
     // from a previous play-test that ended.
     songEndedRef.current = false;
     setIsSongEnded(false);
+    fastForwardMetaRef.current = { firstNoteTime: 0, active: false };
+    setShowFastForwardButton(false);
     setCountdownVal(null);
     setEditorPreviewPlaying(false);
     // Apply Mods playback speed for playtest without overwriting editorPlaybackRate.
@@ -1119,6 +1128,8 @@ export function App() {
     waitingForAudioRef.current = false;
     setWaitingForAudio(false);
     setShowEndButton(false);
+    fastForwardMetaRef.current = { firstNoteTime: 0, active: false };
+    setShowFastForwardButton(false);
     setClearBanner(null);
     setClearBannerExiting(false);
     if (endButtonTimerRef.current !== null) {
@@ -1541,6 +1552,12 @@ export function App() {
 
         if (doHud) {
           const t = globalAudio.getCurrentTime();
+          if (fastForwardMetaRef.current.active) {
+            if (songEndedRef.current || fastForwardMetaRef.current.firstNoteTime - t <= 2) {
+              fastForwardMetaRef.current.active = false;
+              setShowFastForwardButton(false);
+            }
+          }
           if (inEditorPreview || onboardingStepRef.current === 'tutorial') {
             // 编辑器预览与新手教程：时间经 store 下发，只有订阅它的微型组件重渲染 ——
             // 不再 setGameTime，从而消除「整个 App 每 30fps 全树重渲染」。
@@ -1815,8 +1832,8 @@ export function App() {
             setEffectVolume={setEffectVolume}
             compatMode={compatMode}
             setCompatMode={setCompatMode}
-            selectedSkinId={selectedSkinId}
-            setSelectedSkinId={setSelectedSkinId}
+            enabledSkinIds={enabledSkinIds}
+            setEnabledSkinIds={setEnabledSkinIds}
             defaultSkinInnerEnabled={defaultSkinInnerEnabled}
             setDefaultSkinInnerEnabled={setDefaultSkinInnerEnabled}
             defaultSkinOuterEnabled={defaultSkinOuterEnabled}
@@ -1994,8 +2011,8 @@ export function App() {
         setFullSynthAudio={setFullSynthAudio}
         disableExtraContent={disableExtraContent}
         setDisableExtraContent={setDisableExtraContent}
-        selectedSkinId={selectedSkinId}
-        setSelectedSkinId={setSelectedSkinId}
+        enabledSkinIds={enabledSkinIds}
+        setEnabledSkinIds={setEnabledSkinIds}
         defaultSkinInnerEnabled={defaultSkinInnerEnabled}
         setDefaultSkinInnerEnabled={setDefaultSkinInnerEnabled}
         defaultSkinOuterEnabled={defaultSkinOuterEnabled}
@@ -2020,6 +2037,30 @@ export function App() {
 
       {showEndButton && gameState === 'playing' && (
         <WaitingEndButton bgScheme={currentChart.metadata.bgScheme} onFinish={finishWaitingSong} />
+      )}
+      {showFastForwardButton && !showEndButton && gameState === 'playing' && (
+        <FastForwardButton
+          bgScheme={currentChart.metadata.bgScheme}
+          onFastForward={() => {
+            const meta = fastForwardMetaRef.current;
+            if (!meta.active) return;
+            const targetTime = meta.firstNoteTime - 2;
+            meta.active = false;
+            setShowFastForwardButton(false);
+            if (pendingAudioStartRef.current) {
+              pendingAudioStartRef.current = { startSec: targetTime, leadIn: 0 };
+              setGameTime(targetTime);
+            } else {
+              globalAudio.seek(targetTime);
+            }
+            const md = currentChartRef.current.metadata;
+            playheadStore.set({
+              timeSec: targetTime,
+              beat: secondsToBeatMultiBpm(targetTime, md.bpm, md.offset || 0, md.bpmlist),
+            });
+            setProgressScale(progressRef.current, targetTime / (chartDurationRef.current || 1));
+          }}
+        />
       )}
 
       {/* 横竖屏提示：竖屏游玩时建议横屏，切横屏自动消失，可手动关闭 */}

@@ -55,7 +55,7 @@ import {
   updatePlaneHintGizmos as updatePlaneHintGizmosHelper,
   type TimePlaneFrame,
 } from '../renderers/three/timePlane';
-import { setupThreeScene, syncStageBgLayer, setClassicBgColors, type ClassicBgState } from '../renderers/three/sceneSetup';
+import { setupThreeScene, syncStageBgLayer, setClassicBgColors, type BloomComposerState, type ClassicBgState } from '../renderers/three/sceneSetup';
 import {
   resetAmbientBg as resetAmbientBgHelper,
   applyBgEvent as applyBgEventHelper,
@@ -92,8 +92,8 @@ interface GameCanvasProps {
   noteSizeScale?: number;
   /** 抗锯齿开关：由 qualityStore 的 customAntialias 直接传入（预设已回填）。 */
   antialias?: boolean;
-  /** 是否允许 Bloom 辉光（仍会受谱面 effectToggles.bloom 进一步约束）。 */
-  allowBloom?: boolean;
+  /** 描边/管道泛光强度（0–1）：只对专属 Bloom 层生效。 */
+  noteGlowStrength?: number;
   /** 是否允许动态背景（仍会受谱面 effectToggles.dynamicBg 进一步约束）。 */
   allowDynamicBackground?: boolean;
   /** 是否允许极高档的动态光照（音符点亮隧道墙体与光源池）。 */
@@ -177,7 +177,7 @@ interface GameCanvasProps {
   songId?: string;
 }
 
-// 共享游戏常数（TAP_SIZE/SLIDE_HALF/BLOOM_LAYER/JUDGE_Z/判定窗口/ring 外观等）
+// 共享游戏常数（TAP_SIZE/SLIDE_HALF/OUTLINE_BLOOM_LAYER/JUDGE_Z/判定窗口/ring 外观等）
 // 已统一收敛到 ../gameplayConstants，此处仅保留本地派生项。
 // Pipe cross-section is a diamond slightly smaller than the slide node itself.
 // 常量、缓存与辅助函数已迁至 ../renderers/three/canvasHelpers
@@ -196,7 +196,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   noteRenderDistance = 70,
   noteSizeScale = 1.0,
   antialias = true,
-  allowBloom = false,
+  noteGlowStrength = 0,
   allowDynamicBackground = false,
   allowDynamicLighting = false,
   allowHitEffects = false,
@@ -225,7 +225,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   defaultSkinOuterWidth = 0.05,
   defaultSkinOuterColor = '#22d3ee',
   defaultSkinOuterAlpha = 1,
-  defaultSkinJudgeWidth = 0.05,
+  defaultSkinJudgeWidth = 0.02,
   bgTheme = DEFAULT_BG_THEME,
   disableExtraContent = false,
   songId,
@@ -365,21 +365,10 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   // 命名场景图分组句柄（setup 内创建并写入，运行时 ensure*/spawnBurst 经此挂载）。
   const groupsRef = useRef<SceneGroups | null>(null);
-  /** Post-processing composer — only created when allowBloom AND
-   *  chart.metadata.effectToggles.bloom is true. Otherwise null and the renderer
-   *  falls back to a direct `renderer.render(scene, camera)` call. */
+  /** 旧 EffectComposer 占位；当前选择性 Bloom 使用独立离屏管线。 */
   const composerRef = useRef<EffectComposer | null>(null);
-  /** SelectiveBloom state — bloom camera, offscreen RT, and the additive
-   *  overlay quad. Used in place of composerRef when bloom is on.
-   *  Only note meshes (BLOOM_LAYER) participate in the bloom input, so tunnel
-   *  lines / bursts / projections never over-expose. */
-  const bloomComposerRef = useRef<{
-    bloomCam: THREE.PerspectiveCamera;
-    bloomRT: THREE.WebGLRenderTarget;
-    overlayScene: THREE.Scene;
-    overlayCam: THREE.OrthographicCamera;
-    overlayMat: THREE.ShaderMaterial;
-  } | null>(null);
+  /** 描边专属 Bloom：半分辨率离屏 + 双向模糊 + 按强度加色合成。 */
+  const bloomComposerRef = useRef<BloomComposerState | null>(null);
   /** Ambient particle field for allowDynamicBackground when chart.effectToggles.dynamicBg. */
   const particleFieldRef = useRef<THREE.Points | null>(null);
   /** Particle velocity buffer (one vec3 per point) for the ambient field. */
@@ -538,7 +527,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   const defaultSkinJudgeWidthRef = useRef(defaultSkinJudgeWidth);
   const antialiasRef = useRef(antialias);
   const renderScaleRef = useRef(renderScale);
-  const allowBloomRef = useRef(allowBloom);
+  const noteGlowStrengthRef = useRef(noteGlowStrength);
   const allowDynamicBackgroundRef = useRef(allowDynamicBackground);
   const allowDynamicLightingRef = useRef(allowDynamicLighting);
   const allowHitEffectsRef = useRef(allowHitEffects);
@@ -578,7 +567,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   usePropRefs(
     {
       isPlaying, isPaused, gameTime, speedMultiplier, projectionLeadMs, noteRenderDistance, noteSizeScale,
-      antialias, renderScale, allowBloom, allowDynamicBackground,
+      antialias, renderScale, noteGlowStrength, allowDynamicBackground,
       allowDynamicLighting, allowHitEffects, bgTheme, disableExtraContent, songId, autoPlay, isEditorMode, activeEditorTool, snapSubdivision,
       chart, speedPoints,
       onSelectEditorNote, onMoveEditorNote, onMoveEditorNotes, onPlaceEditorNote, onApplyQuickCreateDelta, onJudgement, onSongEnd,
@@ -587,7 +576,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     {
       isPlaying: isPlayingRef, isPaused: isPausedRef, gameTime: gameTimeRef, speedMultiplier: speedRef,
       projectionLeadMs: projectionLeadRef, noteRenderDistance: renderDistRef, noteSizeScale: sizeScaleRef,
-      antialias: antialiasRef, renderScale: renderScaleRef, allowBloom: allowBloomRef,
+      antialias: antialiasRef, renderScale: renderScaleRef, noteGlowStrength: noteGlowStrengthRef,
       allowDynamicBackground: allowDynamicBackgroundRef, allowDynamicLighting: allowDynamicLightingRef, allowHitEffects: allowHitEffectsRef,
       bgTheme: bgThemeRef, disableExtraContent: disableExtraContentRef, songId: songIdRef,
       autoPlay: autoPlayRef, isEditorMode: isEditorModeRef, activeEditorTool: activeToolRef, snapSubdivision: snapSubdivisionRef,
@@ -771,7 +760,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       particleFieldRef, particleVelRef, particleSpriteRef, classicBgRef, stageBgControllerRef, ultraWallsRef, ultraLightPoolRef,
       shatterSystemsRef, selectionGizmoRef, beatPlaneFillRef, timePlaneEdgeRef, timePlaneFillRef,
       timePlaneCandidatesRef, multiGizmosRef, planeHintGizmosRef,
-      antialiasRef, renderScaleRef, allowBloomRef, allowDynamicBackgroundRef, allowDynamicLightingRef,
+      antialiasRef, renderScaleRef, allowDynamicBackgroundRef, allowDynamicLightingRef,
       bgThemeRef, disableExtraContentRef, songIdRef,
       renderDistRef, containerRectRef, resizeRendererRef, viewportActiveRef, runningRef,
       animIdRef, lastTickPerfRef, startLoopRef, songEndTimerRef,
@@ -791,7 +780,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       hasAuthoredBg,
       viewportWidth: containerRef.current?.clientWidth || 1,
       viewportHeight: containerRef.current?.clientHeight || 1,
-      useBloom: Boolean(allowBloomRef.current && chartRef.current.metadata.effectToggles?.bloom !== false),
+      useBloom: false, /* Bloom 管线已移除；只保留描边高光 */
       allowDynamicLighting: allowDynamicLightingRef.current,
       renderDist: renderDistRef.current,
       particleSprite: particleSpriteRef.current,
@@ -1120,7 +1109,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     negativeFrameRef, lastWindowRef, autoPlayRef, judgedNotesRef,
     slideMeshesRef, noteMeshesRef, slideStateRef, touchTrackRef, groupsRef,
     defaultSkinInnerEnabledRef, defaultSkinOuterEnabledRef,
-    defaultSkinOuterColorRef, defaultSkinOuterAlphaRef, projectionLeadRef,
+    defaultSkinOuterColorRef, defaultSkinOuterAlphaRef, projectionLeadRef, noteGlowStrengthRef,
     effectTogglesRef, ultraWallsRef, ultraLightPoolRef, activeBurstsRef, particleFieldRef,
     particleVelRef, classicBgRef, stageBgControllerRef, shatterSystemsRef, bloomComposerRef, songEndedRef,
     totalNotesRef, judgedCountRef, lastNoteTimeRef, songEndTimerRef,

@@ -122,6 +122,7 @@ export interface RenderEffectsFrameOpts {
   renderDist: number;
   shatterSystems: ShatterSystemItem[];
   bloomComposer: BloomComposerState | null;
+  noteGlowStrength: number;
 
   songEndedRef: React.MutableRefObject<boolean>;
   isEditorModeRef: React.MutableRefObject<boolean>;
@@ -132,6 +133,57 @@ export interface RenderEffectsFrameOpts {
   onSongEndRef: React.MutableRefObject<(() => void) | undefined>;
   firstFrameReportedRef: React.MutableRefObject<boolean>;
   onFirstFrameRef: React.MutableRefObject<(() => void) | undefined>;
+}
+
+/**
+ * Selective outline bloom: source pass → half-res X blur → half-res Y blur →
+ * Max composite. Max never pushes a color channel past the main render, so the
+ * outline keeps its note color instead of being washed toward white.
+ */
+function renderOutlineBloom(
+  scene: THREE.Scene,
+  camera: THREE.PerspectiveCamera,
+  renderer: THREE.WebGLRenderer,
+  bc: BloomComposerState,
+  strength: number,
+): void {
+  const prevTarget = renderer.getRenderTarget();
+  const prevAutoClear = renderer.autoClear;
+  const clearColor = new THREE.Color();
+  renderer.getClearColor(clearColor);
+  const clearAlpha = renderer.getClearAlpha();
+
+  /* 主场景先按正常 autoClear 渲染，避免离屏 pass 留下叠影。 */
+  renderer.setRenderTarget(prevTarget);
+  renderer.render(scene, camera);
+
+  bc.bloomCam.position.copy(camera.position);
+  bc.bloomCam.quaternion.copy(camera.quaternion);
+  bc.bloomCam.updateMatrixWorld();
+  bc.bloomCam.updateProjectionMatrix();
+
+  renderer.setClearColor(0x000000, 0);
+  renderer.setRenderTarget(bc.sourceRT);
+  renderer.clear(true, true, true);
+  renderer.render(scene, bc.bloomCam);
+
+  bc.blurMat.uniforms.tDiffuse.value = bc.sourceRT.texture;
+  bc.blurMat.uniforms.uDirection.value.set(1 / bc.sourceRT.width, 0);
+  renderer.setRenderTarget(bc.blurRT);
+  renderer.render(bc.blurScene, bc.blurCam);
+
+  bc.blurMat.uniforms.tDiffuse.value = bc.blurRT.texture;
+  bc.blurMat.uniforms.uDirection.value.set(0, 1 / bc.blurRT.height);
+  renderer.setRenderTarget(bc.sourceRT);
+  renderer.render(bc.blurScene, bc.blurCam);
+
+  renderer.setRenderTarget(prevTarget);
+  renderer.setClearColor(clearColor, clearAlpha);
+  bc.overlayMat.uniforms.tDiffuse.value = bc.sourceRT.texture;
+  bc.overlayMat.uniforms.uStrength.value = Math.max(0, Math.min(1, strength));
+  renderer.autoClear = false;
+  renderer.render(bc.overlayScene, bc.overlayCam);
+  renderer.autoClear = prevAutoClear;
 }
 
 export function renderEffectsAndCommitFrame(opts: RenderEffectsFrameOpts): void {
@@ -156,6 +208,8 @@ export function renderEffectsAndCommitFrame(opts: RenderEffectsFrameOpts): void 
     runtime: rtNow,
     renderDist,
     shatterSystems: shatters,
+    bloomComposer,
+    noteGlowStrength,
     songEndedRef,
     isEditorModeRef,
     totalNotesRef,
@@ -497,7 +551,11 @@ export function renderEffectsAndCommitFrame(opts: RenderEffectsFrameOpts): void 
     }
   }
 
-  renderer.render(scene, camera);
+  if (bloomComposer && noteGlowStrength > 0) {
+    renderOutlineBloom(scene, camera, renderer, bloomComposer, noteGlowStrength);
+  } else {
+    renderer.render(scene, camera);
+  }
 
   if (!firstFrameReportedRef.current) {
     firstFrameReportedRef.current = true;

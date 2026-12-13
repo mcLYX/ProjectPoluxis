@@ -87,15 +87,58 @@
 
   /* Draw a tap note (square outline + 0.94 filled plane). Mirrors mkTap. */
   function drawTap(p, color, vScale, angle) {
-    drawTap2D(ctx, p, color, view.pxPerUnit * p.scale * vScale, TAP_SIZE, angle ? (angle * Math.PI / 180) : 0, p.alpha);
+    var a = angle ? (angle * Math.PI / 180) : 0;
+    var scale = view.pxPerUnit * p.scale * vScale;
+    var tex = liteSkinImage('tap');
+    if (tex) { drawLiteSkinImage(tex, p.x, p.y, TAP_SIZE * scale, color, p.alpha, a); return; }
+    drawTap2D(ctx, p, color, scale, TAP_SIZE, a, p.alpha);
   }
   /* Draw a touch note (filled disc + outline). Mirrors mkTouch (32 seg). */
   function drawTouch(p, color, vScale) {
-    drawTouch2D(ctx, p, color, view.pxPerUnit * p.scale * vScale, TOUCH_SIZE, p.alpha);
+    var tex = liteSkinImage('touch');
+    var scale = view.pxPerUnit * p.scale * vScale;
+    if (tex) { drawLiteSkinImage(tex, p.x, p.y, TOUCH_SIZE * scale, color, p.alpha, 0); return; }
+    drawTouch2D(ctx, p, color, scale, TOUCH_SIZE, p.alpha);
   }
   /* Draw a slide node (45° diamond)：与完整版 slide 菱形节点同形。 */
   function drawSlideNode(p, color, vScale, isHead, angle) {
-    drawSlideNode2D(ctx, p, color, view.pxPerUnit * p.scale * vScale, SLIDE_HALF, isHead, angle ? (angle * Math.PI / 180) : 0, p.alpha);
+    var tex = liteSkinImage('slide');
+    var scale = view.pxPerUnit * p.scale * vScale;
+    if (tex) { drawLiteSkinImage(tex, p.x, p.y, TAP_SIZE * scale, color, p.alpha, 0); return; }
+    drawSlideNode2D(ctx, p, color, scale, SLIDE_HALF, isHead, angle ? (angle * Math.PI / 180) : 0, p.alpha);
+  }
+  /* 内存皮肤贴图着色：与完整版 GameCanvas2D 的 tintCache 同构，但 Lite 必须
+   * 保持 ES3 友好，因此缓存挂在图片对象上，不用 WeakMap。 */
+  function liteTintedImage(src, color) {
+    if (!src.__liteSkinTint) src.__liteSkinTint = { color: '', canvas: null };
+    var cache = src.__liteSkinTint;
+    if (cache.canvas && cache.color === color) return cache.canvas;
+    var cv = document.createElement('canvas');
+    cv.width = 128; cv.height = 128;
+    var c = cv.getContext('2d');
+    if (c) {
+      c.imageSmoothingEnabled = false;
+      c.drawImage(src, 0, 0, 128, 128);
+      c.globalCompositeOperation = 'multiply';
+      c.fillStyle = color;
+      c.fillRect(0, 0, 128, 128);
+      c.globalCompositeOperation = 'destination-in';
+      c.drawImage(src, 0, 0, 128, 128);
+    }
+    cache.color = color; cache.canvas = cv;
+    return cv;
+  }
+  function drawLiteSkinImage(src, cx, cy, sizePx, color, alpha, angle) {
+    if (!src || sizePx < 2) return;
+    ctx.save();
+    ctx.translate(cx, cy);
+    if (angle) ctx.rotate(angle);
+    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+    ctx.drawImage(liteTintedImage(src, color), -sizePx / 2, -sizePx / 2, sizePx, sizePx);
+    ctx.restore();
+  }
+  function liteSkinImage(slot) {
+    return (typeof LiteSkin !== 'undefined' && LiteSkin) ? LiteSkin.image(slot) : null;
   }
   var _pipeBuf = { hw: [], lx: [], ly: [], rx: [], ry: [] };
   function drawPipeCurve(samples, color, brightness, vScale) {

@@ -149,7 +149,7 @@ export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
               noteRenderDistance={p.noteRenderDistance}
               noteSizeScale={p.noteSizeScale}
               antialias={quality.customAntialias}
-              allowBloom={quality.customBloom}
+              noteGlowStrength={quality.customNoteGlow}
               allowDynamicBackground={quality.customDynamicBackground}
               allowDynamicLighting={quality.customDynamicLighting}
               allowHitEffects={quality.customHitEffects}

@@ -265,6 +265,11 @@ for (const f of files) {
   bundle += '\n/* ===== ' + f + ' ===== */\nwindow.__liteBootStep=' + JSON.stringify(f) + ';\n'
     + fs.readFileSync(path.join(COMP_DIR, f), 'utf8');
 }
+/* IE9 / TheWorld 6 等目标内核没有 Map/Set/WeakMap/WeakSet。任何在主脚本
+ * 求值阶段 new 这些内建都会直接中断启动（@ main-start），构建期拦下。 */
+if (/\bnew (Map|Set|WeakMap|WeakSet)\b/.test(bundle)) {
+  throw new Error('Lite bundle uses ES2015 collections and is not IE9-safe');
+}
 /* Shared scope: one IIFE for all components. __liteBooted = 整个 IIFE 跑完了。 */
 const wrapped = '(function(){"use strict";window.__liteBootStep="main-start";' + bundle + '\nwindow.__liteBooted=1;})();';
 

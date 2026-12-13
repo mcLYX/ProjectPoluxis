@@ -405,11 +405,11 @@ export const ClearBannerOverlay: React.FC<{
   );
 };
 
-export const WaitingEndButton: React.FC<{
+const HudCenterActionButton: React.FC<{
   bgScheme: ChartData['metadata']['bgScheme'] | undefined;
-  onFinish: () => void;
-}> = ({ bgScheme, onFinish }) => {
-  const { t } = useI18n();
+  label: string;
+  onClick: () => void;
+}> = ({ bgScheme, label, onClick }) => {
   const pal = buildHudPalette(bgScheme);
   return (
     <div
@@ -418,7 +418,7 @@ export const WaitingEndButton: React.FC<{
     >
       <button
         type="button"
-        onClick={onFinish}
+        onClick={onClick}
         className="pointer-events-auto px-9 py-3 rounded-xl border-2 font-orbitron font-black tracking-[0.18em] text-lg active:scale-95 transition-transform"
         style={{
           borderColor: pal.hudAccent40,
@@ -427,8 +427,24 @@ export const WaitingEndButton: React.FC<{
           boxShadow: `0 0 24px ${withAlpha(pal.accent, 0.25)}`,
         }}
       >
-        {t('hud.end')}
+        {label}
       </button>
     </div>
   );
+};
+
+export const WaitingEndButton: React.FC<{
+  bgScheme: ChartData['metadata']['bgScheme'] | undefined;
+  onFinish: () => void;
+}> = ({ bgScheme, onFinish }) => {
+  const { t } = useI18n();
+  return <HudCenterActionButton bgScheme={bgScheme} label={t('hud.end')} onClick={onFinish} />;
+};
+
+export const FastForwardButton: React.FC<{
+  bgScheme: ChartData['metadata']['bgScheme'] | undefined;
+  onFastForward: () => void;
+}> = ({ bgScheme, onFastForward }) => {
+  const { t } = useI18n();
+  return <HudCenterActionButton bgScheme={bgScheme} label={t('hud.fastForward')} onClick={onFastForward} />;
 };

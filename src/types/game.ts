@@ -29,8 +29,29 @@ export interface SkinMaps {
   projection?: string;
 }
 
+/** 打击音槽位：与 `NoteType` 一一对应（tap / touch / slide）。
+ *  单独命名，避免未来给 NoteType 增加新类型时皮肤音效格式被动扩散。 */
+export type HitSoundSlot = Extract<NoteType, 'tap' | 'touch' | 'slide'>;
+
+/** 皮肤自带的打击音（可选）。每个值都是包内音频文件（mp3/ogg/m4a/wav）
+ *  在导入后被复制进共享文件存储后的 `idb://` 引用。
+ *  某个槽位缺省 = 该音符类型继续使用内置打击音。 */
+export interface SkinSoundRefs {
+  /** tap 音符的打击音。 */
+  tap?: string;
+  /** touch 音符的打击音。 */
+  touch?: string;
+  /** slide 音符（含滑动节点）的打击音。 */
+  slide?: string;
+}
+
 /** Persisted skin metadata. `maps` holds `idb://` references to the textures,
- *  which live in the shared file store. */
+ *  which live in the shared file store. `sounds` (optional) holds `idb://`
+ *  references to the skin's own hit sounds.
+ *
+ *  `maps` 与 `sounds` 之间没有硬绑定：旧皮肤包只有 maps，新皮肤包可以只有
+ *  sounds（此时 `maps` 是空对象 `{}`），也可以两者都有。导入时至少要有一项
+ *  （见 `skinStore.importSkinZip`）。 */
 export interface SkinMeta {
   id: string;
   name: string;
@@ -40,6 +61,8 @@ export interface SkinMeta {
   /** optional `idb://` preview image shown in the manager UI. */
   preview?: string;
   maps: SkinMaps;
+  /** optional `idb://` hit-sound references（仅包含 skin.json 里声明过的槽位）。 */
+  sounds?: SkinSoundRefs;
 }
 
 /** Result of preloading a skin's textures into GPU-ready THREE.Texture objects.

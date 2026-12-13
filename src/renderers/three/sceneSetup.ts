@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import type { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import type { ChartData } from '../../types/game';
 import type { JudgeProjector, StoryboardPointerBridge } from '../../types/storyboard';
-import { JUDGE_Z } from '../../gameplayConstants';
+import { JUDGE_Z, OUTLINE_BLOOM_LAYER } from '../../gameplayConstants';
 import { createSceneGroups, disposeSceneGroups, type SceneGroups } from './sceneGroups';
 import { createFrameGate } from '../../utils/frameLimiter';
 import { qualityStore } from '../../stores/qualityStore';
@@ -26,11 +26,55 @@ import { resolveStageBgMode, type StageBgController } from './stageBg/types';
 
 export interface BloomComposerState {
   bloomCam: THREE.PerspectiveCamera;
-  bloomRT: THREE.WebGLRenderTarget;
+  sourceRT: THREE.WebGLRenderTarget;
+  blurRT: THREE.WebGLRenderTarget;
+  blurScene: THREE.Scene;
+  blurCam: THREE.OrthographicCamera;
+  blurMat: THREE.ShaderMaterial;
   overlayScene: THREE.Scene;
   overlayCam: THREE.OrthographicCamera;
   overlayMat: THREE.ShaderMaterial;
 }
+
+const BLOOM_VERTEX_SHADER = `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = vec4(position.xy, 0.0, 1.0);
+}
+`;
+
+/* 9-tap Gaussian：两次正交 pass 得到近似 2D blur。只处理描边 RT 的原色，
+ * 不做 luminance threshold / white balancing，避免改变音符色相。 */
+const BLOOM_BLUR_FRAGMENT = `
+uniform sampler2D tDiffuse;
+uniform vec2 uDirection;
+varying vec2 vUv;
+void main() {
+  vec4 c = texture2D(tDiffuse, vUv) * 0.227027;
+  c += texture2D(tDiffuse, vUv + uDirection * 1.3846153846) * 0.3162162162;
+  c += texture2D(tDiffuse, vUv - uDirection * 1.3846153846) * 0.3162162162;
+  c += texture2D(tDiffuse, vUv + uDirection * 3.2307692308) * 0.0702702703;
+  c += texture2D(tDiffuse, vUv - uDirection * 3.2307692308) * 0.0702702703;
+  gl_FragColor = c;
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+
+/* Max 混合：只在背景比 glow 暗的地方抬亮，不会把已有着色通道推过 1。
+ * 颜色仍来自描边自己的 RGB，因此不会洗成白色。 */
+const BLOOM_COMPOSITE_FRAGMENT = `
+uniform sampler2D tDiffuse;
+uniform float uStrength;
+varying vec2 vUv;
+void main() {
+  vec4 glow = texture2D(tDiffuse, vUv);
+  gl_FragColor = vec4(glow.rgb * uStrength, glow.a * uStrength);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
 
 export interface ShatterSystemItem {
   points: THREE.Points;
@@ -400,7 +444,6 @@ export interface SetupThreeSceneDeps {
 
   antialiasRef: React.MutableRefObject<boolean>;
   renderScaleRef: React.MutableRefObject<number>;
-  allowBloomRef: React.MutableRefObject<boolean>;
   allowDynamicBackgroundRef: React.MutableRefObject<boolean>;
   allowDynamicLightingRef: React.MutableRefObject<boolean>;
   bgThemeRef: React.MutableRefObject<BgThemeId>;
@@ -453,7 +496,6 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     planeHintGizmosRef,
     antialiasRef,
     renderScaleRef,
-    allowBloomRef,
     allowDynamicBackgroundRef,
     allowDynamicLightingRef,
     bgThemeRef,
@@ -737,11 +779,79 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
   scene.add(groups.lighting);
   groups.gameplay.add(tunnel);
 
-  const useBloom = false;
-  void allowBloomRef;
   scene.background = null;
-  bloomComposerRef.current = null;
   composerRef.current = null;
+
+  /* Selective outline/pipe Bloom. Render targets are half-resolution; the source
+   * pass sees OUTLINE_BLOOM_LAYER only, so fills/projections/bursts never feed
+   * the blur. Composite uses Max blending to preserve hue and avoid clipping. */
+  {
+    const bw = Math.max(1, Math.floor(w / 2));
+    const bh = Math.max(1, Math.floor(h / 2));
+    const rtOptions: THREE.RenderTargetOptions = {
+      type: THREE.HalfFloatType,
+      format: THREE.RGBAFormat,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+      generateMipmaps: false,
+    };
+    const sourceRT = new THREE.WebGLRenderTarget(bw, bh, rtOptions);
+    const blurRT = new THREE.WebGLRenderTarget(bw, bh, rtOptions);
+
+    const quadGeo = new THREE.PlaneGeometry(2, 2);
+    const blurCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const blurMat = new THREE.ShaderMaterial({
+      uniforms: {
+        tDiffuse: { value: sourceRT.texture },
+        uDirection: { value: new THREE.Vector2(1 / bw, 0) },
+      },
+      vertexShader: BLOOM_VERTEX_SHADER,
+      fragmentShader: BLOOM_BLUR_FRAGMENT,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.NoBlending,
+    });
+    const blurScene = new THREE.Scene();
+    blurScene.add(new THREE.Mesh(quadGeo, blurMat));
+
+    const overlayCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const overlayMat = new THREE.ShaderMaterial({
+      uniforms: {
+        tDiffuse: { value: sourceRT.texture },
+        uStrength: { value: 0 },
+      },
+      vertexShader: BLOOM_VERTEX_SHADER,
+      fragmentShader: BLOOM_COMPOSITE_FRAGMENT,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.MaxEquation,
+      blendEquationAlpha: THREE.MaxEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneFactor,
+      blendSrcAlpha: THREE.OneFactor,
+      blendDstAlpha: THREE.OneFactor,
+    });
+    const overlayScene = new THREE.Scene();
+    overlayScene.add(new THREE.Mesh(quadGeo, overlayMat));
+
+    const bloomCam = camera.clone();
+    bloomCam.layers.set(OUTLINE_BLOOM_LAYER);
+    bloomComposerRef.current = {
+      bloomCam,
+      sourceRT,
+      blurRT,
+      blurScene,
+      blurCam,
+      blurMat,
+      overlayScene,
+      overlayCam,
+      overlayMat,
+    };
+  }
 
   const sc = document.createElement('canvas');
   sc.width = 32;
@@ -775,7 +885,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     hasAuthoredBg,
     viewportWidth: w,
     viewportHeight: h,
-    useBloom,
+    useBloom: false,
     allowDynamicLighting: allowDynamicLightingRef.current,
     renderDist: renderDistRef.current,
     particleSprite: particleSpriteRef.current,
@@ -808,7 +918,11 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     if (composerRef.current) composerRef.current.setSize(ww, hh);
     if (bloomComposerRef.current) {
       const bc = bloomComposerRef.current;
-      bc.bloomRT.setSize(ww, hh);
+      const bw = Math.max(1, Math.floor(ww / 2));
+      const bh = Math.max(1, Math.floor(hh / 2));
+      bc.sourceRT.setSize(bw, bh);
+      bc.blurRT.setSize(bw, bh);
+      bc.blurMat.uniforms.uDirection.value.set(1 / bw, 0);
       bc.bloomCam.aspect = aspect;
       bc.bloomCam.updateProjectionMatrix();
     }
@@ -879,7 +993,12 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     }
     if (bloomComposerRef.current) {
       const bc = bloomComposerRef.current;
-      bc.bloomRT.dispose();
+      bc.sourceRT.dispose();
+      bc.blurRT.dispose();
+      bc.blurMat.dispose();
+      bc.blurScene.children.forEach((c) => {
+        if (c instanceof THREE.Mesh) c.geometry.dispose();
+      });
       bc.overlayMat.dispose();
       bc.overlayScene.children.forEach((c) => {
         if (c instanceof THREE.Mesh) c.geometry.dispose();

@@ -1,4 +1,5 @@
-import { NoteType } from '../types/game';
+import { NoteType, type HitSoundSlot } from '../types/game';
+import type { SkinSoundCandidates } from '../data/skinComposer';
 import { clamp } from '../utils/math';
 import { readBodyWithProgress } from '../utils/bodyProgress';
 import type { StoryboardMasterEffect } from '../types/storyboard';
@@ -6,6 +7,7 @@ import { Soundbank } from './neonsynth/soundbank';
 import { getCompiledScore, ScoreReader, type ScoreFile } from './neonsynth/reader/ScoreReader';
 import { getCalibrationScore, getFallbackScore, getScoreByIdOrTitle } from './neonsynth/scoreCatalog';
 import { decodeLms1Score, isLms1Bytes, isLms1File } from '../utils/formatImport';
+import { getSkinSoundBlob } from '../data/skinStore';
 import { renderHitSfx } from './hitSfxSynth';
 import { triggerHitVoice } from './neonsynth/soundbank/hitVoices';
 
@@ -21,6 +23,9 @@ export const MASTER_EFFECT_RESET: Required<StoryboardMasterEffect> = {
 const MIN_HZ = 20;
 /** 频率上限：20kHz ≈ 无滤波（Nyquist 附近再高也没有可听的差别）。 */
 const MAX_HZ = 20000;
+
+/** 打击音槽位：tap / touch / slide。ui 点击音不属于皮肤音效范围（永远用内置 plink）。 */
+const HIT_SLOTS: readonly HitSoundSlot[] = ['tap', 'touch', 'slide'];
 
 /**
  * 纯函数（便于单测）：把故事板给的主输出效果裁剪到安全范围。
@@ -125,6 +130,7 @@ export class AudioManager {
   private synthScoreDuration: number = 0;
   private synthQuality: 'chiptune' | 'full' = 'chiptune';
   private synthFadeTimers: number[] = [];
+  private synthEndTimer: number | null = null;
   /** Editor-only playback rate multiplier (0.25x / 0.5x / 1x / 2x). 1 = normal.
    *  Applied directly to the AudioBufferSource (so the pitch shifts with speed —
    *  acceptable for a chart-making aid). The game clock (getCurrentTime) is also
@@ -150,14 +156,31 @@ export class AudioManager {
    *  避免上一首残留的缓冲被误认为已就绪。 */
   private activeUrl: string | null = null;
 
-  /** Hit sound buffers keyed by note type — packaged sounds are loaded from
-   *  /sounds/ (ogg → mp3 → m4a → wav) in loadBuiltinSounds() during init().
-   *  If no variant loads, preRenderHitSounds() synthesises a reasonable
-   *  procedural equivalent so we never fall silent. */
+  /** 内置（WebAudio 合成）兜底打击音：`preRenderHitSounds()` 用 NeonSynth 的
+   *  tap / touch / slide 配方离线烘出，**永远不会**被皮肤音效覆盖 —— 皮肤解包
+   *  失败 / 解码失败时它就是这一槽位的最终答案。
+   *  （音效不再来自 /sounds：内置合成 + 可选皮肤包是仅有的两个来源。） */
+  private builtinHitBuffers: Partial<Record<HitSoundSlot, AudioBuffer>> = {};
+  /** 皮肤包解码成功的 buffer：存在则覆盖同槽位的内置兜底。 */
+  private skinHitBuffers: Partial<Record<HitSoundSlot, AudioBuffer>> = {};
+  /** **当前生效**的打击音 buffer —— `playHitSound()` 只读这里。
+   *  逐槽位取值：`skinHitBuffers[slot] ?? builtinHitBuffers[slot]`（见
+   *  `syncEffectiveHitBuffer`）。空槽位 = 连合成兜底都还没烘好，此时
+   *  `playHitSound()` 走实时 `triggerHitVoice` 兜底。 */
   private hitSoundBuffers: Partial<Record<NoteType, AudioBuffer>> = {};
-  /** ui sound for DOM button/card clicks. Same load / fallback strategy. */
+  /** UI 点击音：hitVoices 的 1240/1860Hz plink，从不从 /sounds 加载，
+   *  也不接受皮肤覆盖（皮肤只提供 tap/touch/slide）。 */
   private uiSoundBuffer: AudioBuffer | null = null;
-
+  /** 皮肤音效候选（每槽位按皮肤优先级排列的 `idb://` 引用）。
+   *  允许在 `init()` 之前设置：ctx 就绪后由 `init()` 统一应用。 */
+  private skinSoundCandidates: SkinSoundCandidates = {};
+  /** 解码成功的皮肤 buffer，按 `idb://` ref 缓存 —— 来回切皮肤不必重复
+   *  `decodeAudioData`。与 BGM 缓存同样的上限语义：超限只移除 Map 引用
+   *  （AudioBuffer 没有 close()，交给 GC）。 */
+  private skinSoundBufferCache = new Map<string, AudioBuffer>();
+  private static readonly SKIN_SOUND_CACHE_MAX = 8;
+  /** 候选版本号：快速连续切换皮肤时只让最后一次候选写入生效 buffer。 */
+  private skinSoundToken = 0;
   public init() {
     if (!this.ctx) {
       const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -195,14 +218,12 @@ export class AudioManager {
         this.analyser = null;
       }
 
-      // Try to load the packaged hit sounds (tap/touch/slide/ui, 4 formats each). If
-      // fetch/decode fails (file:// mode, old browser, CORS, etc.), fall back
-      // to procedural pre-rendered equivalents so that gameplay never goes
-      // silent. Fetch is async; in the rare race where a note lands before
-      // the buffers are ready, playHitSound plays the procedural fallback.
-      this.loadBuiltinSounds().catch(() => {
-        this.preRenderHitSounds();
-      });
+      // 打击音 / UI 音**全部**由 WebAudio 合成（neonsynth hitVoices 配方），
+      // 不再请求 /sounds：预渲染同步调度 + 异步回填，兜底立即可用。
+      this.preRenderHitSounds();
+      // 皮肤包提供的 tap/touch/slide 音效在合成兜底之上异步覆盖；
+      // 文件缺失 / 解码失败时该槽位保持内置兜底（见 applySkinSoundCandidates）。
+      this.applySkinSoundCandidates();
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume();
@@ -286,54 +307,15 @@ export class AudioManager {
     return out;
   }
 
-  /** Try to load the 4 packaged hit/ui sounds from /sounds/. Safari/WebKit
-   *  cannot decode OGG Vorbis at all, so we try multiple extensions per sound
-   *  (ogg → mp3 → m4a → wav) and use whichever the browser can actually decode.
-   *  WAV is the last resort: universally decodable but much larger than the
-   *  compressed formats. Any sound that still fails falls back to
-   *  preRenderHitSounds(). */
-  private async loadBuiltinSounds(): Promise<void> {
-    if (!this.ctx) return;
-    const base: Array<{ key: NoteType | 'ui'; name: string }> = [
-      { key: 'tap',   name: 'tap'   },
-      { key: 'touch', name: 'touch' },
-      { key: 'slide', name: 'slide' },
-      { key: 'ui',    name: 'ui'    },
-    ];
-    const extensions = ['ogg', 'mp3', 'm4a', 'wav'];
-    await Promise.all(
-      base.map(async ({ key, name }) => {
-        for (const ext of extensions) {
-          const url = `sounds/${name}.${ext}`;
-          try {
-            const res = await fetch(url);
-            if (!res.ok) continue;
-            const ab = await res.arrayBuffer();
-            const buffer = await this.ctx!.decodeAudioData(ab.slice(0));
-            if (key === 'ui') {
-              this.uiSoundBuffer = buffer;
-            } else {
-              this.hitSoundBuffers[key as NoteType] = buffer;
-            }
-            return; // success for this sound
-          } catch {
-            // try next extension
-          }
-        }
-      })
-    );
-    // Fill any slots that failed to load (e.g. running on file:// URLs, or
-    // the build didn't copy the folder). Pre-render is synchronous so the
-    // slot is usable immediately.
-    this.preRenderHitSounds();
-  }
-
   /**
-   * Pre-render short hit buffers for any note-type slot that's still empty
-   * (tap / touch / slide) plus ui. Waveforms come from the shared NeonSynth
-   * hit-voice module: filtered noise bursts with short attack and exponential
-   * decay, matching the sampled打击音 in public/sounds. Uses OfflineAudioContext
-   * so actual gameplay only starts an AudioBufferSourceNode per hit.
+   * Pre-render the built-in synthesised hit buffers (tap / touch / slide) and
+   * the UI click. Waveforms come from the shared NeonSynth hit-voice module
+   * (filtered noise bursts with short attack and exponential decay); ui stays
+   * the 1240Hz + 1860Hz plink. Rendered once through an OfflineAudioContext so
+   * real gameplay only starts an AudioBufferSourceNode per hit.
+   *
+   * 结果写进 `builtinHitBuffers`（+ `uiSoundBuffer`），**始终保留**为兜底：
+   * 皮肤音效只覆盖 tap/touch/slide 的“当前生效”buffer，ui 永不接受皮肤覆盖。
    */
   private preRenderHitSounds() {
     const sampleRate = this.ctx?.sampleRate ?? 44100;
@@ -341,25 +323,169 @@ export class AudioManager {
       || (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext }).webkitOfflineAudioContext;
     if (!OAC) return;
 
-    if (!this.hitSoundBuffers.tap) {
-      renderHitSfx('tap', sampleRate, OAC, (b) => {
-        if (!this.hitSoundBuffers.tap) this.hitSoundBuffers.tap = b;
-      });
-    }
-    if (!this.hitSoundBuffers.touch) {
-      renderHitSfx('touch', sampleRate, OAC, (b) => {
-        if (!this.hitSoundBuffers.touch) this.hitSoundBuffers.touch = b;
-      });
-    }
-    if (!this.hitSoundBuffers.slide) {
-      renderHitSfx('slide', sampleRate, OAC, (b) => {
-        if (!this.hitSoundBuffers.slide) this.hitSoundBuffers.slide = b;
+    for (const slot of HIT_SLOTS) {
+      if (this.builtinHitBuffers[slot]) continue;
+      renderHitSfx(slot, sampleRate, OAC, (b) => {
+        if (this.builtinHitBuffers[slot]) return;
+        this.builtinHitBuffers[slot] = b;
+        // 皮肤 buffer 还没到（或该槽位没有皮肤音效）时立即顶上，避免静音空窗。
+        this.syncEffectiveHitBuffer(slot);
       });
     }
     if (!this.uiSoundBuffer) {
       renderHitSfx('ui', sampleRate, OAC, (b) => {
         if (!this.uiSoundBuffer) this.uiSoundBuffer = b;
       });
+    }
+  }
+
+  /** 逐槽位刷新“当前生效”buffer：皮肤优先，其次内置合成兜底。
+   *  两者都没有时删掉键，让 `playHitSound()` 走实时 `triggerHitVoice`。 */
+  private syncEffectiveHitBuffer(slot: HitSoundSlot): void {
+    const next = this.skinHitBuffers[slot] ?? this.builtinHitBuffers[slot];
+    if (next) this.hitSoundBuffers[slot] = next;
+    else delete this.hitSoundBuffers[slot];
+  }
+
+  /**
+   * 设置皮肤包提供的打击音候选（每槽位按皮肤优先级排列的 ref 列表）。
+   *
+   * - 空对象 / 空数组 = 没有皮肤音效，全部回退内置合成音；
+   * - 允许在 `init()` 之前调用（设置项加载早于首次用户手势）：候选先存下，
+   *   ctx 就绪后由 `init()` 统一应用；
+   * - 每次调用都会让生效 buffer **立即**退回内置兜底，再异步用新候选覆盖，
+   *   因此切换皮肤不会残留上一套皮肤的音；
+   * - 内部用版本号处理竞态：只有最后一次调用能写入生效 buffer。
+   */
+  public setSkinSoundCandidates(candidates: SkinSoundCandidates): void {
+    this.skinSoundCandidates = candidates ?? {};
+    if (!this.ctx) {
+      // 还没有 AudioContext：作废进行中的候选，先退回内置兜底，等 init。
+      this.skinSoundToken += 1;
+      this.resetSkinHitBuffers();
+      return;
+    }
+    this.applySkinSoundCandidates();
+  }
+
+  /** 把当前候选交给解码流程（ctx 未就绪时什么都不做）。 */
+  private applySkinSoundCandidates(): void {
+    if (!this.ctx) return;
+    const token = ++this.skinSoundToken;
+    void this.loadSkinSoundCandidates(this.skinSoundCandidates, token);
+  }
+
+  /** 所有槽位退回内置兜底（不等解码，切皮肤时立即生效）。 */
+  private resetSkinHitBuffers(): void {
+    this.skinHitBuffers = {};
+    for (const slot of HIT_SLOTS) this.syncEffectiveHitBuffer(slot);
+  }
+
+  /** 逐槽位解码候选：成功的槽位覆盖内置兜底，失败的槽位保持兜底。 */
+  private async loadSkinSoundCandidates(
+    candidates: SkinSoundCandidates,
+    token: number,
+  ): Promise<void> {
+    // 新候选解码完成前不能继续播旧皮肤的音。
+    this.resetSkinHitBuffers();
+    await Promise.all(
+      HIT_SLOTS.map(async (slot) => {
+        const refs = candidates[slot];
+        if (!refs || refs.length === 0) return;
+        const buffer = await this.decodeSkinSlot(refs, token);
+        if (!buffer || token !== this.skinSoundToken) return;
+        this.skinHitBuffers[slot] = buffer;
+        this.syncEffectiveHitBuffer(slot);
+      }),
+    );
+  }
+
+  /**
+   * 按皮肤优先级依次尝试一个槽位的全部候选 ref，返回第一个解码成功的
+   * buffer。文件缺失 / 读取失败 / 解码失败都只告警并继续下一个；全部失败
+   * 返回 null（调用方保留内置兜底）。
+   */
+  private async decodeSkinSlot(refs: readonly string[], token: number): Promise<AudioBuffer | null> {
+    for (const ref of refs) {
+      if (token !== this.skinSoundToken) return null;
+      const cached = this.skinSoundBufferCache.get(ref);
+      if (cached) {
+        // LRU：命中即刷新顺序，避免仍在用的音效被后续插入挤掉。
+        this.skinSoundBufferCache.delete(ref);
+        this.skinSoundBufferCache.set(ref, cached);
+        return cached;
+      }
+      const buffer = await this.decodeSkinSoundRef(ref);
+      if (!buffer) continue;
+      if (token !== this.skinSoundToken) return null;
+      this.cacheSkinSoundBuffer(ref, buffer);
+      return buffer;
+    }
+    return null;
+  }
+
+  /** 读取 + 解码单个皮肤音效 ref（`idb://...`）；任何一步失败都返回 null。 */
+  private async decodeSkinSoundRef(ref: string): Promise<AudioBuffer | null> {
+    const ctx = this.ctx;
+    if (!ctx) return null;
+    let blob: Blob | null;
+    try {
+      blob = await getSkinSoundBlob(ref);
+    } catch (err) {
+      console.error('[Audio] 读取皮肤音效失败，尝试下一个候选 / 回退内置打击音:', ref, err);
+      return null;
+    }
+    if (!blob) {
+      console.warn('[Audio] 皮肤音效文件缺失，回退内置打击音:', ref);
+      return null;
+    }
+    let bytes: ArrayBuffer;
+    try {
+      bytes = await blob.arrayBuffer();
+    } catch (err) {
+      console.error('[Audio] 读取皮肤音效字节失败，回退内置打击音:', ref, err);
+      return null;
+    }
+    try {
+      // slice(0)：decodeAudioData 会 detach 传入的 ArrayBuffer，不能交出共享引用。
+      return await this.decodeAudioDataCompat(ctx, bytes.slice(0));
+    } catch (err) {
+      console.error('[Audio] 皮肤音效解码失败，回退内置打击音:', ref, err);
+      return null;
+    }
+  }
+
+  /** decodeAudioData 两代签名兼容：老 WebKit 只走回调，现代引擎返回 Promise
+   *  （且两种回调都可能触发），用 settled 去重。 */
+  private decodeAudioDataCompat(ctx: AudioContext, bytes: ArrayBuffer): Promise<AudioBuffer> {
+    return new Promise<AudioBuffer>((resolve, reject) => {
+      let settled = false;
+      const ok = (buffer: AudioBuffer) => {
+        if (settled) return;
+        settled = true;
+        resolve(buffer);
+      };
+      const bad = (err?: unknown) => {
+        if (settled) return;
+        settled = true;
+        reject(err instanceof Error ? err : new Error('decodeAudioData failed'));
+      };
+      try {
+        const maybe = ctx.decodeAudioData(bytes, ok, bad);
+        if (maybe && typeof maybe.then === 'function') maybe.then(ok, bad);
+      } catch (err) {
+        bad(err);
+      }
+    });
+  }
+
+  /** 皮肤 buffer 入缓存并维持上限（只移除 Map 引用，AudioBuffer 无 close()）。 */
+  private cacheSkinSoundBuffer(ref: string, buffer: AudioBuffer): void {
+    this.skinSoundBufferCache.set(ref, buffer);
+    while (this.skinSoundBufferCache.size > AudioManager.SKIN_SOUND_CACHE_MAX) {
+      const oldest = this.skinSoundBufferCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.skinSoundBufferCache.delete(oldest);
     }
   }
 
@@ -675,8 +801,32 @@ export class AudioManager {
     }
     if (!this.scoreReader) {
       this.scoreReader = new ScoreReader(this.soundbank);
+      this.scoreReader.onEnded(() => {
+        if (!this.isPlaying || this.synthScoreLoops) return;
+        // 乐谱最后一拍到达时，长音 release（holoPad 0.85s）与混响/延迟（1.6s IR）仍在余响；
+        // 等延音自然消退后再触发 bgmEndedCallback，避免尾音被结算切掉。
+        this.clearSynthEndTimer();
+        const tailMs = Math.round(this.getSynthTailSec() * 1000);
+        this.synthEndTimer = window.setTimeout(() => {
+          this.synthEndTimer = null;
+          if (!this.isPlaying) return;
+          this.isPlaying = false;
+          this.bgmEndedCallback?.();
+        }, tailMs);
+      });
     }
     return { soundbank: this.soundbank, scoreReader: this.scoreReader };
+  }
+
+  private getSynthTailSec(): number {
+    return this.synthQuality === 'full' ? 1.6 : 0.6;
+  }
+
+  private clearSynthEndTimer(): void {
+    if (this.synthEndTimer !== null) {
+      window.clearTimeout(this.synthEndTimer);
+      this.synthEndTimer = null;
+    }
   }
 
   public setSynthQuality(mode: 'chiptune' | 'full'): void {
@@ -739,10 +889,22 @@ export class AudioManager {
     this.bufferCache.clear();
     this.scoreCache.clear();
     this.loadToken++;
+    // 打击音缓存：作废进行中的皮肤候选解码，清掉所有 buffer（重建 ctx 后需重新预渲染）。
+    this.skinSoundToken++;
+    this.skinHitBuffers = {};
+    this.hitSoundBuffers = {};
+    this.builtinHitBuffers = {};
+    this.skinSoundBufferCache.clear();
+    this.uiSoundBuffer = null;
   }
 
   public hasNeonSynthScore(): boolean {
     return this.synthScore !== null;
+  }
+
+  /** 当前是否正在使用有明确终点（非循环）的 NeonSynth 合成乐谱作为 BGM（内置曲目 / .lms1）。 */
+  public hasFiniteSynthBgm(): boolean {
+    return !this.isUsingRealAudio() && this.synthScore !== null && !this.synthScoreLoops;
   }
 
   public getNeonSynthDuration(): number {
@@ -868,6 +1030,7 @@ export class AudioManager {
       return;
     }
     this.clearFadeTimers();
+    this.clearSynthEndTimer();
     const now = this.ctx.currentTime;
     // Fade to 0 over duration seconds
     this.bgmGain.gain.cancelScheduledValues(now);
@@ -907,6 +1070,7 @@ export class AudioManager {
   public stop() {
     this.isPlaying = false;
     this.clearFadeTimers();
+    this.clearSynthEndTimer();
     if (this.bgmSource) {
       try { this.bgmSource.stop(); this.bgmSource.disconnect(); } catch {}
       this.bgmSource = null;
@@ -973,6 +1137,7 @@ export class AudioManager {
       this.bgmSource.connect(this.bgmGain);
       this.bgmSource.start(when, offset);
     } else if (this.synthScore && this.bgmGain) {
+      this.clearSynthEndTimer();
       const { scoreReader } = this.ensureNeonSynth();
       if (scoreReader.getSnapshot().isPlaying) {
         scoreReader.seek(audioTarget);
@@ -1105,11 +1270,12 @@ export class AudioManager {
   }
 
   /** Play the note-type-specific hit sound.
-   *  type: NoteType ('tap' | 'touch' | 'slide') — maps to the packaged
-   *  tap / touch / slide sound. Notes with a Miss judgement are simply NOT
-   *  played by the caller (GameCanvas), so this function does not need a
-   *  "silent" branch. The sound is keyed by the MECHANICAL identity of the
-   *  note, not by the judgement accuracy — this is the requested behaviour.
+   *  type: NoteType ('tap' | 'touch' | 'slide') — 播放“当前生效”buffer：
+   *  皮肤包提供的音效优先，其次内置 WebAudio 合成音（均为 tap / touch /
+   *  slide 各一）。Notes with a Miss judgement are simply NOT played by the
+   *  caller (GameCanvas), so this function does not need a "silent" branch.
+   *  The sound is keyed by the MECHANICAL identity of the note, not by the
+   *  judgement accuracy — this is the requested behaviour.
    */
   public playHitSound(type: NoteType) {
     /* 0% 音效时不要创建 source / 走音频线程：否则仍是“静音播放”，
@@ -1134,12 +1300,13 @@ export class AudioManager {
       src.start();
       return;
     }
-    // Last-resort fallback if both URL load and OfflineAudioContext failed.
-    // Uses the same NeonSynth hit-voice graph; this path is rare.
+    // Last-resort fallback：皮肤和内置 buffer 都还没有（预渲染未完成 /
+    // OfflineAudioContext 不可用）。用同一套 NeonSynth hit-voice 图实时发声。
     triggerHitVoice(type, this.ctx, this.sfxGain, this.ctx.currentTime);
   }
 
-  /** Play the packaged ui sound for DOM button/card interactions. */
+  /** Play the built-in ui plink for DOM button/card interactions.
+   *  ui 音效不来自 /sounds，也不接受皮肤覆盖（皮肤只提供 tap/touch/slide）。 */
   public playUiSound() {
     if (this.effectVolume <= 0) return;
     // Init must run inside a user gesture in order for AudioContext.resume()
@@ -1180,6 +1347,7 @@ export class AudioManager {
 
   /** 取消合成调度；ScoreReader 负责停表并静默已排布的音符。 */
   private clearSynth(): void {
+    this.clearSynthEndTimer();
     this.scoreReader?.stop();
   }
 }

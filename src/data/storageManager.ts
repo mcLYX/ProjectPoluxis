@@ -154,7 +154,9 @@ function buildAlbumNode(album: AlbumItem, sizeMap: Map<string, number>): Storage
 }
 
 function collectSkinFileIds(skin: SkinMeta): string[] {
-  const refs = [...Object.values(skin.maps), ...(skin.preview ? [skin.preview] : [])];
+  // 打击音（sounds）同样是皮肤占用的文件；漏掉它们会让"孤立文件"清理误删音效。
+  const soundRefs = skin.sounds ? Object.values(skin.sounds) : [];
+  const refs = [...Object.values(skin.maps), ...soundRefs, ...(skin.preview ? [skin.preview] : [])];
   return Array.from(
     new Set(
       refs

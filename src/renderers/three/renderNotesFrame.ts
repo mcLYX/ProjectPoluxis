@@ -214,9 +214,9 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
           nm.group.scale.set(vScale, vScale, 1);
           nm.group.rotation.z = -(allNodes[i].angle ?? 0);
           if (nm.proj) nm.proj.rotation.z = -(allNodes[i].angle ?? 0);
-          nm.fill.color.copy(cachedColor(isRed ? SLIDE_RED : noteEffectiveColor));
-          nm.innerWire?.color.copy(cachedColor(isRed ? SLIDE_RED : noteEffectiveColor));
-          nm.outerWire?.color.copy(cachedColor(defaultSkinOuterColorRef.current));
+          const innerColor = cachedColor(isRed ? SLIDE_RED : noteEffectiveColor);
+          const outerColor = cachedColor(defaultSkinOuterColorRef.current);
+          nm.fill.color.copy(innerColor);
 
           const fadeInAlpha = isEditorModeRef.current
             ? 1
@@ -225,14 +225,18 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
             nm.fill.map && !nm.fill.userData.defaultFill
               ? fadeInAlpha
               : (isRed ? 0.4 : i === 0 ? 0.2 : 0.26) * fadeInAlpha;
-          if (nm.innerWire)
+          if (nm.innerWire) {
+            nm.innerWire.color.copy(innerColor);
             nm.innerWire.opacity =
               i === 0 && defaultSkinInnerEnabledRef.current ? fadeInAlpha : 0;
-          if (nm.outerWire)
+          }
+          if (nm.outerWire) {
+            nm.outerWire.color.copy(outerColor);
             nm.outerWire.opacity =
               i === 0 && defaultSkinOuterEnabledRef.current
                 ? defaultSkinOuterAlphaRef.current * fadeInAlpha
                 : 0;
+          }
         }
         if (nm.proj && nm.projMat) {
           const timeToHitMs = (allNodes[i].timeSec - curTime) * 1000;
@@ -534,12 +538,14 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
       const fadeInAlpha = isEditorModeRef.current
         ? 1
         : THREE.MathUtils.clamp((nz - spawnLimit) / fadeZone, 0, 1);
+      const noteColor = cachedColor(noteEffectiveColor);
+      const outerColor = cachedColor(defaultSkinOuterColorRef.current);
       entry.group.children.forEach((child) => {
         if (child.userData.isBorder === 'inner') {
           if (child instanceof THREE.Mesh || child instanceof THREE.Line) {
             const m = child.material;
             if (m instanceof THREE.MeshBasicMaterial || m instanceof THREE.LineBasicMaterial) {
-              m.color.copy(cachedColor(noteEffectiveColor));
+              m.color.copy(noteColor);
               m.opacity = defaultSkinInnerEnabledRef.current ? fadeInAlpha : 0;
             }
           }
@@ -547,7 +553,7 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
           if (child instanceof THREE.Mesh || child instanceof THREE.Line) {
             const m = child.material;
             if (m instanceof THREE.MeshBasicMaterial || m instanceof THREE.LineBasicMaterial) {
-              m.color.copy(cachedColor(defaultSkinOuterColorRef.current));
+              m.color.copy(outerColor);
               m.opacity = defaultSkinOuterEnabledRef.current
                 ? defaultSkinOuterAlphaRef.current * fadeInAlpha
                 : 0;
@@ -557,7 +563,7 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
           child instanceof THREE.Mesh &&
           child.material instanceof THREE.MeshBasicMaterial
         ) {
-          child.material.color.copy(cachedColor(noteEffectiveColor));
+          child.material.color.copy(noteColor);
           child.material.opacity =
             child.material.map && !child.userData.defaultFill
               ? fadeInAlpha

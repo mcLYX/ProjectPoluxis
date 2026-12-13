@@ -4,6 +4,7 @@
   var resultScreen = document.getElementById('result-screen');
   var resultCard = document.getElementById('result-card');
   var endSongBtn = document.getElementById('end-song-btn');
+  var fastForwardBtn = document.getElementById('fast-forward-btn');
   var hud = document.getElementById('hud');
   var appEl = document.getElementById('app');
   function setHudActive(on) {

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { BeatmapsManifest, BeatmapItem, AlbumItem, SongItem, DifficultyEntry, EditorLaunchInfo, ChartOrigin } from '../types/beatmap';
 import { SongCard } from './SongCard';
+import type { BuiltinDynamicCoverId } from './BuiltinDynamicCover';
 import { waitForTextSafety } from './SafeTextInput';
 import FloatingActionBar, { ClipboardItem } from './FloatingActionBar';
 import { AccountMenu } from './AccountMenu';
@@ -95,6 +96,8 @@ export interface ResultInfo {
   songId: string | null;
   diffName: string | null;
   meta: { title: string; artist: string; difficulty: string; bpm: number };
+  /** 自定义/脱离目录的结算卡仍需指定内置动态封面时使用。 */
+  dynamicCoverId?: BuiltinDynamicCoverId | null;
   /** 是否因 GOAL 未达成等原因中途结束（未打完谱面即结算）。 */
   aborted?: boolean;
   /** 本局生效的 Mod 快照。 */

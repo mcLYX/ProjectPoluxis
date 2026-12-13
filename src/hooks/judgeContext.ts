@@ -57,7 +57,7 @@ export interface ShatterEntry {
  * - 模块级 helper（getAllNodes / makeRingMesh / pickProj / projSize / chartTimeToBeat）
  *   以函数引用传入；它们是稳定的纯函数，无闭包陈旧问题。
  * - 外部单例（globalAudio / liveDragStore）由 hook 内部直接 import，不在此列出。
- * - 游戏常量（JUDGE_Z / BLOOM_LAYER / HIT_WINDOW_MS 等）统一收敛在 gameplayConstants。
+ * - 游戏常量（JUDGE_Z / OUTLINE_BLOOM_LAYER / HIT_WINDOW_MS 等）统一收敛在 gameplayConstants。
  *
  * 字段必须与被迁出逻辑实际读取的依赖严格一一对应；缺字段会在编译期触发 TS 报错，
  * 从而消除"漏依赖只在运行时暴露"的回归风险。

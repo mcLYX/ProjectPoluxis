@@ -11,8 +11,9 @@ interface TutorialOutroProps {
 }
 
 /**
- * Inline tutorial ending. This intentionally has no dialog/backdrop: the normal
- * SongSelect result card is revealed only after the text has been read.
+ * Inline tutorial ending. This intentionally has no dialog/backdrop and shows
+ * no score/rank/accuracy: the normal SongSelect result card is revealed only
+ * after the text has been read.
  */
 export const TutorialOutro: React.FC<TutorialOutroProps> = ({ stats, onDone }) => {
   const [textDone, setTextDone] = useState(false);
@@ -46,11 +47,6 @@ export const TutorialOutro: React.FC<TutorialOutroProps> = ({ stats, onDone }) =
           onDone={() => setTextDone(true)}
           className="block text-[clamp(1rem,2.3vw,1.4rem)] font-bold leading-relaxed text-white/95 [text-shadow:0_2px_12px_rgba(0,0,0,0.95)]"
         />
-        <div className="mt-5 flex justify-center gap-6 font-mono text-[10px] text-white/45">
-          <span>SCORE {stats.score.toLocaleString()}</span>
-          <span>RANK {stats.rank}</span>
-          <span>ACC {stats.accuracy.toFixed(2)}%</span>
-        </div>
       </div>
     </div>
   );

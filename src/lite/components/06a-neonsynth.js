@@ -33,13 +33,19 @@
     }
   };
 
-  LiteChiptuneSoundbank.prototype.teardown = function () {
-    if (this.master) {
-      try { this.master.disconnect(); } catch (e) {}
+  /* 老 WebKit 的 disconnect() 无参形式可能不可用；先把增益归零，保证静音。 */
+  function liteChipSilence(node) {
+    if (!node) return;
+    try { node.gain.value = 0; } catch (e) { /* gain param unavailable */ }
+    try { node.disconnect(); } catch (e2) {
+      try { node.disconnect(0); } catch (e3) { /* nothing else to try */ }
     }
+  }
+  LiteChiptuneSoundbank.prototype.teardown = function () {
+    liteChipSilence(this.master);
     for (var id in this.voiceGains) {
       if (!this.voiceGains.hasOwnProperty(id)) continue;
-      try { this.voiceGains[id].disconnect(); } catch (e) {}
+      liteChipSilence(this.voiceGains[id]);
     }
     this.master = null;
     this.voiceGains = {};

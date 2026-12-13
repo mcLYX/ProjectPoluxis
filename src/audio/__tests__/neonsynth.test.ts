@@ -788,4 +788,57 @@ describe('NeonSynth scores, Soundbank, ScoreReader, and AudioManager integration
     expect(fetchMock).toHaveBeenCalledTimes(1);
     am.dispose();
   });
+
+  it('tracks hasFiniteSynthBgm and waits for synth release/reverb tail before firing onBgmEnded', () => {
+    const am = new AudioManager();
+
+    // Built-in finite synth score vs looping fallback/calibration
+    am.setSynthesizedTrack(118, 'neon-cyberspace');
+    expect(am.hasFiniteSynthBgm()).toBe(true);
+
+    am.setSynthesizedTrack(120);
+    expect(am.hasFiniteSynthBgm()).toBe(false);
+
+    am.setCalibrationTrack(100);
+    expect(am.hasFiniteSynthBgm()).toBe(false);
+
+    // Finite synth track waits for tail (0.6s in chiptune, 1.6s in full) after ScoreReader ends
+    am.setSynthesizedTrack(118, 'neon-cyberspace');
+    am.setSynthQuality('full');
+    const endedCb = vi.fn();
+    am.setOnBgmEnded(endedCb);
+    am.play(0, 0);
+
+    const extCtx = (am as unknown as { ctx: MockAudioContext }).ctx;
+    const dur = am.getNeonSynthDuration();
+    expect(dur).toBeGreaterThan(0);
+
+    // Advance AudioContext past score end (anchor ~ currentTime + 0.03) -> starts 1.6s tail timer
+    extCtx.currentTime = extCtx.currentTime + dur + 0.2;
+    vi.advanceTimersByTime(40);
+    expect(endedCb).not.toHaveBeenCalled();
+    expect(am.isRunning()).toBe(true);
+
+    // Still waiting before 1.6s tail completes
+    vi.advanceTimersByTime(1400);
+    expect(endedCb).not.toHaveBeenCalled();
+    expect(am.isRunning()).toBe(true);
+
+    // Fires after 1.6s tail finishes
+    vi.advanceTimersByTime(250);
+    expect(endedCb).toHaveBeenCalledTimes(1);
+    expect(am.isRunning()).toBe(false);
+
+    // stop() during tail cancels pending onBgmEnded
+    am.setSynthQuality('chiptune');
+    am.play(0, 0);
+    extCtx.currentTime = extCtx.currentTime + dur + 0.2;
+    vi.advanceTimersByTime(40);
+    expect(endedCb).toHaveBeenCalledTimes(1);
+    am.stop();
+    vi.advanceTimersByTime(700);
+    expect(endedCb).toHaveBeenCalledTimes(1);
+
+    am.dispose();
+  });
 });

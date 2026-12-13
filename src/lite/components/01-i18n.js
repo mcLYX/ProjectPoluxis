@@ -9,6 +9,7 @@
       setOffset: '音频偏移', setProj: '判定框浮现', setMusic: '音乐音量', setSfx: '音效音量', setCompat: '兼容模式',
       setNoExtra: '禁用背景图', setClose: '关闭',
       endSong: '结束',
+      fastForward: '快进',
       setTabGame: '游戏', setTabGraphics: '图形', setTabAudio: '音频', setTabAbout: '关于',
       aboutIntro: 'Poluxis Lite 是一个可离线运行的单文件音乐节奏游戏，支持谱面导入与 Auto-Play。',
       edTitle: '导入和编辑', edHint: '粘贴 JSON 格式的谱面，或点「导入文件」直接选谱面 JSON / 音频 / zip（zip 取包内第一个 json 与第一个音频）。notes 支持 type: tap / touch / slide（slide 带 nodes 数组）。',
@@ -36,6 +37,7 @@
       setOffset: 'Audio Offset', setProj: 'Hitbox Lead', setMusic: 'Music Volume', setSfx: 'SFX Volume', setCompat: 'Compat Mode',
       setNoExtra: 'Disable background image', setClose: 'Close',
       endSong: 'End',
+      fastForward: 'Fast Forward',
       setTabGame: 'Game', setTabGraphics: 'Graphics', setTabAudio: 'Audio', setTabAbout: 'About',
       aboutIntro: 'Poluxis Lite is a single-file offline rhythm game with chart import and Auto-Play.',
       edTitle: 'Import & Edit', edHint: 'Paste a JSON chart, or use "Import File" to pick a chart JSON / audio / zip (zip: first json and first audio inside). notes support type: tap / touch / slide (slide carries a nodes array).',
@@ -63,6 +65,7 @@
       setOffset: '音声オフセット', setProj: '判定枠表示', setMusic: '音楽音量', setSfx: 'SE音量', setCompat: '互換モード',
       setNoExtra: '背景画像を無効化', setClose: '閉じる',
       endSong: '終了',
+      fastForward: '早送り',
       setTabGame: 'ゲーム', setTabGraphics: '描画', setTabAudio: '音声', setTabAbout: '概要',
       aboutIntro: 'Poluxis Lite は譜面インポートと Auto-Play に対応したオフライン音楽ゲームです。',
       edTitle: 'インポートと編集', edHint: 'JSON 譜面を貼り付けるか、「ファイルを読み込む」で譜面 JSON / 音声 / zip を選択（zip は先頭の json と先頭の音声を使用）。notes は type: tap / touch / slide に対応（slide は nodes 配列を持つ）。',
@@ -121,6 +124,8 @@
     errJsonParse: 'JSON 解析失败: ', errReadFile: '已读取 ',
     errDecoding: '解码中…', errAudioLoaded: '音频已加载(', errImportFail: '导入失败', errClickLoad: '，点击「开始游戏」生效',
     errZipRead: '压缩包读取失败: ', errZipNothing: '压缩包里没有找到谱面或音频',
+    skinLabel: '皮肤', skinImport: '导入', skinImportHint: '仅本次有效；按槽位覆盖当前皮肤，未提供的槽位保持不变，刷新恢复默认',
+    skinImporting: '导入中…', skinImportOk: '皮肤已生效', skinImportFail: '导入失败',
   });
   I18N.en = Object.assign(I18N.en, {
     errRootObj: 'Root object must be an object', errNoMeta: 'Missing metadata', errBpm: 'metadata.bpm must be positive',
@@ -130,6 +135,8 @@
     errJsonParse: 'JSON parse failed: ', errReadFile: 'Read ',
     errDecoding: 'Decoding…', errAudioLoaded: 'Audio loaded (', errImportFail: 'Import failed', errClickLoad: ', click "Start Game" to apply',
     errZipRead: 'Failed to read archive: ', errZipNothing: 'No chart or audio found in the archive',
+    skinLabel: 'Skin', skinImport: 'Import', skinImportHint: 'Session only; patches provided slots, keeps the rest, refresh restores default',
+    skinImporting: 'Importing...', skinImportOk: 'Skin applied', skinImportFail: 'Import failed',
   });
   I18N.ja = Object.assign(I18N.ja, {
     errRootObj: 'ルートオブジェクトはオブジェクトである必要があります', errNoMeta: 'metadata がありません', errBpm: 'metadata.bpm は正の数である必要があります',
@@ -139,4 +146,6 @@
     errJsonParse: 'JSON 解析失敗: ', errReadFile: '読取り完了 ',
     errDecoding: 'デコード中…', errAudioLoaded: '音声読込完了(', errImportFail: 'インポート失敗', errClickLoad: '、「ゲーム開始」をクリックして適用',
     errZipRead: 'アーカイブ読取り失敗: ', errZipNothing: 'アーカイブに譜面も音声も見つかりません',
+    skinLabel: 'スキン', skinImport: '読み込む', skinImportHint: '今回のみ有効。含まれる槽位だけ上書きし、未指定は維持。更新すると既定に戻ります',
+    skinImporting: '読み込み中…', skinImportOk: 'スキン適用済み', skinImportFail: '読み込み失敗',
   });

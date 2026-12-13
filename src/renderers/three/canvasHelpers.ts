@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { NoteType } from '../../types/game';
 import type { StoryboardRawPointer } from '../../types/storyboard';
 import type { PreparedNote } from '../../utils/chartRuntime';
-import { SLIDE_HALF, BLOOM_LAYER } from '../../gameplayConstants';
+import { SLIDE_HALF, OUTLINE_BLOOM_LAYER } from '../../gameplayConstants';
 import { _tapOutlineGeo, _touchOutlineGeo, _slideOutlineGeo } from './softShapeTextures';
 
 export const SLIDE_PIPE_HALF = SLIDE_HALF * 0.82;
@@ -147,7 +147,7 @@ export function makeOutlineLine(
   });
   const line = new THREE.Line(geo, mat);
   line.userData.isBorder = isBorder;
-  line.layers.enable(BLOOM_LAYER);
+  line.layers.enable(OUTLINE_BLOOM_LAYER);
   return line;
 }
 

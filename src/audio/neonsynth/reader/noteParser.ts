@@ -241,17 +241,25 @@ export function getBpmAtBeat(tempoMap: CompiledTempoSegment[], beat: number): nu
   return tempoMap[lo].bpm;
 }
 
-const compiledScoreCache = new WeakMap<ScoreFile, CompiledScore>();
+interface CompiledScoreCacheEntry {
+  score: ScoreFile;
+  compiled: CompiledScore;
+}
+
+/** Lite 目标内核（IE9 / TheWorld 6）没有 WeakMap，改用有上限的引用缓存。 */
+const compiledScoreCache: CompiledScoreCacheEntry[] = [];
+const COMPILED_SCORE_CACHE_MAX = 64;
 
 /**
  * 按 ScoreFile 引用缓存编译结果，避免预览/查时长/播放时对同一份乐谱多次重复编译。
  */
 export function getCompiledScore(score: ScoreFile): CompiledScore {
-  let compiled = compiledScoreCache.get(score);
-  if (!compiled) {
-    compiled = compileScore(score);
-    compiledScoreCache.set(score, compiled);
+  for (const entry of compiledScoreCache) {
+    if (entry.score === score) return entry.compiled;
   }
+  const compiled = compileScore(score);
+  compiledScoreCache.push({ score, compiled });
+  if (compiledScoreCache.length > COMPILED_SCORE_CACHE_MAX) compiledScoreCache.shift();
   return compiled;
 }
 

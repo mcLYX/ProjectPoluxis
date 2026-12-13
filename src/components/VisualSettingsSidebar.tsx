@@ -58,8 +58,9 @@ export interface VisualSettingsSidebarProps {
   setEffectVolume: (v: number) => void;
   compatMode: boolean;
   setCompatMode: (v: boolean) => void;
-  selectedSkinId: string | null;
-  setSelectedSkinId: (v: string | null) => void;
+  /** 已启用皮肤 id 列表，index 0 优先级最高；空数组 = 只用默认皮肤。 */
+  enabledSkinIds: string[];
+  setEnabledSkinIds: (v: string[]) => void;
   defaultSkinInnerEnabled: boolean;
   setDefaultSkinInnerEnabled: (v: boolean) => void;
   defaultSkinOuterEnabled: boolean;
@@ -171,7 +172,7 @@ export const VisualSettingsSidebar: React.FC<VisualSettingsSidebarProps> = (p) =
     qualityStore.set({
       qualityMode: mode,
       customAntialias: preset.customAntialias,
-      customBloom: preset.customBloom,
+      customNoteGlow: preset.customNoteGlow,
       customDynamicBackground: preset.customDynamicBackground,
       customDynamicLighting: preset.customDynamicLighting,
       customHitEffects: preset.customHitEffects,
@@ -189,6 +190,10 @@ export const VisualSettingsSidebar: React.FC<VisualSettingsSidebarProps> = (p) =
         ? { customRenderScale: value }
         : { customRenderScale: value, qualityMode: 'custom' as const },
     );
+  };
+
+  const editNoteGlow = (value: number): void => {
+    editCustom({ customNoteGlow: value });
   };
 
   return (
@@ -361,32 +366,32 @@ export const VisualSettingsSidebar: React.FC<VisualSettingsSidebarProps> = (p) =
             </button>
             {sectionOpen.skin && (
               <div className="px-3 pb-3 pt-2 space-y-3 border-t border-white/10">
-                <SkinManager selectedSkinId={p.selectedSkinId} onSelect={p.setSelectedSkinId} />
-                {!p.selectedSkinId && (
-                  <div className="pt-2 border-t border-white/10">
-                    <DefaultSkinSection
-                      defaultSkinInnerEnabled={p.defaultSkinInnerEnabled}
-                      setDefaultSkinInnerEnabled={p.setDefaultSkinInnerEnabled}
-                      defaultSkinOuterEnabled={p.defaultSkinOuterEnabled}
-                      setDefaultSkinOuterEnabled={p.setDefaultSkinOuterEnabled}
-                      defaultSkinOuterWidth={p.defaultSkinOuterWidth}
-                      setDefaultSkinOuterWidth={p.setDefaultSkinOuterWidth}
-                      defaultSkinOuterColor={p.defaultSkinOuterColor}
-                      setDefaultSkinOuterColor={p.setDefaultSkinOuterColor}
-                      defaultSkinOuterAlpha={p.defaultSkinOuterAlpha}
-                      setDefaultSkinOuterAlpha={p.setDefaultSkinOuterAlpha}
-                      defaultSkinJudgeWidth={p.defaultSkinJudgeWidth}
-                      setDefaultSkinJudgeWidth={p.setDefaultSkinJudgeWidth}
-                      renderToggle={(label, checked, onChange) => (
-                        <CompactToggle label={label} checked={checked} onChange={onChange} />
-                      )}
-                      t={t}
-                      compact
-                      sliderClass={sliderClass}
-                      valueClass={valueClass}
-                    />
-                  </div>
-                )}
+                <SkinManager enabledSkinIds={p.enabledSkinIds} onEnabledSkinIdsChange={p.setEnabledSkinIds} />
+                <div className="pt-2 border-t border-white/10 space-y-2">
+                  {/* 默认皮肤自定义常驻：它是最低优先级兜底层，不随启用列表是否为空而变化。 */}
+                  <p className="text-[10px] leading-snug text-white/50">{t('skin.defaultLayerHint')}</p>
+                  <DefaultSkinSection
+                    defaultSkinInnerEnabled={p.defaultSkinInnerEnabled}
+                    setDefaultSkinInnerEnabled={p.setDefaultSkinInnerEnabled}
+                    defaultSkinOuterEnabled={p.defaultSkinOuterEnabled}
+                    setDefaultSkinOuterEnabled={p.setDefaultSkinOuterEnabled}
+                    defaultSkinOuterWidth={p.defaultSkinOuterWidth}
+                    setDefaultSkinOuterWidth={p.setDefaultSkinOuterWidth}
+                    defaultSkinOuterColor={p.defaultSkinOuterColor}
+                    setDefaultSkinOuterColor={p.setDefaultSkinOuterColor}
+                    defaultSkinOuterAlpha={p.defaultSkinOuterAlpha}
+                    setDefaultSkinOuterAlpha={p.setDefaultSkinOuterAlpha}
+                    defaultSkinJudgeWidth={p.defaultSkinJudgeWidth}
+                    setDefaultSkinJudgeWidth={p.setDefaultSkinJudgeWidth}
+                    renderToggle={(label, checked, onChange) => (
+                      <CompactToggle label={label} checked={checked} onChange={onChange} />
+                    )}
+                    t={t}
+                    compact
+                    sliderClass={sliderClass}
+                    valueClass={valueClass}
+                  />
+                </div>
               </div>
             )}
           </div>
@@ -459,17 +464,28 @@ export const VisualSettingsSidebar: React.FC<VisualSettingsSidebarProps> = (p) =
                   />
                 </div>
 
+                <div className="space-y-1">
+                  <div className="flex justify-between">
+                    <label className="font-bold text-cyan-300">{t('settings.custom.noteGlow')}</label>
+                    <span className={valueClass}>{Math.round(quality.customNoteGlow * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    value={quality.customNoteGlow}
+                    onChange={(e) => editNoteGlow(Number(e.target.value))}
+                    disabled={customOptDisabled}
+                    className={`${sliderClass} disabled:opacity-40`}
+                  />
+                  <p className="text-[10px] text-white/45 leading-relaxed">{t('settings.custom.noteGlowHint')}</p>
+                </div>
                 <CompactToggle
                   label={t('settings.custom.antialias')}
                   checked={quality.customAntialias}
                   disabled={customOptDisabled}
                   onChange={(v) => editCustom({ customAntialias: v })}
-                />
-                <CompactToggle
-                  label={t('settings.custom.bloom')}
-                  checked={quality.customBloom}
-                  disabled={customOptDisabled}
-                  onChange={(v) => editCustom({ customBloom: v })}
                 />
                 <CompactToggle
                   label={t('settings.custom.dynamicBg')}

@@ -83,8 +83,9 @@ interface SettingsModalProps {
   setFullSynthAudio?: (value: boolean) => void;
   disableExtraContent: boolean;
   setDisableExtraContent: (value: boolean) => void;
-  selectedSkinId: string | null;
-  setSelectedSkinId: (value: string | null) => void;
+  /** 已启用皮肤 id 列表，index 0 优先级最高；空数组 = 只用默认皮肤。 */
+  enabledSkinIds: string[];
+  setEnabledSkinIds: (value: string[]) => void;
   defaultSkinInnerEnabled: boolean;
   setDefaultSkinInnerEnabled: (value: boolean) => void;
   defaultSkinOuterEnabled: boolean;
@@ -126,8 +127,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   setFullSynthAudio,
   disableExtraContent,
   setDisableExtraContent,
-  selectedSkinId,
-  setSelectedSkinId,
+  enabledSkinIds,
+  setEnabledSkinIds,
   defaultSkinInnerEnabled, setDefaultSkinInnerEnabled,
   defaultSkinOuterEnabled, setDefaultSkinOuterEnabled,
   defaultSkinOuterWidth, setDefaultSkinOuterWidth,
@@ -211,7 +212,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     qualityStore.set({
       qualityMode: mode,
       customAntialias: p.customAntialias,
-      customBloom: p.customBloom,
+      customNoteGlow: p.customNoteGlow,
       customDynamicBackground: p.customDynamicBackground,
       customDynamicLighting: p.customDynamicLighting,
       customHitEffects: p.customHitEffects,
@@ -230,6 +231,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         ? { customRenderScale: value }
         : { customRenderScale: value, qualityMode: 'custom' as const },
     );
+  };
+  /* 描边/管道泛光只由 3D 渲染器实现，Lite 预设下在 UI 置灰。 */
+  const editNoteGlow = (value: number): void => {
+    editCustom({ customNoteGlow: value });
   };
   // Lite 预设下，除帧率上限和渲染倍率外的自定义项置灰不可用。
   const qualityLocked = isQualityLockedLite();
@@ -300,17 +305,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <p className="text-[11px] text-white/50 leading-relaxed">{t('settings.custom.renderScaleHint')}</p>
       </section>
 
+      <section className="space-y-1.5">
+        <div className="flex justify-between">
+          <label className="flex items-center gap-2 text-sm font-bold text-cyan-300"><Sparkles size={16} /> {t('settings.custom.noteGlow')}</label>
+          <span className={valueClass}>{Math.round(quality.customNoteGlow * 100)}%</span>
+        </div>
+        <input
+          type="range"
+          min="0"
+          max="1"
+          step="0.05"
+          value={quality.customNoteGlow}
+          onChange={(e) => editNoteGlow(Number(e.target.value))}
+          disabled={customOptDisabled}
+          className={`${sliderClass} disabled:opacity-40 disabled:cursor-not-allowed`}
+        />
+        <div className="flex justify-between text-[11px] text-white/40 font-mono">
+          <span>0%</span><span>100%</span>
+        </div>
+        <p className="text-[11px] text-white/50 leading-relaxed">{t('settings.custom.noteGlowHint')}</p>
+      </section>
       <QualityToggle
         label={t('settings.custom.antialias')}
         checked={quality.customAntialias}
         disabled={customOptDisabled}
         onChange={(v) => editCustom({ customAntialias: v })}
-      />
-      <QualityToggle
-        label={t('settings.custom.bloom')}
-        checked={quality.customBloom}
-        disabled={customOptDisabled}
-        onChange={(v) => editCustom({ customBloom: v })}
       />
       <QualityToggle
         label={t('settings.custom.dynamicBg')}
@@ -417,12 +436,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="flex items-center gap-2 text-sm font-bold text-cyan-300">
           <Palette size={16} /> {t('skin.title')}
         </div>
-        <SkinManager selectedSkinId={selectedSkinId} onSelect={setSelectedSkinId} />
+        <SkinManager enabledSkinIds={enabledSkinIds} onEnabledSkinIdsChange={setEnabledSkinIds} />
         <p className="text-[11px] text-white/50 leading-relaxed">{t('skin.tabHint')}</p>
       </section>
 
-      {/* 默认皮肤自定义面板：仅当未选择皮肤包（即正在使用默认皮肤）时显示。 */}
-      {!selectedSkinId && (
+      {/* 默认皮肤自定义面板：常驻显示。默认皮肤是**最低优先级**兜底层 ——
+          只有所有已启用皮肤包都缺某个槽位时才会轮到它。 */}
+      <section className="space-y-1.5">
+        <p className="text-[11px] leading-relaxed text-white/50">{t('skin.defaultLayerHint')}</p>
         <DefaultSkinSection
           defaultSkinInnerEnabled={defaultSkinInnerEnabled}
           setDefaultSkinInnerEnabled={setDefaultSkinInnerEnabled}
@@ -443,7 +464,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           sliderClass={sliderClass}
           valueClass={valueClass}
         />
-      )}
+      </section>
     </div>
   );
   /* ---- 账号板块的操作 ---- */
@@ -789,7 +810,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {tab === 'skin' && renderSkinContent()}
             {tab === 'account' && renderAccountContent()}
             {tab === 'sound' && renderSoundContent()}
-            {tab === 'storage' && <StorageSettings selectedSkinId={selectedSkinId} onSelectSkin={setSelectedSkinId} />}
+            {tab === 'storage' && (
+              <StorageSettings enabledSkinIds={enabledSkinIds} onEnabledSkinIdsChange={setEnabledSkinIds} />
+            )}
             {tab === 'network' && !canLink && <NetworkSettings />}
             {tab === 'language' && renderLanguageContent()}
             {tab === 'about' && <DocContent onReplayOnboarding={onReplayOnboarding} />}

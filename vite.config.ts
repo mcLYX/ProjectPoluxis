@@ -333,7 +333,8 @@ export default defineConfig({
       workbox: {
         // 预缓存应用外壳（JS/CSS/HTML/字体/图标）。
         globPatterns: ["**/*.{js,css,html,svg,woff2,ttf}"],
-        // 外部内容（谱面 / 音效）体积可能较大且不固定，走运行时缓存而非预缓存。
+        // 外部谱面体积可能较大且不固定，走运行时缓存而非预缓存。
+        // 音效已不再从 /sounds 请求：内置 WebAudio 合成 + 皮肤包 IDB 音效，不进 SW 缓存。
         runtimeCaching: [
           {
             urlPattern: ({ url }) => url.pathname.includes("/beatmaps/"),
@@ -341,14 +342,6 @@ export default defineConfig({
             options: {
               cacheName: "poluxis-beatmaps",
               expiration: { maxEntries: 200, maxAgeSeconds: 60 * 60 * 24 * 30 },
-            },
-          },
-          {
-            urlPattern: ({ url }) => url.pathname.includes("/sounds/"),
-            handler: "CacheFirst",
-            options: {
-              cacheName: "poluxis-sounds",
-              expiration: { maxEntries: 50, maxAgeSeconds: 60 * 60 * 24 * 30 },
             },
           },
         ],

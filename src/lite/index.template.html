@@ -115,6 +115,7 @@
     </div>
     <div class="hud-progress"><div class="hud-progress-fill" id="hud-progress-fill"></div></div>
     <button class="btn-tool end-song-btn" id="end-song-btn" data-i18n="endSong">结束</button>
+    <button class="btn-tool end-song-btn" id="fast-forward-btn" data-i18n="fastForward">快进</button>
   </div>
   <div class="overlay">
     <!-- Menu -->
@@ -259,6 +260,11 @@
             <button type="button" data-lang="en">English</button>
             <button type="button" data-lang="ja">日本語</button>
           </div>
+        </div>
+        <div class="modal-row" style="-webkit-box-align:center;-webkit-align-items:center;align-items:center;">
+          <label data-i18n="skinLabel" style="margin-right:8px;">皮肤</label>
+          <button type="button" class="btn-tool" id="set-skin-import" data-i18n="skinImport" data-i18n-title="skinImportHint">导入</button>
+          <input type="file" id="skin-import-file" accept=".zip" style="display:none;">
         </div>
         <!--LITE_SERVER-->
       </div>

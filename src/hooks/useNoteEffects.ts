@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { JudgementType, NoteType } from '../types/game';
 import { deriveBurstConfig, deriveShatterParticles, SHATTER_PARTICLE_COUNT } from '../systems/effects';
 // 游戏常数统一收敛在 gameplayConstants（单一来源）。
-import { BLOOM_LAYER, JUDGE_Z, SLIDE_RING_OUTER, TAP_RING_OUTER, TOUCH_RING_OUTER } from '../gameplayConstants';
+import { JUDGE_Z, SLIDE_RING_OUTER, TAP_RING_OUTER, TOUCH_RING_OUTER } from '../gameplayConstants';
 import type { JudgeSystemContext } from './judgeContext';
 
 /**
@@ -106,7 +106,6 @@ export const useNoteEffects = (ctx: JudgeSystemContext) => {
       mat.opacity = 0.95;
       // 皮肤可能已切换：投影贴图模式下同步 map（同值时为空操作）。
       if (projTex && mat.map !== projTex) { mat.map = projTex; mat.needsUpdate = true; }
-      mesh.layers.enable(BLOOM_LAYER);
     } else {
       g = new THREE.Group();
       g.userData.burstKey = key;
@@ -128,7 +127,6 @@ export const useNoteEffects = (ctx: JudgeSystemContext) => {
           nt === 'tap' ? TAP_RING_OUTER : nt === 'touch' ? TOUCH_RING_OUTER : SLIDE_RING_OUTER;
         mesh = ctx.makeRingMesh(outer, ringWidth, burst.colorHex, 0.95);
       }
-      mesh.layers.enable(BLOOM_LAYER);
       g.add(mesh);
     }
     if (projTex) {
@@ -174,7 +172,6 @@ export const useNoteEffects = (ctx: JudgeSystemContext) => {
           blending: THREE.AdditiveBlending,
         });
         pts = new THREE.Points(sGeo, sMat);
-        pts.layers.enable(BLOOM_LAYER);
         pts.userData.positions = posBuf;
         pts.userData.velocities = velBuf;
       } else {

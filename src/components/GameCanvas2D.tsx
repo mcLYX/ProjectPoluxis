@@ -392,7 +392,7 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       skin.outerWidth = p.defaultSkinOuterWidth ?? 0.05;
       skin.outerColor = p.defaultSkinOuterColor ?? '#22d3ee';
       skin.outerAlpha = p.defaultSkinOuterAlpha ?? 1;
-      skin.judgeWidth = p.defaultSkinJudgeWidth ?? 0.05;
+      skin.judgeWidth = p.defaultSkinJudgeWidth ?? 0.02;
 
       let needRender = false;
       let timeSource: number;

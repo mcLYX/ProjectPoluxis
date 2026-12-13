@@ -10,6 +10,7 @@ import { setProgressScale } from '../utils/appHelpers';
 import { calcBadgeFromStats, getAllHighScores, getHighScore, submitScore } from '../utils/scoreStore';
 import { calculateRank } from '../utils/scoring';
 import { getEffectiveMods, isGoalFailed, isModsRanked, modsStore } from '../stores/modsStore';
+import { TUTORIAL_DEFINITION } from '../tutorial/tutorialDefinition';
 
 export interface UseGameplaySessionParams {
   gameState: 'menu' | 'playing' | 'paused' | 'editor';
@@ -194,12 +195,12 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
     if (gameState !== 'editor') {
 
       const holdForOutro = !immediate && songEndHoldRef?.current === true;
+      const hasWaitableAudio =
+        (hasCustomAudioRef.current && !!globalAudio.getActiveBuffer())
+        || globalAudio.hasFiniteSynthBgm();
       const shouldWaitForAudio = !immediate
         && !isPlayTestMode
-        && (holdForOutro
-          || (hasCustomAudioRef.current
-            && !!globalAudio.getActiveBuffer()
-            && globalAudio.isRunning()));
+        && (holdForOutro || (hasWaitableAudio && globalAudio.isRunning()));
       if (shouldWaitForAudio) {
         waitingForAudioRef.current = true;
         setWaitingForAudio(true);
@@ -267,6 +268,9 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
           bpm: currentChart.metadata.bpm,
         };
 
+        const isTutorialResult =
+          currentChart.metadata.title === TUTORIAL_DEFINITION.song.title
+          && currentChart.metadata.synthScoreId === TUTORIAL_DEFINITION.song.synthScoreId;
         const info: ResultInfo = {
           stats: statsRef.current,
           badge,
@@ -275,6 +279,7 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
           songId: currentSongInfo?.songId ?? null,
           diffName: currentSongInfo?.diffName ?? null,
           meta,
+          dynamicCoverId: isTutorialResult ? 'tutorial' : null,
           aborted: isIncomplete || undefined,
           mods: runMods,
         };

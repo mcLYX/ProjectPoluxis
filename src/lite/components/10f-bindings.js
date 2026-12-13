@@ -171,6 +171,27 @@
   applyI18n();
   highlightLang();
 
+  /* --- In-memory skin pack import (About pane, next to language) --- */
+  var skinImportBtn = document.getElementById('set-skin-import');
+  var skinImportInput = document.getElementById('skin-import-file');
+  if (skinImportBtn && skinImportInput && typeof LiteSkin !== 'undefined') {
+    skinImportBtn.onclick = function () { skinImportInput.click(); };
+    skinImportInput.onchange = function () {
+      var file = this.files && this.files[0];
+      if (!file) return;
+      skinImportBtn.disabled = true;
+      skinImportBtn.textContent = L('skinImporting');
+      LiteSkin.importZip(file, function (ok) {
+        skinImportBtn.disabled = false;
+        skinImportBtn.textContent = L(ok ? 'skinImportOk' : 'skinImportFail');
+        try { skinImportInput.value = ''; } catch (err) { /* old input implementations */ }
+        window.setTimeout(function () {
+          skinImportBtn.textContent = L('skinImport');
+        }, 1600);
+      });
+    };
+  }
+
   /* --- Keyboard shortcuts --- */
   document.addEventListener('keydown', function (e) {
     /* Escape / 'P' toggles pause during gameplay. Modals (settings/editor)

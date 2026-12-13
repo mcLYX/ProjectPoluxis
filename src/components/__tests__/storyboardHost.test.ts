@@ -20,7 +20,6 @@ import {
   sliceNotes,
   syncPointers,
 } from '../StoryboardHost';
-import { PRESET_VALUES } from '../../stores/qualityStore';
 import type { QualityState } from '../../stores/qualityStore';
 
 /** 最小谱面夹具（只填故事板关心的字段）。 */
@@ -156,7 +155,7 @@ describe('resolveStoryboardQuality', () => {
   const base: QualityState = {
     qualityMode: 'custom',
     customAntialias: true,
-    customBloom: true,
+    customNoteGlow: 0.55,
     customDynamicBackground: true,
     customDynamicLighting: true,
     customHitEffects: true,
@@ -164,9 +163,9 @@ describe('resolveStoryboardQuality', () => {
     maxFps: 60,
   };
 
-  it('预设档位回填有效值（standard 不开 bloom）', () => {
+  it('预设档位回填有效值（不再暴露 Bloom）', () => {
     const q = resolveStoryboardQuality({ ...base, qualityMode: 'standard' });
-    expect(q.bloom).toBe(PRESET_VALUES.standard.customBloom);
+    expect(q.bloom).toBe(false);
     expect(q.tier).toBe(1);
   });
 
@@ -181,7 +180,7 @@ describe('resolveStoryboardQuality', () => {
       resolveStoryboardQuality({
         ...base,
         qualityMode: 'custom',
-        customBloom: false,
+        customNoteGlow: 0,
         customDynamicBackground: false,
         customDynamicLighting: false,
         customAntialias: false,

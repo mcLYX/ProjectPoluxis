@@ -23,6 +23,15 @@
     var _projPos = { x: 0, y: 0 };
     applyLayerTransform(note.x, note.y, _projOffLite, _projPos);
     if (!projectInto(_projP2, _projPos.x, _projPos.y, 0, -1000)) return;
+    var _projAngle = (note.angle || 0) + _projOffLite.angle;
+    var projTex = (typeof LiteSkin !== 'undefined' && LiteSkin) ? LiteSkin.projection(note.type) : null;
+    if (projTex) {
+      var projSize = note.type === 'touch' ? TOUCH_SIZE : TAP_SIZE;
+      drawLiteSkinImage(projTex, _projP2.x, _projP2.y,
+        projSize * view.pxPerUnit * _projP2.scale * vScale,
+        color, po, _projAngle * Math.PI / 180);
+      return;
+    }
     ctx.save();
     ctx.globalAlpha = po;
     ctx.strokeStyle = color;
@@ -31,7 +40,6 @@
      * degrees, +angle = clockwise) so the player can read the orientation
      * before the note falls. */
     ctx.translate(_projP2.x, _projP2.y);
-    var _projAngle = (note.angle || 0) + _projOffLite.angle;
     if (_projAngle) ctx.rotate(_projAngle * Math.PI / 180);
     if (note.type === 'tap') {
       var sz = TAP_SIZE * view.pxPerUnit * _projP2.scale * vScale;
@@ -416,6 +424,10 @@
     var dur = game.lastNoteTime + 1.5;
     var pct = dur > 0 ? Math.max(0, Math.min(1, game.curTime / dur)) * 100 : 0;
     if (pct !== _hudPrev.pct) { _hudEl.fill.style.width = pct + '%'; _hudPrev.pct = pct; }
+    if (game.fastForwardActive && (game.firstNoteTime - game.curTime <= 2)) {
+      game.fastForwardActive = false;
+      if (fastForwardBtn) removeClass(fastForwardBtn, 'active');
+    }
   }
 
   /* Combo number + wireframe burst are drawn on canvas by drawCombo/drawComboBursts

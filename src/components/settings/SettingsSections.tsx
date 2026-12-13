@@ -277,7 +277,7 @@ export const DefaultSkinSection: React.FC<{
           setDefaultSkinOuterWidth(0.05);
           setDefaultSkinOuterColor('#22d3ee');
           setDefaultSkinOuterAlpha(1);
-          setDefaultSkinJudgeWidth(0.01);
+          setDefaultSkinJudgeWidth(0.02);
         }}
         className={
           compact

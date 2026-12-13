@@ -5,7 +5,7 @@ import type { PreparedNote } from '../../utils/chartRuntime';
 import type { SceneGroups } from './sceneGroups';
 import { expandRing, type RingPt } from '../../systems/geometry';
 import {
-  BLOOM_LAYER,
+  OUTLINE_BLOOM_LAYER,
   JUDGE_Z,
   SLIDE_RING_OUTER,
   SLIDE_SIZE,
@@ -132,7 +132,6 @@ export function createNoteMeshFactory(deps: NoteMeshFactoryDeps) {
           depthWrite: false,
         }),
       );
-      fill.layers.enable(BLOOM_LAYER);
       g.add(fill);
       return g;
     }
@@ -164,7 +163,6 @@ export function createNoteMeshFactory(deps: NoteMeshFactoryDeps) {
           depthWrite: false,
         }),
       );
-      fill.layers.enable(BLOOM_LAYER);
       g.add(fill);
       return g;
     }
@@ -207,7 +205,6 @@ export function createNoteMeshFactory(deps: NoteMeshFactoryDeps) {
           side: THREE.DoubleSide,
         }),
       );
-      mesh.layers.enable(BLOOM_LAYER);
       g.add(mesh);
       return g;
     }
@@ -288,7 +285,6 @@ export function createNoteMeshFactory(deps: NoteMeshFactoryDeps) {
         plane.scale.set(rec.size, rec.size, 1);
         plane.position.z = FILL_Z;
       }
-      plane.layers.enable(BLOOM_LAYER);
       group.add(plane);
       group.visible = false;
       groupsRef.current?.gameplay.add(group);
@@ -337,7 +333,8 @@ export function createNoteMeshFactory(deps: NoteMeshFactoryDeps) {
       mat.customProgramCacheKey = () => 'slide-pipe-far-fade';
       const geo = new THREE.BufferGeometry();
       const mesh = new THREE.Mesh(geo, mat);
-      mesh.layers.enable(BLOOM_LAYER);
+      /* 管道本身 opacity=0.28，进同一描边 Bloom 层后会自然更弱。 */
+      mesh.layers.enable(OUTLINE_BLOOM_LAYER);
       mesh.visible = false;
       const judgePlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), JUDGE_Z);
       const farPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), Number.NEGATIVE_INFINITY);

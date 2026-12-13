@@ -24,10 +24,10 @@ describe('qualityStore — WebGL2 能力锁', () => {
     expect(isQualityLockedLite()).toBe(true);
     expect(qualityStore.getSnapshot().qualityMode).toBe('lite');
 
-    qualityStore.set({ qualityMode: 'ultra', customBloom: true, maxFps: 30 });
+    qualityStore.set({ qualityMode: 'ultra', customNoteGlow: 0.9, maxFps: 30 });
     const s = qualityStore.getSnapshot();
     expect(s.qualityMode).toBe('lite');
-    expect(s.customBloom).toBe(false);
+    expect(s.customNoteGlow).toBe(0);
     expect(s.maxFps).toBe(30);
   });
 
@@ -57,14 +57,19 @@ describe('qualityStore — WebGL2 能力锁', () => {
 
   it('标准画质默认开启动态背景', async () => {
     vi.stubGlobal('window', { __POLUXIS_NO_WEBGL__: false });
-    const { qualityStore } = await import('../stores/qualityStore');
+    const { qualityStore, PRESET_VALUES } = await import('../stores/qualityStore');
     qualityStore.init();
 
     const s = qualityStore.getSnapshot();
     expect(s.qualityMode).toBe('standard');
     expect(s.customDynamicBackground).toBe(true);
     expect(s.customAntialias).toBe(false);
-    expect(s.customBloom).toBe(false);
+    expect(s.customNoteGlow).toBe(PRESET_VALUES.standard.customNoteGlow);
+    expect(PRESET_VALUES.lite.customNoteGlow).toBe(0);
+    expect(PRESET_VALUES.low.customNoteGlow).toBe(0);
+    expect(PRESET_VALUES.standard.customNoteGlow).toBe(0);
+    expect(PRESET_VALUES.high.customNoteGlow).toBe(0.25);
+    expect(PRESET_VALUES.ultra.customNoteGlow).toBe(0.25);
   });
 
   it('迁移旧 customParticles 持久化字段', async () => {

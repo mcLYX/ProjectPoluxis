@@ -31,8 +31,9 @@ import {
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface StorageSettingsProps {
-  selectedSkinId: string | null;
-  onSelectSkin: (id: string | null) => void;
+  /** 已启用皮肤 id 列表（清空自定义皮肤时要把被删掉的 id 一并剔除）。 */
+  enabledSkinIds: readonly string[];
+  onEnabledSkinIdsChange: (ids: string[]) => void;
 }
 
 type ConfirmState =
@@ -48,7 +49,7 @@ function collectAlbumSubtreeIds(album: StorageAlbumNode, albumIds: string[], son
   for (const sub of album.subAlbums) collectAlbumSubtreeIds(sub, albumIds, songIds);
 }
 
-export const StorageSettings: React.FC<StorageSettingsProps> = ({ selectedSkinId, onSelectSkin }) => {
+export const StorageSettings: React.FC<StorageSettingsProps> = ({ enabledSkinIds, onEnabledSkinIdsChange }) => {
   const { t } = useI18n();
   const [overview, setOverview] = useState<StorageOverview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -233,8 +234,9 @@ export const StorageSettings: React.FC<StorageSettingsProps> = ({ selectedSkinId
         );
       } else if (target.kind === 'skins') {
         const res = await clearAllCustomSkins();
-        if (selectedSkinId && res.deletedIds.includes(selectedSkinId)) {
-          onSelectSkin(null);
+        const remaining = enabledSkinIds.filter((id) => !res.deletedIds.includes(id));
+        if (remaining.length !== enabledSkinIds.length) {
+          onEnabledSkinIdsChange(remaining);
         }
         setFeedback(
           t('settings.storage.reclaimedMsg', {

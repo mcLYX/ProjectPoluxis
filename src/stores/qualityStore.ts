@@ -19,7 +19,8 @@ import { safeStorage } from '../utils/storage';
 export interface QualityState {
   qualityMode: QualityMode;
   customAntialias: boolean;
-  customBloom: boolean;
+  /** 0–1：仅增强音符描边和 Slide 管道的专属 Bloom。 */
+  customNoteGlow: number;
   customDynamicBackground: boolean;
   customDynamicLighting: boolean;
   customHitEffects: boolean;
@@ -40,18 +41,20 @@ export interface QualityState {
  */
 export type PresetCustom = {
   customAntialias: boolean;
-  customBloom: boolean;
+  customNoteGlow: number;
   customDynamicBackground: boolean;
   customDynamicLighting: boolean;
   customHitEffects: boolean;
   customRenderScale: number;
 };
+/* 泛光强度由 3D 描边/管道专属 Bloom 实现；Lite 走 2D Canvas，固定关闭。
+ * 仅 high / ultra 预设默认开启 25%，其余档位默认 0。 */
 export const PRESET_VALUES: Record<Exclude<QualityMode, 'custom'>, PresetCustom> = {
-  lite:     { customAntialias: false, customBloom: false, customDynamicBackground: false, customDynamicLighting: false, customHitEffects: false, customRenderScale: 1.0 },
-  low:      { customAntialias: false, customBloom: false, customDynamicBackground: false, customDynamicLighting: false, customHitEffects: false, customRenderScale: 0.75 },
-  standard: { customAntialias: false, customBloom: false, customDynamicBackground: true,  customDynamicLighting: false, customHitEffects: false, customRenderScale: 1.0 },
-  high:     { customAntialias: true,  customBloom: true,  customDynamicBackground: true,  customDynamicLighting: false, customHitEffects: false, customRenderScale: 1.0 },
-  ultra:    { customAntialias: true,  customBloom: true,  customDynamicBackground: true,  customDynamicLighting: true,  customHitEffects: true,  customRenderScale: 1.0 },
+  lite:     { customAntialias: false, customNoteGlow: 0,    customDynamicBackground: false, customDynamicLighting: false, customHitEffects: false, customRenderScale: 1.0 },
+  low:      { customAntialias: false, customNoteGlow: 0,    customDynamicBackground: false, customDynamicLighting: false, customHitEffects: false, customRenderScale: 0.75 },
+  standard: { customAntialias: false, customNoteGlow: 0,    customDynamicBackground: true,  customDynamicLighting: false, customHitEffects: false, customRenderScale: 1.0 },
+  high:     { customAntialias: true,  customNoteGlow: 0.25, customDynamicBackground: true,  customDynamicLighting: false, customHitEffects: false, customRenderScale: 1.0 },
+  ultra:    { customAntialias: true,  customNoteGlow: 0.25, customDynamicBackground: true,  customDynamicLighting: true,  customHitEffects: true,  customRenderScale: 1.0 },
 };
 
 const DEFAULT_QUALITY: QualityState = {
@@ -59,7 +62,7 @@ const DEFAULT_QUALITY: QualityState = {
   // 'standard' 预设保持一致即可（不依赖这些值生效）。
   qualityMode: 'standard',
   customAntialias: false,
-  customBloom: false,
+  customNoteGlow: 0,
   customDynamicBackground: true,
   customDynamicLighting: false,
   customHitEffects: false,
@@ -71,7 +74,7 @@ const DEFAULT_QUALITY: QualityState = {
 const QUALITY_KEYS: Array<keyof QualityState> = [
   'qualityMode',
   'customAntialias',
-  'customBloom',
+  'customNoteGlow',
   'customDynamicBackground',
   'customDynamicLighting',
   'customHitEffects',
@@ -96,7 +99,13 @@ function readPersisted(): Partial<QualityState> {
     const src = parsed as Record<string, unknown>;
     for (const k of QUALITY_KEYS) {
       const v = src[k];
-      if (typeof v === typeof DEFAULT_QUALITY[k]) (out as Record<string, unknown>)[k] = v;
+      if (typeof v !== typeof DEFAULT_QUALITY[k]) continue;
+      if (k === 'customNoteGlow') {
+        const n = Number(v);
+        (out as Record<string, unknown>)[k] = isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
+      } else {
+        (out as Record<string, unknown>)[k] = v;
+      }
     }
     // Migrate the old persisted `customParticles` key once. New writes use
     // `customDynamicBackground`; the old key is removed by writePersisted().
@@ -128,6 +137,7 @@ function writePersisted(s: QualityState): void {
     }
     for (const k of QUALITY_KEYS) base[k] = s[k];
     delete base.customParticles;
+    delete base.customBloom;
     safeStorage.setItem(SETTINGS_KEY, JSON.stringify(base));
   } catch {
     /* 配额 / 隐私模式：忽略，设置仅在本次会话内生效 */
@@ -207,7 +217,7 @@ export const qualityStore = {
       const p = PRESET_VALUES[next.qualityMode];
       if (p) {
         next.customAntialias = p.customAntialias;
-        next.customBloom = p.customBloom;
+        next.customNoteGlow = p.customNoteGlow;
         next.customDynamicBackground = p.customDynamicBackground;
         next.customDynamicLighting = p.customDynamicLighting;
         next.customHitEffects = p.customHitEffects;
@@ -247,8 +257,12 @@ export const qualityStore = {
           customRenderScale: typeof patch.customRenderScale === 'number'
             ? patch.customRenderScale
             : state.customRenderScale,
+          customNoteGlow: 0,
         }
       : patch;
+    if (typeof effective.customNoteGlow === 'number') {
+      effective.customNoteGlow = Math.max(0, Math.min(1, effective.customNoteGlow));
+    }
     let changed = false;
     const keys = Object.keys(effective) as (keyof QualityState)[];
     for (const k of keys) {

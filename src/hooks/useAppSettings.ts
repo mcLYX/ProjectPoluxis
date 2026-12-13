@@ -1,7 +1,12 @@
 import type * as THREE from 'three';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { globalAudio } from '../audio/AudioManager';
-import { getSkin, loadSkinImages, loadSkinTextures } from '../data/skinStore';
+import {
+  composeSkinAssets,
+  getEnabledSkinMetas,
+  loadComposedSkinImages,
+  loadComposedSkinTextures,
+} from '../data/skinComposer';
 import { getSettingSetter, useSetting } from '../stores/settingsStore';
 import type { SkinImageSet, SkinTextureSet } from '../types/game';
 
@@ -28,8 +33,8 @@ export function useAppSettings(gameState: 'menu' | 'playing' | 'paused' | 'edito
   const setMusicVolume = getSettingSetter('musicVolume');
   const effectVolume = useSetting('effectVolume');
   const setEffectVolume = getSettingSetter('effectVolume');
-  const selectedSkinId = useSetting('selectedSkinId');
-  const setSelectedSkinId = getSettingSetter('selectedSkinId');
+  const enabledSkinIds = useSetting('enabledSkinIds');
+  const setEnabledSkinIds = getSettingSetter('enabledSkinIds');
   const defaultSkinInnerEnabled = useSetting('defaultSkinInnerEnabled');
   const setDefaultSkinInnerEnabled = getSettingSetter('defaultSkinInnerEnabled');
   const defaultSkinOuterEnabled = useSetting('defaultSkinOuterEnabled');
@@ -55,26 +60,35 @@ export function useAppSettings(gameState: 'menu' | 'playing' | 'paused' | 'edito
   }, [fullSynthAudio]);
 
   const skinLoadRef = useRef<{ key: string; token: number; promise: Promise<void> }>({ key: '', token: 0, promise: Promise.resolve() });
+  /* 多皮肤优先级：enabledSkinIds 顺序即优先级（index 0 最高）。数组引用由
+   * settingsStore 保证「未变化即同一引用」，可直接作为 key 片段与依赖。 */
+  const enabledSkinKey = enabledSkinIds.join('|');
   const ensureSkinAssets = useCallback((lite: boolean): Promise<void> => {
-    const key = `${selectedSkinId ?? ''}|${lite ? '2d' : '3d'}`;
+    const key = `${enabledSkinKey}|${lite ? '2d' : '3d'}`;
     const cached = skinLoadRef.current;
     if (cached.key === key) return cached.promise;
     const token = cached.token + 1;
     const promise = (async () => {
-      if (!selectedSkinId) {
+      if (enabledSkinIds.length === 0) {
         setSkinTextures(null);
         setSkinImages(null);
+        // 空列表 = 无皮肤音效，回退内置 / 合成打击音。
+        globalAudio.setSkinSoundCandidates({});
         return;
       }
-      const meta = await getSkin(selectedSkinId);
+      // 按 ids 顺序读取（缺项的 id 已被过滤），再逐槽位合成贴图 + 音效候选。
+      const metas = await getEnabledSkinMetas(enabledSkinIds);
       if (token !== skinLoadRef.current.token) return;
+      const { maps, soundCandidates } = composeSkinAssets(metas);
+      // 音效候选整组交给 AudioManager：解码失败时由它继续尝试下一个候选。
+      globalAudio.setSkinSoundCandidates(soundCandidates);
       if (lite) {
-        const imgs = await loadSkinImages(meta);
+        const imgs = await loadComposedSkinImages(maps);
         if (token !== skinLoadRef.current.token) return;
         setSkinImages(imgs);
         setSkinTextures(null);
       } else {
-        const tex = await loadSkinTextures(meta);
+        const tex = await loadComposedSkinTextures(maps);
         if (token !== skinLoadRef.current.token) return;
         setSkinTextures(tex);
         setSkinImages(null);
@@ -82,7 +96,7 @@ export function useAppSettings(gameState: 'menu' | 'playing' | 'paused' | 'edito
     })();
     skinLoadRef.current = { key, token, promise };
     return promise;
-  }, [selectedSkinId]);
+  }, [enabledSkinKey, enabledSkinIds]);
 
   useEffect(() => {
     if (gameState === 'menu') return;
@@ -117,7 +131,7 @@ export function useAppSettings(gameState: 'menu' | 'playing' | 'paused' | 'edito
     noteSizeScale, setNoteSizeScale,
     musicVolume, setMusicVolume,
     effectVolume, setEffectVolume,
-    selectedSkinId, setSelectedSkinId,
+    enabledSkinIds, setEnabledSkinIds,
     skinTextures, skinImages, ensureSkinAssets,
     defaultSkinInnerEnabled, setDefaultSkinInnerEnabled,
     defaultSkinOuterEnabled, setDefaultSkinOuterEnabled,

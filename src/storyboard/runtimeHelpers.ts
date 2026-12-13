@@ -381,7 +381,8 @@ export function resolveStoryboardQuality(state: QualityState): StoryboardQuality
   const mode = state.qualityMode;
   const preset = mode === 'custom' ? undefined : PRESET_VALUES[mode];
   const antialias = preset ? preset.customAntialias : state.customAntialias;
-  const bloom = preset ? preset.customBloom : state.customBloom;
+  // 旧 Bloom 已被音符描边高光取代：故事板不应再拿到“全屏 bloom 可用”信号。
+  const bloom = false;
   const particles = preset ? preset.customDynamicBackground : state.customDynamicBackground;
   const lighting = preset ? preset.customDynamicLighting : state.customDynamicLighting;
   const hitEffects = preset ? preset.customHitEffects : state.customHitEffects;
@@ -390,7 +391,7 @@ export function resolveStoryboardQuality(state: QualityState): StoryboardQuality
   if (preset) {
     tier = mode === 'lite' || mode === 'low' ? 0 : mode === 'standard' ? 1 : 2;
   } else {
-    const score = (bloom ? 1 : 0) + (particles ? 1 : 0) + (lighting ? 1 : 0);
+    const score = (particles ? 1 : 0) + (lighting ? 1 : 0);
     tier = score >= 2 ? 2 : score === 1 || antialias ? 1 : 0;
   }
   return { mode, antialias, bloom, particles, lighting, hitEffects, renderScale, tier };
