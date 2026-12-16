@@ -43,7 +43,7 @@ import { exportChartJson } from './utils/chartParser';
 import { mergeCloudHighScores, type HighScoreMap } from './utils/scoreStore';
 import { getPlatform, hasPlatformIdentity } from './platform';
 import { usePlatform } from './platform/PlatformContext';
-import { installSeamlessFullscreen, requestFullscreenOnGameplayStart } from './utils/fullscreen';
+import { exitSeamlessFullscreen, installSeamlessFullscreen, requestFullscreenOnGameplayStart } from './utils/fullscreen';
 import { accountStore } from './stores/accountStore';
 import { globalAudio } from './audio/AudioManager';
 import { AnswerSoundScheduler, isAnswerSoundEnabled, useAnswerSound } from './utils/answerSound';
@@ -1021,6 +1021,7 @@ export function App() {
   const handleSongSelectOpenSettings = useCallback(() => setShowSettings(true), []);
   const handleCloseSettings = useCallback(() => setShowSettings(false), []);
   const handleSongSelectSwitchLite = useCallback(() => {
+    exitSeamlessFullscreen();
     window.location.href = 'lite/index.html';
   }, []);
 

@@ -38,7 +38,7 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
   const items = [
     { key: 'settings', label: t('songselect.settings'), icon: Sliders, action: onOpenSettings },
     { key: 'editor', label: t('songselect.edit'), icon: FileCode, action: onOpenEditor },
-    { key: 'lite', label: t('songselect.lite'), icon: Smartphone, action: onSwitchLite },
+    { key: 'lite', label: t('songselect.lite'), icon: Smartphone, action: onSwitchLite, noSeamlessFullscreen: true },
   ];
 
   return (

@@ -47,6 +47,13 @@ type FullscreenDocument = Document & {
   webkitFullscreenEnabled?: boolean;
 };
 
+function isFullscreenDisabledByQuery(): boolean {
+  if (typeof window === 'undefined' || !window.location) return false;
+  /* 部分浏览器会把根元素全屏误判成视频播放器并唤出原生控制条；
+   * 这类环境可直接用 ?nofullscreen=1 关闭，两版共用同一开关。 */
+  return /(?:^|[?&])nofullscreen=1(?:&|$)/i.test(window.location.search || '');
+}
+
 function getFullscreenElement(): Element | null {
   if (typeof document === 'undefined') return null;
   const doc = document as FullscreenDocument;
@@ -86,6 +93,7 @@ function requestFullscreenSafe(): void {
 
 export function isAutoFullscreenSupported(platformName: string): boolean {
   if (typeof document === 'undefined' || typeof window === 'undefined') return false;
+  if (isFullscreenDisabledByQuery()) return false;
   const doc = document as FullscreenDocument;
   const root = document.documentElement as FullscreenRootEl | null;
   const hasRequestFullscreen = Boolean(
@@ -131,11 +139,27 @@ export function isAutoFullscreenSupported(platformName: string): boolean {
 
 let _wasFullscreen = false;
 let _userDismissed = false;
+let _programmaticExit = false;
+
+/** 切换完整版/Lite 的手势不能再触发全屏（否则会和导航/退出竞争）。 */
+function isVersionSwitchTarget(target: EventTarget | null): boolean {
+  let el = target as HTMLElement | null;
+  while (el) {
+    if (el.nodeType === 1) {
+      if (el.id === 'btn-switch-full') return true;
+      if (typeof el.getAttribute === 'function' && el.getAttribute('data-no-seamless-fullscreen') === '1') {
+        return true;
+      }
+    }
+    el = el.parentNode as HTMLElement | null;
+  }
+  return false;
+}
 
 /**
  * 安装捕获阶段的无感全屏监听器。
- * - 用户在网页任意交互（pointerdown / click）时静默进入全屏；
- * - 若用户在前台主动退出全屏，则记录 `_userDismissed = true`，避免在菜单点击时反复打扰。
+ * - 菜单/任意用户交互首次静默进入全屏；用户主动退出后本次会话不再进入。
+ * - 切换版本的手势被单独排除，由版本切换处理器主动退出全屏后再导航。
  */
 export function installSeamlessFullscreen(platformName: string): () => void {
   if (!isAutoFullscreenSupported(platformName)) return () => {};
@@ -147,15 +171,22 @@ export function installSeamlessFullscreen(platformName: string): () => void {
     if (active) {
       _wasFullscreen = true;
       _userDismissed = false;
+      _programmaticExit = false;
     } else if (_wasFullscreen) {
       _wasFullscreen = false;
+      if (_programmaticExit) {
+        /* 切换版本属于程序主动退出，不算玩家拒绝全屏。 */
+        _programmaticExit = false;
+        return;
+      }
       if (document.visibilityState === 'visible') {
         _userDismissed = true;
       }
     }
   };
 
-  const onUserGesture = () => {
+  const onUserGesture = (e: Event) => {
+    if (isVersionSwitchTarget(e.target)) return;
     if (_userDismissed || getFullscreenElement()) return;
     requestFullscreenSafe();
   };
@@ -171,6 +202,35 @@ export function installSeamlessFullscreen(platformName: string): () => void {
     document.removeEventListener('pointerdown', onUserGesture, { capture: true });
     document.removeEventListener('click', onUserGesture, { capture: true });
   };
+}
+
+/** 返回菜单/切换版本时主动退出全屏，避免全屏态挡住页面导航。 */
+export function exitSeamlessFullscreen(): void {
+  if (typeof document === 'undefined' || !getFullscreenElement()) return;
+  _programmaticExit = true;
+  const doc = document as FullscreenDocument & {
+    exitFullscreen?: () => Promise<void> | void;
+    webkitExitFullscreen?: () => Promise<void> | void;
+    mozCancelFullScreen?: () => Promise<void> | void;
+    msExitFullscreen?: () => Promise<void> | void;
+  };
+  try {
+    const exit = doc.exitFullscreen || doc.webkitExitFullscreen || doc.mozCancelFullScreen || doc.msExitFullscreen;
+    if (typeof exit !== 'function') {
+      _programmaticExit = false;
+      return;
+    }
+    const res = exit.call(doc);
+    if (res && typeof (res as Promise<void>).catch === 'function') {
+      (res as Promise<void>).catch(() => { _programmaticExit = false; });
+    }
+  } catch {
+    _programmaticExit = false;
+  }
+  /* 浏览器不发 fullscreenchange 时也要清标记，避免影响下一次打歌。 */
+  if (typeof window !== 'undefined') {
+    window.setTimeout(() => { _programmaticExit = false; }, 1000);
+  }
 }
 
 /**

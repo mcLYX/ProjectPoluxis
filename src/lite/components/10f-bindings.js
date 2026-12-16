@@ -28,7 +28,11 @@
   /* Album nav (top-left): back pops one nesting level, home returns to root. */
   document.getElementById('btn-nav-back').onclick = goBack;
   document.getElementById('btn-nav-home').onclick = goToRoot;
-  document.getElementById('btn-switch-full').onclick = function () { window.location.href = '../index.html'; };
+  document.getElementById('btn-switch-full').onclick = function () {
+    /* 切换版本前主动退出全屏，避免浏览器把导航留在全屏/视频播放器态。 */
+    exitSeamlessFullscreen();
+    window.location.href = '../index.html';
+  };
   var pauseBtn = document.getElementById('btn-pause');
   if (pauseBtn) pauseBtn.onclick = pauseGame;
   document.getElementById('btn-resume').onclick = resumeGame;

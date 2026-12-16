@@ -18,6 +18,10 @@ const liteFeedbackSrc = read('src/lite/components/09b-feedback.js');
 const liteInputSrc = read('src/lite/components/09e-input.js');
 const liteRenderLoopSrc = read('src/lite/components/09c-render-loop.js');
 const liteBaseCssSrc = read('src/lite/styles/base.css');
+const liteInitSrc = read('src/lite/components/11-init.js');
+const liteGameplayFlowSrc = read('src/lite/components/10b-gameplay-flow.js');
+const liteBindingsSrc = read('src/lite/components/10f-bindings.js');
+const fullscreenSrc = read('src/utils/fullscreen.ts');
 const full2dSrc = read('src/components/GameCanvas2D.tsx');
 const full2dJudgeBarSrc = read('src/renderers/canvas2d/drawHudAndJudgeBar.ts');
 
@@ -117,5 +121,29 @@ describe('Lite 皮肤导入结构', () => {
     expect(liteRenderLoopSrc).not.toContain('var np = project(');
     expect(liteFeedbackSrc).toContain('_comboCache');
     expect(liteFeedbackSrc).toContain('getTimingBarCache(Math.max(1, Math.round(w * view.dpr)))');
+  });
+});
+
+describe('Lite 无感全屏', () => {
+  it('复用完整版 fullscreen 工具而非另写一份判定', () => {
+    expect(buildSrc).toContain("'utils/fullscreen.ts'");
+    expect(buildSrc).toContain("f === 'utils/fullscreen.ts'");
+    expect(buildSrc).toContain('window.__LITE_PLATFORM__');
+    expect(fullscreenSrc).toContain('export function installSeamlessFullscreen');
+    expect(fullscreenSrc).toContain('export function requestFullscreenOnGameplayStart');
+    expect(fullscreenSrc).toContain('if (_userDismissed || getFullscreenElement()) return;');
+  });
+
+  it('启动安装监听器，开始/继续游戏在手势栈内恢复', () => {
+    expect(liteInitSrc).toContain('installSeamlessFullscreen(window.__LITE_PLATFORM__ || \'web\')');
+    const requests = liteGameplayFlowSrc.match(/requestFullscreenOnGameplayStart\(window\.__LITE_PLATFORM__ \|\| 'web'\)/g) || [];
+    expect(requests).toHaveLength(2);
+    expect(liteGameplayFlowSrc).toMatch(/function startGame\(\)[\s\S]*?requestFullscreenOnGameplayStart/);
+    expect(liteGameplayFlowSrc).toMatch(/function resumeGame\(\)[\s\S]*?requestFullscreenOnGameplayStart/);
+  });
+
+  it('切换完整版前主动退出全屏，且该手势不再触发自动全屏', () => {
+    expect(liteBindingsSrc).toMatch(/btn-switch-full[\s\S]*?exitSeamlessFullscreen\(\)[\s\S]*?window\.location\.href = '\.\.\/index\.html'/);
+    expect(fullscreenSrc).toContain("el.id === 'btn-switch-full'");
   });
 });

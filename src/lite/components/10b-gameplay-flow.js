@@ -14,6 +14,9 @@
   function startGame() {
     if (!selectedKey) return;
 
+    /* 仍在点击/按键手势栈内：若玩家此前主动退过全屏，这里重新拉回。 */
+    requestFullscreenOnGameplayStart(window.__LITE_PLATFORM__ || 'web');
+
     var session = ++startSession;
     function stale() { return session !== startSession; }
 
@@ -201,6 +204,7 @@
   }
   function resumeGame() {
     if (game.state !== STATE.PAUSED) return;
+    requestFullscreenOnGameplayStart(window.__LITE_PLATFORM__ || 'web');
     /* pauseTime came from getCurrentTime() and play() takes the same
      * chart-time coordinate, so it round-trips as-is. */
     audio.play(audio.pauseTime);

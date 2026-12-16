@@ -123,6 +123,8 @@ const SHARED_FILES = [
   'shared/perspective2d.ts',
   'shared/colors.ts',
   'shared/timingBarMath.ts',
+  /* 与完整版共用同一份无感全屏判定/监听器实现；Lite 侧只注入平台标记并调用。 */
+  'utils/fullscreen.ts',
   'formats/expression.ts',
   'formats/lc1.ts',
   'formats/lms1.ts',
@@ -130,11 +132,22 @@ const SHARED_FILES = [
 ];
 let sharedFragment = '';
 for (const f of SHARED_FILES) {
-  const res = await transform(fs.readFileSync(path.join(root, 'src', f), 'utf8'), {
-    loader: 'ts',
-    target: ['es5'],
-  });
-  let frag = res.code.replace(/export\s+/g, '');
+  const raw = fs.readFileSync(path.join(root, 'src', f), 'utf8');
+  let frag;
+  if (f === 'utils/fullscreen.ts') {
+    /* 完整版 TS（const / ?? / ?.）不能由 esbuild 降到 ES5；先剥 export，
+     * 再和 NeonSynth 片段一样交给 TS emitter，保持两版共用同一份实现。 */
+    frag = ts.transpileModule(raw.replace(/export\s+/g, ''), {
+      compilerOptions: {
+        target: ts.ScriptTarget.ES5,
+        module: ts.ModuleKind.None,
+        removeComments: true,
+      },
+    }).outputText;
+  } else {
+    const res = await transform(raw, { loader: 'ts', target: ['es5'] });
+    frag = res.code.replace(/export\s+/g, '');
+  }
   /* Format modules use ES imports in the full app; in the shared Lite scope
    * they are already concatenated in dependency order. */
   if (f.indexOf('formats/') === 0) frag = frag.replace(/^\s*import[^;]*;\s*$/gm, '');
@@ -205,8 +218,10 @@ const liteMeta = {
   esbuild: depVersions.esbuild || '',
   typescript: depVersions.typescript || '',
 };
+const litePlatform = (process.env.VITE_PLATFORM === 'toy' || argv.includes('--no-editor')) ? 'toy' : 'web';
 const chartFragment =
   'window.__LITE_META__=' + JSON.stringify(liteMeta) + ';\n' +
+  'window.__LITE_PLATFORM__=' + JSON.stringify(litePlatform) + ';\n' +
   'window.__LITE_CHART_TEXT__=' + jsString(chartText) + ';\n' +
   'window.LiteChartData=decodeLc1(window.__LITE_CHART_TEXT__);\n' +
   'window.LiteTutorialChart=' + jsString(tutorialChart) + ';\n' +

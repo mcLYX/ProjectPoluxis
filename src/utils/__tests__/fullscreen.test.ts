@@ -59,6 +59,25 @@ describe('detectChromeAutoFullscreenEligible', () => {
     expect(source).not.toContain('requestFullscreenOnGameplayStart(platformName: string): void {\n  if (!isAutoFullscreenSupported(platformName)) return;\n  _userDismissed = false;');
   });
 
+  it('keeps one-shot menu fullscreen but closes it before version switches', () => {
+    const source = readFileSync(new URL('../fullscreen.ts', import.meta.url), 'utf8')
+      .replace(/\r\n/g, '\n');
+    const app = readFileSync(new URL('../../App.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    const accountMenu = readFileSync(new URL('../../components/AccountMenu.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    const dropdown = readFileSync(new URL('../../components/GlassDropdown.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+
+    expect(source).toContain("document.addEventListener('pointerdown', onUserGesture");
+    expect(source).toContain("document.addEventListener('click', onUserGesture");
+    expect(source).toContain("if (_userDismissed || getFullscreenElement()) return;");
+    expect(source).toContain('nofullscreen=1');
+    expect(source).toContain('export function exitSeamlessFullscreen');
+    expect(source).toContain("el.id === 'btn-switch-full'");
+    expect(source).toContain("getAttribute('data-no-seamless-fullscreen') === '1'");
+    expect(app).toMatch(/handleSongSelectSwitchLite[\s\S]*?exitSeamlessFullscreen\(\)[\s\S]*?window\.location\.href/);
+    expect(accountMenu).toContain('noSeamlessFullscreen: true');
+    expect(dropdown).toContain("'data-no-seamless-fullscreen': '1'");
+  });
+
   it('skips PWA standalone, Capacitor native, Toy platform, Firefox, and iOS Safari', () => {
     const androidChrome = {
       ...base,
