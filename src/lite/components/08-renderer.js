@@ -1,16 +1,22 @@
 /* === 5. Renderer — full perspective projection (mirrors Three.js camera) === */
   var canvas = document.getElementById('game-canvas');
-  /* 拿不到 2d context 时不要在加载阶段抛错（否则整页白屏，菜单也一起废掉） */
-  var ctx = (canvas && canvas.getContext) ? canvas.getContext('2d') : null;
+  /* 拿不到 2d context 时不要在加载阶段抛错（否则整页白屏，菜单也一起废掉）。
+   * 与完整版 GameCanvas2D 对齐：不透明画布跳过整屏 alpha 合成，desynchronized
+   * 走低延迟提交；?nodesync=1 保留给不支持该选项的设备兜底。 */
+  var _liteDesyncDisabled = false;
+  try { _liteDesyncDisabled = /[?&]nodesync=1/.test(window.location.search || ''); } catch (eSearch) {}
+  var ctx = null;
+  if (canvas && canvas.getContext) {
+    try {
+      ctx = canvas.getContext('2d', {
+        alpha: false,
+        desynchronized: !_liteDesyncDisabled
+      });
+    } catch (eCtx) { ctx = null; }
+    if (!ctx) ctx = canvas.getContext('2d');
+  }
   if (ctx) {
     ctx.imageSmoothingEnabled = false;
-    /* Safari 419's canvas predates the text API. Keep rendering alive; only
-     * canvas-drawn feedback text disappears, while all DOM HUD text remains. */
-    if (typeof ctx.fillText !== 'function') ctx.fillText = function () {};
-    if (typeof ctx.strokeText !== 'function') ctx.strokeText = function () {};
-    if (typeof ctx.measureText !== 'function') {
-      ctx.measureText = function () { return { width: 0 }; };
-    }
   }
   var view = { w: 0, h: 0, aspect: 1, cd: 4.96, dpr: 1, pxPerUnit: 0 };
 
@@ -25,6 +31,10 @@
     var rs = (typeof settings !== 'undefined' && settings) ? parseFloat(settings.renderScale) : 1;
     if (!isFinite(rs) || rs <= 0) rs = 1;
     view.dpr = Math.max(0.25, Math.min(2, rs));
+    /* renderScale 相对 CSS 逻辑像素；真实采样比 = view.dpr / devicePixelRatio。
+     * 只有 backing store 比物理像素更密时才让浏览器平滑缩小，其余保持最近邻。 */
+    var screenDpr = (typeof window !== 'undefined' && window.devicePixelRatio) ? window.devicePixelRatio : 1;
+    canvas.style.imageRendering = view.dpr > screenDpr ? 'auto' : 'pixelated';
     view.w = w; view.h = h; view.aspect = w / h;
     view.cd = fitCameraDistance(view.aspect);
     view.pxPerUnit = h / (2 * TAN_HALF_FOV * view.cd); /* world→px at z=0 */
@@ -87,15 +97,58 @@
 
   /* Draw a tap note (square outline + 0.94 filled plane). Mirrors mkTap. */
   function drawTap(p, color, vScale, angle) {
-    drawTap2D(ctx, p, color, view.pxPerUnit * p.scale * vScale, TAP_SIZE, angle ? (angle * Math.PI / 180) : 0, p.alpha);
+    var a = angle ? (angle * Math.PI / 180) : 0;
+    var scale = view.pxPerUnit * p.scale * vScale;
+    var tex = liteSkinImage('tap');
+    if (tex) { drawLiteSkinImage(tex, p.x, p.y, TAP_SIZE * scale, color, p.alpha, a); return; }
+    drawTap2D(ctx, p, color, scale, TAP_SIZE, a, p.alpha);
   }
   /* Draw a touch note (filled disc + outline). Mirrors mkTouch (32 seg). */
   function drawTouch(p, color, vScale) {
-    drawTouch2D(ctx, p, color, view.pxPerUnit * p.scale * vScale, TOUCH_SIZE, p.alpha);
+    var tex = liteSkinImage('touch');
+    var scale = view.pxPerUnit * p.scale * vScale;
+    if (tex) { drawLiteSkinImage(tex, p.x, p.y, TOUCH_SIZE * scale, color, p.alpha, 0); return; }
+    drawTouch2D(ctx, p, color, scale, TOUCH_SIZE, p.alpha);
   }
   /* Draw a slide node (45° diamond)：与完整版 slide 菱形节点同形。 */
   function drawSlideNode(p, color, vScale, isHead, angle) {
-    drawSlideNode2D(ctx, p, color, view.pxPerUnit * p.scale * vScale, SLIDE_HALF, isHead, angle ? (angle * Math.PI / 180) : 0, p.alpha);
+    var tex = liteSkinImage('slide');
+    var scale = view.pxPerUnit * p.scale * vScale;
+    if (tex) { drawLiteSkinImage(tex, p.x, p.y, TAP_SIZE * scale, color, p.alpha, 0); return; }
+    drawSlideNode2D(ctx, p, color, scale, SLIDE_HALF, isHead, angle ? (angle * Math.PI / 180) : 0, p.alpha);
+  }
+  /* 内存皮肤贴图着色：与完整版 GameCanvas2D 的 tintCache 同构，但 Lite 必须
+   * 保持 ES3 友好，因此缓存挂在图片对象上，不用 WeakMap。 */
+  function liteTintedImage(src, color) {
+    if (!src.__liteSkinTint) src.__liteSkinTint = { color: '', canvas: null };
+    var cache = src.__liteSkinTint;
+    if (cache.canvas && cache.color === color) return cache.canvas;
+    var cv = document.createElement('canvas');
+    cv.width = 128; cv.height = 128;
+    var c = cv.getContext('2d');
+    if (c) {
+      c.imageSmoothingEnabled = false;
+      c.drawImage(src, 0, 0, 128, 128);
+      c.globalCompositeOperation = 'multiply';
+      c.fillStyle = color;
+      c.fillRect(0, 0, 128, 128);
+      c.globalCompositeOperation = 'destination-in';
+      c.drawImage(src, 0, 0, 128, 128);
+    }
+    cache.color = color; cache.canvas = cv;
+    return cv;
+  }
+  function drawLiteSkinImage(src, cx, cy, sizePx, color, alpha, angle) {
+    if (!src || sizePx < 2) return;
+    ctx.save();
+    ctx.translate(cx, cy);
+    if (angle) ctx.rotate(angle);
+    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+    ctx.drawImage(liteTintedImage(src, color), -sizePx / 2, -sizePx / 2, sizePx, sizePx);
+    ctx.restore();
+  }
+  function liteSkinImage(slot) {
+    return (typeof LiteSkin !== 'undefined' && LiteSkin) ? LiteSkin.image(slot) : null;
   }
   var _pipeBuf = { hw: [], lx: [], ly: [], rx: [], ry: [] };
   function drawPipeCurve(samples, color, brightness, vScale) {
@@ -111,7 +164,6 @@
     projectInto(_planePts[2],  PLANE_HALF_X,  PLANE_HALF_Y, 0, -1000);
     projectInto(_planePts[3], -PLANE_HALF_X,  PLANE_HALF_Y, 0, -1000);
     if (!ok) return;
-    ctx.save();
     ctx.globalAlpha = 0.4;
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 2;
@@ -120,25 +172,24 @@
     for (var i = 1; i < 4; i++) ctx.lineTo(_planePts[i].x, _planePts[i].y);
     ctx.closePath();
     ctx.stroke();
-    ctx.restore();
+    ctx.globalAlpha = 1;
   }
   /* Tunnel: 4 perspective lines from far (z=-spawnLimit) converging to plane corners. */
   function drawTunnel(spawnLimit) {
     var farZ = spawnLimit;
-    ctx.save();
     ctx.globalAlpha = 0.18;
     ctx.strokeStyle = Theme.accent(); /* 与完整版隧道线同色（accentColor） */
     ctx.lineWidth = 1;
+    ctx.beginPath();
     for (var i = 0; i < 4; i++) {
       var okN = projectInto(_p2a, _tunnelCorners[i][0], _tunnelCorners[i][1], 0, -1000);
       var okF = projectInto(_p2b, _tunnelCorners[i][0], _tunnelCorners[i][1], farZ, -100000);
       if (!okN || !okF) continue;
-      ctx.beginPath();
       ctx.moveTo(_p2b.x, _p2b.y);
       ctx.lineTo(_p2a.x, _p2a.y);
-      ctx.stroke();
     }
-    ctx.restore();
+    ctx.stroke();
+    ctx.globalAlpha = 1;
   }
   /* 背景渐变：使用 game.bgStart / game.bgEnd 这一「当前背景」可变状态，
    * 使 bg_change 事件能在游戏过程中实时切换渐变（与完整版行为一致）。

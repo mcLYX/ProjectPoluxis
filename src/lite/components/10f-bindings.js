@@ -28,7 +28,11 @@
   /* Album nav (top-left): back pops one nesting level, home returns to root. */
   document.getElementById('btn-nav-back').onclick = goBack;
   document.getElementById('btn-nav-home').onclick = goToRoot;
-  document.getElementById('btn-switch-full').onclick = function () { window.location.href = '../index.html'; };
+  document.getElementById('btn-switch-full').onclick = function () {
+    /* 切换版本前主动退出全屏，避免浏览器把导航留在全屏/视频播放器态。 */
+    exitSeamlessFullscreen();
+    window.location.href = '../index.html';
+  };
   var pauseBtn = document.getElementById('btn-pause');
   if (pauseBtn) pauseBtn.onclick = pauseGame;
   document.getElementById('btn-resume').onclick = resumeGame;
@@ -54,12 +58,14 @@
     if (!url) url = defaultServerBaseUrl(); /* 留空 = 默认 */
     connectServer(url);
   };
+/* LITE_UGC_BEGIN */
   var btnEditor = document.getElementById('btn-editor');
   var btnEditorClose = document.getElementById('btn-editor-close');
   var btnEditorStart = document.getElementById('btn-editor-start');
   if (btnEditor) btnEditor.onclick = openEditor;
   if (btnEditorClose) btnEditorClose.onclick = closeEditor;
   if (btnEditorStart) btnEditorStart.onclick = startFromEditor;
+/* LITE_UGC_END */
 
   /* Android 2.3 的 WebKit 只支持整页触摸滚动，overflow 容器拖不动。
    * 只在 legacy 下补拖拽（否则和原生滚动打架），且只在真的滚动时才 preventDefault。 */
@@ -164,6 +170,7 @@
       setLang(this.getAttribute('data-lang'));
       applyI18n();
       highlightLang();
+      renderLiteAbout();
       /* Cards are built by JS, so [data-i18n] alone can't re-localize them. */
       buildMenu();
     };
@@ -171,15 +178,44 @@
   applyI18n();
   highlightLang();
 
+/* LITE_UGC_BEGIN */
+  /* --- In-memory skin pack import (About pane, next to language) --- */
+  var skinImportBtn = document.getElementById('set-skin-import');
+  var skinImportInput = document.getElementById('skin-import-file');
+  if (skinImportBtn && skinImportInput && typeof LiteSkin !== 'undefined') {
+    skinImportBtn.onclick = function () { skinImportInput.click(); };
+    skinImportInput.onchange = function () {
+      var file = this.files && this.files[0];
+      if (!file) return;
+      skinImportBtn.disabled = true;
+      skinImportBtn.textContent = L('skinImporting');
+      LiteSkin.importZip(file, function (ok) {
+        skinImportBtn.disabled = false;
+        skinImportBtn.textContent = L(ok ? 'skinImportOk' : 'skinImportFail');
+        try { skinImportInput.value = ''; } catch (err) { /* old input implementations */ }
+        window.setTimeout(function () {
+          skinImportBtn.textContent = L('skinImport');
+        }, 1600);
+      });
+    };
+  }
+/* LITE_UGC_END */
+
   /* --- Keyboard shortcuts --- */
   document.addEventListener('keydown', function (e) {
     /* Escape / 'P' toggles pause during gameplay. Modals (settings/editor)
      * swallow Escape themselves via their close buttons, so only act when no
      * modal is active. Enter starts a game from the menu. */
-    var modalActive = hasClass(settingsModal, 'active') || hasClass(editorModal, 'active');
+    var modalActive = hasClass(settingsModal, 'active');
+/* LITE_UGC_BEGIN */
+    modalActive = modalActive || hasClass(editorModal, 'active');
+/* LITE_UGC_END */
     if (modalActive) {
       if (e.key === 'Escape' || e.keyCode === 27) {
-        closeSettings(); closeEditor();
+        closeSettings();
+/* LITE_UGC_BEGIN */
+        closeEditor();
+/* LITE_UGC_END */
       }
       return;
     }
@@ -193,7 +229,7 @@
   });
 
   /* === 8. Demo charts ===
-   * Provided by the inlined shared module src/shared/demoCharts.ts (single source
-   * of truth, also used by the full app — including the "event-showcase" chart
-   * that used to be missing here). Do NOT keep a copy in this file. */
+   * Provided by the inlined DEMO_CHARTS override in 06a-neonsynth.js: the
+   * 3 decoded NeonSynth charts plus the generated Tutorial chart. Do NOT keep
+   * a copy in this file. */
 

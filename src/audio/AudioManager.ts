@@ -1,10 +1,16 @@
-import { NoteType } from '../types/game';
+import { NoteType, type HitSoundSlot } from '../types/game';
+import type { SkinSoundCandidates } from '../data/skinComposer';
 import { clamp } from '../utils/math';
 import { readBodyWithProgress } from '../utils/bodyProgress';
 import type { StoryboardMasterEffect } from '../types/storyboard';
 import { Soundbank } from './neonsynth/soundbank';
-import { compileScore, ScoreReader, type ScoreFile } from './neonsynth/reader/ScoreReader';
+import { getCompiledScore, ScoreReader, type ScoreFile } from './neonsynth/reader/ScoreReader';
 import { getCalibrationScore, getFallbackScore, getScoreByIdOrTitle } from './neonsynth/scoreCatalog';
+import { decodeLms1Score, isLms1Bytes, isLms1File } from '../utils/formatImport';
+import { getSkinSoundBlob } from '../data/skinStore';
+import { renderHitSfx } from './hitSfxSynth';
+import { triggerHitVoice } from './neonsynth/soundbank/hitVoices';
+import { isInputDebugEnabled, logInputDebug } from '../utils/inputDebug';
 
 /** 主输出总效果的旁路默认值（= "什么都不做"）。 */
 export const MASTER_EFFECT_RESET: Required<StoryboardMasterEffect> = {
@@ -18,6 +24,9 @@ export const MASTER_EFFECT_RESET: Required<StoryboardMasterEffect> = {
 const MIN_HZ = 20;
 /** 频率上限：20kHz ≈ 无滤波（Nyquist 附近再高也没有可听的差别）。 */
 const MAX_HZ = 20000;
+
+/** 打击音槽位：tap / touch / slide。ui 点击音不属于皮肤音效范围（永远用内置 plink）。 */
+const HIT_SLOTS: readonly HitSoundSlot[] = ['tap', 'touch', 'slide'];
 
 /**
  * 纯函数（便于单测）：把故事板给的主输出效果裁剪到安全范围。
@@ -85,6 +94,7 @@ export class AudioManager {
    *  不接入 destination —— 纯观测，不改变任何音频路由与音量。 */
   private analyser: AnalyserNode | null = null;
   private spectrumBuf: Uint8Array | null = null;
+  private readonly spectrumOut = { bass: 0, mid: 0, treble: 0, level: 0 };
   private musicVolume: number = 0.8;
   private effectVolume: number = 0.5;
 
@@ -101,12 +111,50 @@ export class AudioManager {
   // chartWallMs = 墙钟上 audio time 0 的时刻（play/seek/setPlaybackRate 重锚）。
   private compatMode: boolean = false;
   private chartWallMs: number = 0;
+  /* 编辑器预览：音频播完后继续走静音谱面时间，并允许拖回音频区间重新出声。 */
+  private editorSilentTail: boolean = false;
+  /** 开启/关闭编辑器预览静音尾段（仅 editor 模式为 true）。 */
+  public setEditorSilentTail(enabled: boolean): void {
+    if (!enabled && this.editorSilentTail && this.isPlaying && !this.bgmSource) {
+      this.pauseTime = this.getCurrentTime();
+      this.stop();
+    }
+    this.editorSilentTail = enabled;
+  }
   /** 开启/关闭兼容模式（外部设置项驱动）。 */
   public setCompatMode(enabled: boolean): void {
     this.compatMode = enabled;
   }
   public isCompatMode(): boolean {
     return this.compatMode;
+  }
+  /** 调试：仅 ?inputDebug=1 时记录音频状态转换，便于定位编辑器预览卡住。 */
+  private logAudio(kind: string, extra: Record<string, unknown> = {}): void {
+    if (!isInputDebugEnabled()) return;
+    logInputDebug('audio-' + kind, {
+      ctxState: this.ctx ? this.ctx.state : null,
+      ctxTime: this.ctx ? this.ctx.currentTime : null,
+      isPlaying: this.isPlaying,
+      pauseTime: this.pauseTime,
+      chartTime: this.getCurrentTime(),
+      compatMode: this.compatMode,
+      rate: this.playbackRate,
+      hasUploaded: this.hasUploadedAudio,
+      forceSynth: this.forceSynth,
+      bufferDuration: this.bgmBuffer ? this.bgmBuffer.duration : null,
+      hasBgmSource: !!this.bgmSource,
+      ...extra,
+    });
+  }
+  private audioCallStack(): string {
+    try {
+      return (new Error().stack || '').split('\n').slice(2, 6).join(' <- ');
+    } catch {
+      return '';
+    }
+  }
+  public getAudioContextState(): string | null {
+    return this.ctx ? this.ctx.state : null;
   }
 
   /** 返回当前已加载的非合成器 BGM AudioBuffer（无真实音频时返回 null）。 */
@@ -121,6 +169,7 @@ export class AudioManager {
   private synthScoreDuration: number = 0;
   private synthQuality: 'chiptune' | 'full' = 'chiptune';
   private synthFadeTimers: number[] = [];
+  private synthEndTimer: number | null = null;
   /** Editor-only playback rate multiplier (0.25x / 0.5x / 1x / 2x). 1 = normal.
    *  Applied directly to the AudioBufferSource (so the pitch shifts with speed —
    *  acceptable for a chart-making aid). The game clock (getCurrentTime) is also
@@ -138,20 +187,39 @@ export class AudioManager {
    *  仅按 URL 作键，文件上传走一次性路径不进缓存。上限防止长会话/多谱面累积。
    *  注意：AudioBuffer 无 close() 方法，淘汰时只需从 Map 移除引用交由 GC 回收。 */
   private bufferCache = new Map<string, AudioBuffer>();
+  private scoreCache = new Map<string, ScoreFile>();
+  private inFlightUrlLoads = new Map<string, Promise<AudioBuffer>>();
   private static readonly BUFFER_CACHE_MAX = 4;
   /** 当前活动 BGM 缓冲（bgmBuffer）对应的音频 URL。null = 合成器曲目 / 上传文件 /
    *  尚未加载。调用方（如选歌界面）用它判断"活动缓冲是否就是目标曲目"，
    *  避免上一首残留的缓冲被误认为已就绪。 */
   private activeUrl: string | null = null;
 
-  /** Hit sound buffers keyed by note type — packaged sounds are loaded from
-   *  /sounds/ (ogg → mp3 → m4a → wav) in loadBuiltinSounds() during init().
-   *  If no variant loads, preRenderHitSounds() synthesises a reasonable
-   *  procedural equivalent so we never fall silent. */
+  /** 内置（WebAudio 合成）兜底打击音：`preRenderHitSounds()` 用 NeonSynth 的
+   *  tap / touch / slide 配方离线烘出，**永远不会**被皮肤音效覆盖 —— 皮肤解包
+   *  失败 / 解码失败时它就是这一槽位的最终答案。
+   *  （音效不再来自 /sounds：内置合成 + 可选皮肤包是仅有的两个来源。） */
+  private builtinHitBuffers: Partial<Record<HitSoundSlot, AudioBuffer>> = {};
+  /** 皮肤包解码成功的 buffer：存在则覆盖同槽位的内置兜底。 */
+  private skinHitBuffers: Partial<Record<HitSoundSlot, AudioBuffer>> = {};
+  /** **当前生效**的打击音 buffer —— `playHitSound()` 只读这里。
+   *  逐槽位取值：`skinHitBuffers[slot] ?? builtinHitBuffers[slot]`（见
+   *  `syncEffectiveHitBuffer`）。空槽位 = 连合成兜底都还没烘好，此时
+   *  `playHitSound()` 走实时 `triggerHitVoice` 兜底。 */
   private hitSoundBuffers: Partial<Record<NoteType, AudioBuffer>> = {};
-  /** ui sound for DOM button/card clicks. Same load / fallback strategy. */
+  /** UI 点击音：hitVoices 的 1240/1860Hz plink，从不从 /sounds 加载，
+   *  也不接受皮肤覆盖（皮肤只提供 tap/touch/slide）。 */
   private uiSoundBuffer: AudioBuffer | null = null;
-
+  /** 皮肤音效候选（每槽位按皮肤优先级排列的 `idb://` 引用）。
+   *  允许在 `init()` 之前设置：ctx 就绪后由 `init()` 统一应用。 */
+  private skinSoundCandidates: SkinSoundCandidates = {};
+  /** 解码成功的皮肤 buffer，按 `idb://` ref 缓存 —— 来回切皮肤不必重复
+   *  `decodeAudioData`。与 BGM 缓存同样的上限语义：超限只移除 Map 引用
+   *  （AudioBuffer 没有 close()，交给 GC）。 */
+  private skinSoundBufferCache = new Map<string, AudioBuffer>();
+  private static readonly SKIN_SOUND_CACHE_MAX = 8;
+  /** 候选版本号：快速连续切换皮肤时只让最后一次候选写入生效 buffer。 */
+  private skinSoundToken = 0;
   public init() {
     if (!this.ctx) {
       const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -189,14 +257,12 @@ export class AudioManager {
         this.analyser = null;
       }
 
-      // Try to load the packaged hit sounds (tap/touch/slide/ui, 4 formats each). If
-      // fetch/decode fails (file:// mode, old browser, CORS, etc.), fall back
-      // to procedural pre-rendered equivalents so that gameplay never goes
-      // silent. Fetch is async; in the rare race where a note lands before
-      // the buffers are ready, playHitSound plays the procedural fallback.
-      this.loadBuiltinSounds().catch(() => {
-        this.preRenderHitSounds();
-      });
+      // 打击音 / UI 音**全部**由 WebAudio 合成（neonsynth hitVoices 配方），
+      // 不再请求 /sounds：预渲染同步调度 + 异步回填，兜底立即可用。
+      this.preRenderHitSounds();
+      // 皮肤包提供的 tap/touch/slide 音效在合成兜底之上异步覆盖；
+      // 文件缺失 / 解码失败时该槽位保持内置兜底（见 applySkinSoundCandidates）。
+      this.applySkinSoundCandidates();
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume();
@@ -237,6 +303,42 @@ export class AudioManager {
     return this.musicVolume;
   }
 
+  /** 只读音频环境诊断快照（用于「设置 - 关于」；不会触发创建 AudioContext）。 */
+  public getDiagnostics(): {
+    webAudioSupported: boolean;
+    contextState: AudioContextState | 'uninitialized' | 'unsupported';
+    sampleRate: number | null;
+    baseLatencyMs: number | null;
+    outputLatencyMs: number | null;
+  } {
+    const hasWebAudio =
+      typeof window !== 'undefined' &&
+      Boolean(
+        window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext,
+      );
+    const ctx = this.ctx;
+    if (!ctx) {
+      return {
+        webAudioSupported: hasWebAudio,
+        contextState: hasWebAudio ? 'uninitialized' : 'unsupported',
+        sampleRate: null,
+        baseLatencyMs: null,
+        outputLatencyMs: null,
+      };
+    }
+    const extCtx = ctx as AudioContext & { baseLatency?: number; outputLatency?: number };
+    const toMs = (sec: unknown): number | null =>
+      typeof sec === 'number' && Number.isFinite(sec) && sec >= 0 ? Math.round(sec * 1000 * 10) / 10 : null;
+    return {
+      webAudioSupported: true,
+      contextState: ctx.state,
+      sampleRate: Number.isFinite(ctx.sampleRate) ? ctx.sampleRate : null,
+      baseLatencyMs: toMs(extCtx.baseLatency),
+      outputLatencyMs: toMs(extCtx.outputLatency),
+    };
+  }
+
   /**
    * 实时频谱能量（0~1），供**表现层**使用（§3.7 v2 故事板 `api.audio.levels()`）。
    *
@@ -246,11 +348,25 @@ export class AudioManager {
    *  - 合成器模式 / 未初始化 / 受限 AudioContext 时返回全 0，调用方需能降级；
    *  - 每帧最多调用一次（内部有 buffer 复用，无分配）。
    */
+  private bandEnergy(buf: Uint8Array, nyquist: number, bins: number, lo: number, hi: number): number {
+    const from = Math.max(0, Math.floor((lo / nyquist) * bins));
+    const to = Math.min(bins, Math.max(from + 1, Math.ceil((hi / nyquist) * bins)));
+    let sum = 0;
+    for (let i = from; i < to; i++) sum += buf[i];
+    return sum / (to - from) / 255;
+  }
+
   public getSpectrum(): { bass: number; mid: number; treble: number; level: number } {
     const an = this.analyser;
     const ctx = this.ctx;
-    const zero = { bass: 0, mid: 0, treble: 0, level: 0 };
-    if (!an || !ctx) return zero;
+    const out = this.spectrumOut;
+    if (!an || !ctx) {
+      out.bass = 0;
+      out.mid = 0;
+      out.treble = 0;
+      out.level = 0;
+      return out;
+    }
     const bins = an.frequencyBinCount;
     if (!this.spectrumBuf || this.spectrumBuf.length !== bins) {
       this.spectrumBuf = new Uint8Array(bins);
@@ -259,74 +375,22 @@ export class AudioManager {
     // 新版 TS 的 TypedArray 泛型差异：这里只做一次结构化断言，避免 lib 版本抖动。
     an.getByteFrequencyData(buf as unknown as Parameters<AnalyserNode['getByteFrequencyData']>[0]);
     const nyquist = ctx.sampleRate / 2;
-    /** 频段 [lo,hi) Hz 的平均能量（0~1）。 */
-    const band = (lo: number, hi: number): number => {
-      const from = Math.max(0, Math.floor((lo / nyquist) * bins));
-      const to = Math.min(bins, Math.max(from + 1, Math.ceil((hi / nyquist) * bins)));
-      let sum = 0;
-      for (let i = from; i < to; i++) sum += buf[i];
-      return sum / (to - from) / 255;
-    };
-    return {
-      bass: band(20, 250),
-      mid: band(250, 2000),
-      treble: band(2000, 8000),
-      level: band(20, 12000),
-    };
-  }
-
-  /** Try to load the 4 packaged hit/ui sounds from /sounds/. Safari/WebKit
-   *  cannot decode OGG Vorbis at all, so we try multiple extensions per sound
-   *  (ogg → mp3 → m4a → wav) and use whichever the browser can actually decode.
-   *  WAV is the last resort: universally decodable but much larger than the
-   *  compressed formats. Any sound that still fails falls back to
-   *  preRenderHitSounds(). */
-  private async loadBuiltinSounds(): Promise<void> {
-    if (!this.ctx) return;
-    const base: Array<{ key: NoteType | 'ui'; name: string }> = [
-      { key: 'tap',   name: 'tap'   },
-      { key: 'touch', name: 'touch' },
-      { key: 'slide', name: 'slide' },
-      { key: 'ui',    name: 'ui'    },
-    ];
-    const extensions = ['ogg', 'mp3', 'm4a', 'wav'];
-    await Promise.all(
-      base.map(async ({ key, name }) => {
-        for (const ext of extensions) {
-          const url = `sounds/${name}.${ext}`;
-          try {
-            const res = await fetch(url);
-            if (!res.ok) continue;
-            const ab = await res.arrayBuffer();
-            const buffer = await this.ctx!.decodeAudioData(ab.slice(0));
-            if (key === 'ui') {
-              this.uiSoundBuffer = buffer;
-            } else {
-              this.hitSoundBuffers[key as NoteType] = buffer;
-            }
-            return; // success for this sound
-          } catch {
-            // try next extension
-          }
-        }
-      })
-    );
-    // Fill any slots that failed to load (e.g. running on file:// URLs, or
-    // the build didn't copy the folder). Pre-render is synchronous so the
-    // slot is usable immediately.
-    this.preRenderHitSounds();
+    out.bass = this.bandEnergy(buf, nyquist, bins, 20, 250);
+    out.mid = this.bandEnergy(buf, nyquist, bins, 250, 2000);
+    out.treble = this.bandEnergy(buf, nyquist, bins, 2000, 8000);
+    out.level = this.bandEnergy(buf, nyquist, bins, 20, 12000);
+    return out;
   }
 
   /**
-   * Procedural fallback. Renders short hit buffers for any note-type slot
-   * that's still empty (tap / touch / slide) plus ui. The character of each
-   * sound is tuned to the mechanical identity of the note:
-   *   tap   = short hard click (triangle + noise burst, 70ms)
-   *   touch = softer sine ping (95ms)
-   *   slide = a gentle chirp (sine 480→880 over 140ms)
-   *   ui    = a crisp 2-note plink (sine 1240 + 1860 Hz, 65ms)
-   * Uses the same OfflineAudioContext optimisation as the old judgement-
-   * based implementation — no on-click node building.
+   * Pre-render the built-in synthesised hit buffers (tap / touch / slide) and
+   * the UI click. Waveforms come from the shared NeonSynth hit-voice module
+   * (filtered noise bursts with short attack and exponential decay); ui stays
+   * the 1240Hz + 1860Hz plink. Rendered once through an OfflineAudioContext so
+   * real gameplay only starts an AudioBufferSourceNode per hit.
+   *
+   * 结果写进 `builtinHitBuffers`（+ `uiSoundBuffer`），**始终保留**为兜底：
+   * 皮肤音效只覆盖 tap/touch/slide 的“当前生效”buffer，ui 永不接受皮肤覆盖。
    */
   private preRenderHitSounds() {
     const sampleRate = this.ctx?.sampleRate ?? 44100;
@@ -334,90 +398,169 @@ export class AudioManager {
       || (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext }).webkitOfflineAudioContext;
     if (!OAC) return;
 
-    const render = (
-      durationSec: number,
-      build: (ctx: OfflineAudioContext, out: GainNode) => void
-    ): AudioBuffer | null => {
-      try {
-        const off = new OAC(1, Math.ceil(sampleRate * durationSec), sampleRate);
-        const out = off.createGain();
-        out.connect(off.destination);
-        build(off, out);
-        const buffer = off.startRendering();
-        // Synchronous path on prefixed impls — grab it now. If it's a
-        // Promise we still return null so the caller uses the live oscillator
-        // fallback on the first click; it resolves quickly enough (<50ms)
-        // that subsequent clicks will hit the buffer path.
-        if (buffer instanceof AudioBuffer) return buffer;
-        (buffer as Promise<AudioBuffer>).then(() => {});
-        return null;
-      } catch {
-        return null;
-      }
-    };
-
-    if (!this.hitSoundBuffers.tap) {
-      const b = render(0.09, (ctx, out) => {
-        const o = ctx.createOscillator(); const g = ctx.createGain();
-        const n = ctx.createBufferSource();
-        o.type = 'triangle';
-        o.frequency.setValueAtTime(980, 0);
-        o.frequency.exponentialRampToValueAtTime(520, 0.045);
-        g.gain.setValueAtTime(0.55, 0);
-        g.gain.exponentialRampToValueAtTime(0.001, 0.07);
-        const noise = ctx.createBuffer(1, Math.ceil(sampleRate * 0.02), sampleRate);
-        const d = noise.getChannelData(0);
-        for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length);
-        n.buffer = noise;
-        const ng = ctx.createGain();
-        ng.gain.value = 0.2;
-        o.connect(g); n.connect(ng); g.connect(out); ng.connect(out);
-        o.start(0); n.start(0); o.stop(0.07); n.stop(0.02);
+    for (const slot of HIT_SLOTS) {
+      if (this.builtinHitBuffers[slot]) continue;
+      renderHitSfx(slot, sampleRate, OAC, (b) => {
+        if (this.builtinHitBuffers[slot]) return;
+        this.builtinHitBuffers[slot] = b;
+        // 皮肤 buffer 还没到（或该槽位没有皮肤音效）时立即顶上，避免静音空窗。
+        this.syncEffectiveHitBuffer(slot);
       });
-      if (b) this.hitSoundBuffers.tap = b;
-    }
-    if (!this.hitSoundBuffers.touch) {
-      const b = render(0.11, (ctx, out) => {
-        const o = ctx.createOscillator(); const g = ctx.createGain();
-        o.type = 'sine';
-        o.frequency.setValueAtTime(820, 0);
-        o.frequency.exponentialRampToValueAtTime(1100, 0.04);
-        g.gain.setValueAtTime(0.45, 0);
-        g.gain.exponentialRampToValueAtTime(0.001, 0.09);
-        o.connect(g); g.connect(out);
-        o.start(0); o.stop(0.09);
-      });
-      if (b) this.hitSoundBuffers.touch = b;
-    }
-    if (!this.hitSoundBuffers.slide) {
-      const b = render(0.16, (ctx, out) => {
-        const o = ctx.createOscillator(); const g = ctx.createGain();
-        o.type = 'sawtooth';
-        const filter = ctx.createBiquadFilter();
-        filter.type = 'lowpass';
-        filter.frequency.setValueAtTime(2200, 0);
-        filter.frequency.linearRampToValueAtTime(800, 0.12);
-        o.frequency.setValueAtTime(480, 0);
-        o.frequency.exponentialRampToValueAtTime(880, 0.12);
-        g.gain.setValueAtTime(0.3, 0);
-        g.gain.exponentialRampToValueAtTime(0.001, 0.14);
-        o.connect(filter); filter.connect(g); g.connect(out);
-        o.start(0); o.stop(0.14);
-      });
-      if (b) this.hitSoundBuffers.slide = b;
     }
     if (!this.uiSoundBuffer) {
-      const b = render(0.08, (ctx, out) => {
-        const o1 = ctx.createOscillator(); const o2 = ctx.createOscillator();
-        const g = ctx.createGain();
-        o1.type = 'sine'; o1.frequency.value = 1240;
-        o2.type = 'sine'; o2.frequency.value = 1860;
-        g.gain.setValueAtTime(0.35, 0);
-        g.gain.exponentialRampToValueAtTime(0.001, 0.06);
-        o1.connect(g); o2.connect(g); g.connect(out);
-        o1.start(0); o2.start(0); o1.stop(0.06); o2.stop(0.06);
+      renderHitSfx('ui', sampleRate, OAC, (b) => {
+        if (!this.uiSoundBuffer) this.uiSoundBuffer = b;
       });
-      if (b) this.uiSoundBuffer = b;
+    }
+  }
+
+  /** 逐槽位刷新“当前生效”buffer：皮肤优先，其次内置合成兜底。
+   *  两者都没有时删掉键，让 `playHitSound()` 走实时 `triggerHitVoice`。 */
+  private syncEffectiveHitBuffer(slot: HitSoundSlot): void {
+    const next = this.skinHitBuffers[slot] ?? this.builtinHitBuffers[slot];
+    if (next) this.hitSoundBuffers[slot] = next;
+    else delete this.hitSoundBuffers[slot];
+  }
+
+  /**
+   * 设置皮肤包提供的打击音候选（每槽位按皮肤优先级排列的 ref 列表）。
+   *
+   * - 空对象 / 空数组 = 没有皮肤音效，全部回退内置合成音；
+   * - 允许在 `init()` 之前调用（设置项加载早于首次用户手势）：候选先存下，
+   *   ctx 就绪后由 `init()` 统一应用；
+   * - 每次调用都会让生效 buffer **立即**退回内置兜底，再异步用新候选覆盖，
+   *   因此切换皮肤不会残留上一套皮肤的音；
+   * - 内部用版本号处理竞态：只有最后一次调用能写入生效 buffer。
+   */
+  public setSkinSoundCandidates(candidates: SkinSoundCandidates): void {
+    this.skinSoundCandidates = candidates ?? {};
+    if (!this.ctx) {
+      // 还没有 AudioContext：作废进行中的候选，先退回内置兜底，等 init。
+      this.skinSoundToken += 1;
+      this.resetSkinHitBuffers();
+      return;
+    }
+    this.applySkinSoundCandidates();
+  }
+
+  /** 把当前候选交给解码流程（ctx 未就绪时什么都不做）。 */
+  private applySkinSoundCandidates(): void {
+    if (!this.ctx) return;
+    const token = ++this.skinSoundToken;
+    void this.loadSkinSoundCandidates(this.skinSoundCandidates, token);
+  }
+
+  /** 所有槽位退回内置兜底（不等解码，切皮肤时立即生效）。 */
+  private resetSkinHitBuffers(): void {
+    this.skinHitBuffers = {};
+    for (const slot of HIT_SLOTS) this.syncEffectiveHitBuffer(slot);
+  }
+
+  /** 逐槽位解码候选：成功的槽位覆盖内置兜底，失败的槽位保持兜底。 */
+  private async loadSkinSoundCandidates(
+    candidates: SkinSoundCandidates,
+    token: number,
+  ): Promise<void> {
+    // 新候选解码完成前不能继续播旧皮肤的音。
+    this.resetSkinHitBuffers();
+    await Promise.all(
+      HIT_SLOTS.map(async (slot) => {
+        const refs = candidates[slot];
+        if (!refs || refs.length === 0) return;
+        const buffer = await this.decodeSkinSlot(refs, token);
+        if (!buffer || token !== this.skinSoundToken) return;
+        this.skinHitBuffers[slot] = buffer;
+        this.syncEffectiveHitBuffer(slot);
+      }),
+    );
+  }
+
+  /**
+   * 按皮肤优先级依次尝试一个槽位的全部候选 ref，返回第一个解码成功的
+   * buffer。文件缺失 / 读取失败 / 解码失败都只告警并继续下一个；全部失败
+   * 返回 null（调用方保留内置兜底）。
+   */
+  private async decodeSkinSlot(refs: readonly string[], token: number): Promise<AudioBuffer | null> {
+    for (const ref of refs) {
+      if (token !== this.skinSoundToken) return null;
+      const cached = this.skinSoundBufferCache.get(ref);
+      if (cached) {
+        // LRU：命中即刷新顺序，避免仍在用的音效被后续插入挤掉。
+        this.skinSoundBufferCache.delete(ref);
+        this.skinSoundBufferCache.set(ref, cached);
+        return cached;
+      }
+      const buffer = await this.decodeSkinSoundRef(ref);
+      if (!buffer) continue;
+      if (token !== this.skinSoundToken) return null;
+      this.cacheSkinSoundBuffer(ref, buffer);
+      return buffer;
+    }
+    return null;
+  }
+
+  /** 读取 + 解码单个皮肤音效 ref（`idb://...`）；任何一步失败都返回 null。 */
+  private async decodeSkinSoundRef(ref: string): Promise<AudioBuffer | null> {
+    const ctx = this.ctx;
+    if (!ctx) return null;
+    let blob: Blob | null;
+    try {
+      blob = await getSkinSoundBlob(ref);
+    } catch (err) {
+      console.error('[Audio] 读取皮肤音效失败，尝试下一个候选 / 回退内置打击音:', ref, err);
+      return null;
+    }
+    if (!blob) {
+      console.warn('[Audio] 皮肤音效文件缺失，回退内置打击音:', ref);
+      return null;
+    }
+    let bytes: ArrayBuffer;
+    try {
+      bytes = await blob.arrayBuffer();
+    } catch (err) {
+      console.error('[Audio] 读取皮肤音效字节失败，回退内置打击音:', ref, err);
+      return null;
+    }
+    try {
+      // slice(0)：decodeAudioData 会 detach 传入的 ArrayBuffer，不能交出共享引用。
+      return await this.decodeAudioDataCompat(ctx, bytes.slice(0));
+    } catch (err) {
+      console.error('[Audio] 皮肤音效解码失败，回退内置打击音:', ref, err);
+      return null;
+    }
+  }
+
+  /** decodeAudioData 两代签名兼容：老 WebKit 只走回调，现代引擎返回 Promise
+   *  （且两种回调都可能触发），用 settled 去重。 */
+  private decodeAudioDataCompat(ctx: AudioContext, bytes: ArrayBuffer): Promise<AudioBuffer> {
+    return new Promise<AudioBuffer>((resolve, reject) => {
+      let settled = false;
+      const ok = (buffer: AudioBuffer) => {
+        if (settled) return;
+        settled = true;
+        resolve(buffer);
+      };
+      const bad = (err?: unknown) => {
+        if (settled) return;
+        settled = true;
+        reject(err instanceof Error ? err : new Error('decodeAudioData failed'));
+      };
+      try {
+        const maybe = ctx.decodeAudioData(bytes, ok, bad);
+        if (maybe && typeof maybe.then === 'function') maybe.then(ok, bad);
+      } catch (err) {
+        bad(err);
+      }
+    });
+  }
+
+  /** 皮肤 buffer 入缓存并维持上限（只移除 Map 引用，AudioBuffer 无 close()）。 */
+  private cacheSkinSoundBuffer(ref: string, buffer: AudioBuffer): void {
+    this.skinSoundBufferCache.set(ref, buffer);
+    while (this.skinSoundBufferCache.size > AudioManager.SKIN_SOUND_CACHE_MAX) {
+      const oldest = this.skinSoundBufferCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.skinSoundBufferCache.delete(oldest);
     }
   }
 
@@ -534,7 +677,17 @@ export class AudioManager {
     this.setMasterEffect(MASTER_EFFECT_RESET);
   }
 
-  /** Load an uploaded audio file. Clears forceSynth flag so play() uses the buffer. */
+  private activateLoadedLms1(score: ScoreFile, url: string | null): void {
+    this.bgmBuffer = null;
+    this.hasUploadedAudio = false;
+    this.forceSynth = true;
+    this.activeUrl = url;
+    this.synthScore = score;
+    this.synthScoreLoops = false;
+    this.synthScoreDuration = 0;
+  }
+
+  /** Load an uploaded audio file (or LMS1 NeonSynth score). */
   public async loadAudioFile(file: File): Promise<void> {
     this.init();
     if (!this.ctx) throw new Error('AudioContext failed to initialize');
@@ -542,6 +695,17 @@ export class AudioManager {
     const arrayBuffer = await file.arrayBuffer();
     // 若期间已切换到其它音频或合成器曲目，丢弃本次结果，避免旧缓冲覆盖新曲目
     if (token !== this.loadToken) return;
+    if (isLms1File(file) || isLms1Bytes(new Uint8Array(arrayBuffer))) {
+      let score: ScoreFile;
+      try {
+        ({ score } = decodeLms1Score(new TextDecoder().decode(arrayBuffer)));
+      } catch {
+        throw new Error('无法解析 LMS1 乐谱「' + file.name + '」');
+      }
+      if (token !== this.loadToken) return;
+      this.activateLoadedLms1(score, null);
+      return;
+    }
     let audioBuffer: AudioBuffer;
     try {
       audioBuffer = await this.ctx.decodeAudioData(arrayBuffer);
@@ -574,11 +738,35 @@ export class AudioManager {
   ): Promise<void> {
     this.init();
     if (!this.ctx) throw new Error('AudioContext failed to initialize');
-    // 命中 URL 缓存：直接复用已解码缓冲，避免重复 fetch + decodeAudioData。
+    // 命中 URL 缓存：刷新 LRU 顺序并直接复用已解码缓冲，避免重复 fetch + decodeAudioData。
     const cached = this.bufferCache.get(url);
     if (cached) {
+      this.bufferCache.delete(url);
+      this.bufferCache.set(url, cached);
       if (setActive) {
         this.bgmBuffer = cached;
+        this.hasUploadedAudio = true;
+        this.forceSynth = false;
+        this.activeUrl = url;
+        this.synthScore = null;
+        this.synthScoreDuration = 0;
+      }
+      return;
+    }
+    const cachedScore = this.scoreCache.get(url);
+    if (cachedScore) {
+      this.scoreCache.delete(url);
+      this.scoreCache.set(url, cachedScore);
+      if (setActive) {
+        this.activateLoadedLms1(cachedScore, url);
+      }
+      return;
+    }
+    const inFlight = !signal && !onPhase ? this.inFlightUrlLoads.get(url) : undefined;
+    if (inFlight) {
+      const buf = await inFlight;
+      if (setActive) {
+        this.bgmBuffer = buf;
         this.hasUploadedAudio = true;
         this.forceSynth = false;
         this.activeUrl = url;
@@ -600,18 +788,46 @@ export class AudioManager {
       // 字节虽已到齐，但调用方已不关心本曲：省掉解码的 CPU 开销。
       throw new DOMException('Audio load aborted', 'AbortError');
     }
-    let audioBuffer: AudioBuffer;
-    try {
-      /* 字节已到齐，剩下的是 CPU 侧解码：它自身没有进度可报，但几 MB 的文件
-       * 在弱设备上可能明显耗时，所以单独告知一声，避免 UI 停在「音频 100%」。 */
+    if (isLms1Bytes(new Uint8Array(arrayBuffer)) || /\.lms1(\?|$)/i.test(url)) {
       onPhase?.({ phase: 'decode' });
-      audioBuffer = await this.ctx.decodeAudioData(arrayBuffer.slice(0));
-    } catch {
-      const isOgg = /\.ogg(\?|$)/i.test(url);
-      const hint = isOgg
-        ? ' (Safari 不支持 OGG 格式，请改用 MP3 / M4A / WAV)'
-        : ' (格式可能不被当前浏览器支持)';
-      throw new Error(`无法解码音频: ${url}${hint}`);
+      let score: ScoreFile;
+      try {
+        ({ score } = decodeLms1Score(new TextDecoder().decode(arrayBuffer)));
+      } catch {
+        throw new Error(`无法解析 LMS1 乐谱: ${url}`);
+      }
+      if (token !== this.loadToken) return;
+      this.scoreCache.set(url, score);
+      this.evictScores();
+      if (setActive) {
+        this.activateLoadedLms1(score, url);
+      }
+      return;
+    }
+    let audioBuffer: AudioBuffer;
+    const decodePromise = (async () => {
+      try {
+        /* 字节已到齐，剩下的是 CPU 侧解码：它自身没有进度可报，但几 MB 的文件
+         * 在弱设备上可能明显耗时，所以单独告知一声，避免 UI 停在「音频 100%」。 */
+        onPhase?.({ phase: 'decode' });
+        return await this.ctx!.decodeAudioData(arrayBuffer);
+      } catch {
+        const isOgg = /\.ogg(\?|$)/i.test(url);
+        const hint = isOgg
+          ? ' (Safari 不支持 OGG 格式，请改用 MP3 / M4A / WAV)'
+          : ' (格式可能不被当前浏览器支持)';
+        throw new Error(`无法解码音频: ${url}${hint}`);
+      }
+    })();
+    if (!signal) {
+      this.inFlightUrlLoads.set(url, decodePromise);
+    }
+    try {
+      audioBuffer = await decodePromise;
+    } finally {
+      if (this.inFlightUrlLoads.get(url) === decodePromise) {
+        this.inFlightUrlLoads.delete(url);
+      }
     }
     if (token !== this.loadToken) return;
     // 解码成功后入缓存（即便 setActive=false 也值得缓存，供后续 setActive 复用）。
@@ -636,6 +852,14 @@ export class AudioManager {
     }
   }
 
+  private evictScores(): void {
+    while (this.scoreCache.size > AudioManager.BUFFER_CACHE_MAX) {
+      const oldest = this.scoreCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.scoreCache.delete(oldest);
+    }
+  }
+
   /** 主动丢弃最旧的已解码缓冲，供内存压力场景（如长会话、移动端）调用。 */
   public pruneBuffers(): void {
     this.evictBuffers();
@@ -652,8 +876,38 @@ export class AudioManager {
     }
     if (!this.scoreReader) {
       this.scoreReader = new ScoreReader(this.soundbank);
+      this.scoreReader.onEnded(() => {
+        if (!this.isPlaying || this.synthScoreLoops) return;
+        // 乐谱最后一拍到达时，长音 release（holoPad 0.85s）与混响/延迟（1.6s IR）仍在余响；
+        // 等延音自然消退后再触发 bgmEndedCallback，避免尾音被结算切掉。
+        this.clearSynthEndTimer();
+        const tailMs = Math.round(this.getSynthTailSec() * 1000);
+        this.synthEndTimer = window.setTimeout(() => {
+          this.synthEndTimer = null;
+          if (!this.isPlaying) return;
+          this.logAudio('synth-end', { tailMs });
+          this.pauseTime = this.getCurrentTime();
+          if (this.editorSilentTail) {
+            this.logAudio('synth-ended-silent-tail', {});
+            return;
+          }
+          this.isPlaying = false;
+          this.bgmEndedCallback?.();
+        }, tailMs);
+      });
     }
     return { soundbank: this.soundbank, scoreReader: this.scoreReader };
+  }
+
+  private getSynthTailSec(): number {
+    return this.synthQuality === 'full' ? 1.6 : 0.6;
+  }
+
+  private clearSynthEndTimer(): void {
+    if (this.synthEndTimer !== null) {
+      window.clearTimeout(this.synthEndTimer);
+      this.synthEndTimer = null;
+    }
   }
 
   public setSynthQuality(mode: 'chiptune' | 'full'): void {
@@ -714,17 +968,30 @@ export class AudioManager {
     this.synthScore = null;
     this.synthScoreDuration = 0;
     this.bufferCache.clear();
+    this.scoreCache.clear();
     this.loadToken++;
+    // 打击音缓存：作废进行中的皮肤候选解码，清掉所有 buffer（重建 ctx 后需重新预渲染）。
+    this.skinSoundToken++;
+    this.skinHitBuffers = {};
+    this.hitSoundBuffers = {};
+    this.builtinHitBuffers = {};
+    this.skinSoundBufferCache.clear();
+    this.uiSoundBuffer = null;
   }
 
   public hasNeonSynthScore(): boolean {
     return this.synthScore !== null;
   }
 
+  /** 当前是否正在使用有明确终点（非循环）的 NeonSynth 合成乐谱作为 BGM（内置曲目 / .lms1）。 */
+  public hasFiniteSynthBgm(): boolean {
+    return !this.isUsingRealAudio() && this.synthScore !== null && !this.synthScoreLoops;
+  }
+
   public getNeonSynthDuration(): number {
     if (!this.synthScore) return 0;
     if (this.synthScoreDuration <= 0) {
-      this.synthScoreDuration = compileScore(this.synthScore).totalDurationSec;
+      this.synthScoreDuration = getCompiledScore(this.synthScore).totalDurationSec;
     }
     return this.synthScoreDuration;
   }
@@ -767,6 +1034,63 @@ export class AudioManager {
    *                     during the lead-in period) so note motion is smooth.
    *                     Only affects this play() call.
    */
+  /** 创建并启动一段 BGM AudioBufferSourceNode，统一挂载自然播完（onended）回调。 */
+  private startBgmBufferSource(when: number, offset: number): void {
+    if (!this.ctx || !this.bgmBuffer || !this.bgmGain) return;
+    if (this.bgmSource) {
+      try {
+        this.bgmSource.stop();
+        this.bgmSource.disconnect();
+      } catch {
+        /* already stopped */
+      }
+      this.bgmSource = null;
+    }
+    const safeOffset = Math.max(0, offset);
+    if (safeOffset >= this.bgmBuffer.duration) {
+      this.logAudio('pcm-safe-offset-past-end', { when, offset: safeOffset });
+      this.pauseTime = this.toChartTime(safeOffset * this.playbackRate);
+      if (this.editorSilentTail) {
+        /* 编辑器允许越过音频末尾继续走时间轴：保持 isPlaying/chart 锚点不变。 */
+        return;
+      }
+      this.isPlaying = false;
+      this.bgmEndedCallback?.();
+      return;
+    }
+    const src = this.ctx.createBufferSource();
+    const bufferDuration = this.bgmBuffer.duration;
+    this.bgmSource = src;
+    src.buffer = this.bgmBuffer;
+    src.playbackRate.value = this.playbackRate;
+    src.connect(this.bgmGain);
+    src.onended = () => {
+      /* stop()/seek()/nudgeAudio() 会先把 this.bgmSource 置空或替换，因此这里只在自然播完时回调。 */
+      if (this.bgmSource !== src) return;
+      const endChartTime = this.getCurrentTime();
+      this.logAudio('pcm-source-ended', {
+        offset: safeOffset,
+        when,
+        remainingSec: Math.max(0, bufferDuration - safeOffset),
+        endChartTime,
+      });
+      this.pauseTime = endChartTime;
+      this.bgmSource = null;
+      if (this.editorSilentTail) {
+        this.logAudio('pcm-ended-silent-tail', { endChartTime });
+        return;
+      }
+      this.isPlaying = false;
+      this.bgmEndedCallback?.();
+    };
+    src.start(when, safeOffset);
+    this.logAudio('pcm-source-start', {
+      when,
+      offset: safeOffset,
+      remainingSec: Math.max(0, this.bgmBuffer.duration - safeOffset),
+    });
+  }
+
   public play(startChartSec = 0, leadInSec = 0) {
     this.init();
     if (!this.ctx) return;
@@ -802,22 +1126,10 @@ export class AudioManager {
        * If the song hasn't started yet (baseStart still in the future) we begin
        * it at offset 0 when the chart clock reaches the offset; otherwise we're
        * seeking into the middle and start now at the correct offset. */
-      const src = this.ctx.createBufferSource();
-      this.bgmSource = src;
-      src.buffer = this.bgmBuffer;
-      src.playbackRate.value = this.playbackRate;
-      src.connect(this.bgmGain);
-      src.onended = () => {
-        /* stop()/seek 会先把 this.bgmSource 置空，因此这里只在自然播完时回调。 */
-        if (this.bgmSource !== src) return;
-        this.bgmSource = null;
-        this.isPlaying = false;
-        this.bgmEndedCallback?.();
-      };
       if (baseStart >= this.ctx.currentTime) {
-        src.start(baseStart, 0);
+        this.startBgmBufferSource(baseStart, 0);
       } else {
-        src.start(this.ctx.currentTime, audioStartSec);
+        this.startBgmBufferSource(this.ctx.currentTime, audioStartSec);
       }
     } else {
       /* The synthesizer is a setInterval-based loop. We delay its first tick
@@ -827,11 +1139,23 @@ export class AudioManager {
        * the offset). */
       this.startSynthesizedMusic(audioStartSec, leadInSec);
     }
+    this.logAudio('play', {
+      startChartSec,
+      leadInSec,
+      audioStartSec,
+      useBuffer: !!useBuffer,
+      baseStart,
+    });
   }
 
   public pause() {
-    if (!this.isPlaying) return;
-    this.pauseTime = this.getCurrentTime();
+    if (!this.isPlaying) {
+      this.logAudio('pause-ignored-not-playing');
+      return;
+    }
+    const captured = this.getCurrentTime();
+    this.logAudio('pause', { capturedTime: captured, stack: this.audioCallStack() });
+    this.pauseTime = captured;
     this.stop();
   }
 
@@ -844,6 +1168,7 @@ export class AudioManager {
       return;
     }
     this.clearFadeTimers();
+    this.clearSynthEndTimer();
     const now = this.ctx.currentTime;
     // Fade to 0 over duration seconds
     this.bgmGain.gain.cancelScheduledValues(now);
@@ -881,8 +1206,10 @@ export class AudioManager {
   }
 
   public stop() {
+    this.logAudio('stop', { stack: this.audioCallStack() });
     this.isPlaying = false;
     this.clearFadeTimers();
+    this.clearSynthEndTimer();
     if (this.bgmSource) {
       try { this.bgmSource.stop(); this.bgmSource.disconnect(); } catch {}
       this.bgmSource = null;
@@ -917,7 +1244,11 @@ export class AudioManager {
   }
 
   public seek(targetChartSec: number) {
-    if (!this.isPlaying || !this.ctx) return;
+    if (!this.isPlaying || !this.ctx) {
+      this.logAudio('seek-ignored', { targetChartSec });
+      return;
+    }
+    this.logAudio('seek', { targetChartSec, stack: this.audioCallStack() });
     this.seekSerial += 1;
     const useBuffer = this.hasUploadedAudio && !this.forceSynth && this.bgmBuffer;
 
@@ -935,20 +1266,13 @@ export class AudioManager {
       // start (audioTarget < 0) the buffer begins silently at offset 0 when the
       // audio time reaches 0 (a future ctx time); otherwise start now at the
       // exact offset.
-      if (this.bgmSource) {
-        try { this.bgmSource.stop(); this.bgmSource.disconnect(); } catch {}
-        this.bgmSource = null;
-      }
       const when = audioTarget >= 0
         ? this.ctx.currentTime
         : this.ctx.currentTime + (-audioTarget) / this.playbackRate;
       const offset = Math.max(0, audioTarget);
-      this.bgmSource = this.ctx.createBufferSource();
-      this.bgmSource.buffer = this.bgmBuffer;
-      this.bgmSource.playbackRate.value = this.playbackRate;
-      this.bgmSource.connect(this.bgmGain);
-      this.bgmSource.start(when, offset);
+      this.startBgmBufferSource(when, offset);
     } else if (this.synthScore && this.bgmGain) {
+      this.clearSynthEndTimer();
       const { scoreReader } = this.ensureNeonSynth();
       if (scoreReader.getSnapshot().isPlaying) {
         scoreReader.seek(audioTarget);
@@ -1005,21 +1329,15 @@ export class AudioManager {
     if (!this.isPlaying || !this.ctx) return;
     if (!(this.hasUploadedAudio && !this.forceSynth && this.bgmBuffer)) return;
     if (!this.bgmGain) return;
+    if (!this.bgmSource) return;
+    this.logAudio('nudge', { targetChartSec });
     const audioTarget = this.toAudioTime(targetChartSec);
-    // 复用 seek 的 buffer 重建（stop 旧源 + 新源从 offset 播），但不改 chartWallMs。
-    if (this.bgmSource) {
-      try { this.bgmSource.stop(); this.bgmSource.disconnect(); } catch { /* 已停止/已断开 */ }
-      this.bgmSource = null;
-    }
+    // 复用 buffer 重建（stop 旧源 + 新源从 offset 播），但不改 chartWallMs。
     const when = audioTarget >= 0
       ? this.ctx.currentTime
       : this.ctx.currentTime + (-audioTarget) / this.playbackRate;
     const offset = Math.max(0, audioTarget);
-    this.bgmSource = this.ctx.createBufferSource();
-    this.bgmSource.buffer = this.bgmBuffer;
-    this.bgmSource.playbackRate.value = this.playbackRate;
-    this.bgmSource.connect(this.bgmGain);
-    this.bgmSource.start(when, offset);
+    this.startBgmBufferSource(when, offset);
   }
 
   /** Set the editor playback rate (0.25 / 0.5 / 1 / 2). The rate is applied
@@ -1029,6 +1347,7 @@ export class AudioManager {
    *  applied on the next play(). */
   public setPlaybackRate(rate: number): void {
     const clamped = clamp(rate, 0.05, 4);
+    this.logAudio('set-playback-rate', { rate, clamped, stack: this.audioCallStack() });
     if (!this.isPlaying || !this.ctx) {
       this.playbackRate = clamped;
       this.scoreReader?.setPlaybackRate(clamped);
@@ -1052,19 +1371,11 @@ export class AudioManager {
     // userAudioOffset shifted anchoredAudioTime away from the old audioTime.
     const useBuffer = this.hasUploadedAudio && !this.forceSynth && this.bgmBuffer && this.bgmGain;
     if (useBuffer && Math.abs(prevOffsetRate - nextOffsetRate) > 1e-6) {
-      if (this.bgmSource) {
-        try { this.bgmSource.stop(); this.bgmSource.disconnect(); } catch {}
-        this.bgmSource = null;
-      }
       const when = anchoredAudioTime >= 0
         ? this.ctx.currentTime
         : this.ctx.currentTime + (-anchoredAudioTime) / clamped;
       const offset = Math.max(0, anchoredAudioTime);
-      this.bgmSource = this.ctx.createBufferSource();
-      this.bgmSource.buffer = this.bgmBuffer;
-      this.bgmSource.playbackRate.value = clamped;
-      this.bgmSource.connect(this.bgmGain!);
-      this.bgmSource.start(when, offset);
+      this.startBgmBufferSource(when, offset);
     } else if (this.bgmSource) {
       this.bgmSource.playbackRate.value = clamped;
     } else if (!useBuffer && this.synthScore) {
@@ -1081,11 +1392,12 @@ export class AudioManager {
   }
 
   /** Play the note-type-specific hit sound.
-   *  type: NoteType ('tap' | 'touch' | 'slide') — maps to the packaged
-   *  tap / touch / slide sound. Notes with a Miss judgement are simply NOT
-   *  played by the caller (GameCanvas), so this function does not need a
-   *  "silent" branch. The sound is keyed by the MECHANICAL identity of the
-   *  note, not by the judgement accuracy — this is the requested behaviour.
+   *  type: NoteType ('tap' | 'touch' | 'slide') — 播放“当前生效”buffer：
+   *  皮肤包提供的音效优先，其次内置 WebAudio 合成音（均为 tap / touch /
+   *  slide 各一）。Notes with a Miss judgement are simply NOT played by the
+   *  caller (GameCanvas), so this function does not need a "silent" branch.
+   *  The sound is keyed by the MECHANICAL identity of the note, not by the
+   *  judgement accuracy — this is the requested behaviour.
    */
   public playHitSound(type: NoteType) {
     /* 0% 音效时不要创建 source / 走音频线程：否则仍是“静音播放”，
@@ -1110,40 +1422,13 @@ export class AudioManager {
       src.start();
       return;
     }
-    // Last-resort fallback if both URL load and OfflineAudioContext failed.
-    // Builds a tiny per-click graph — very rare path.
-    const now = this.ctx.currentTime;
-    const g = this.ctx.createGain();
-    g.connect(this.sfxGain);
-    const o = this.ctx.createOscillator();
-    if (type === 'tap') {
-      o.type = 'triangle';
-      o.frequency.setValueAtTime(980, now);
-      o.frequency.exponentialRampToValueAtTime(520, now + 0.045);
-      g.gain.setValueAtTime(0.55, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
-    } else if (type === 'touch') {
-      o.type = 'sine';
-      o.frequency.setValueAtTime(820, now);
-      o.frequency.exponentialRampToValueAtTime(1100, now + 0.04);
-      g.gain.setValueAtTime(0.45, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-    } else { // slide
-      o.type = 'sawtooth';
-      o.frequency.setValueAtTime(480, now);
-      o.frequency.exponentialRampToValueAtTime(880, now + 0.12);
-      g.gain.setValueAtTime(0.3, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-    }
-    o.connect(g);
-    o.onended = () => {
-      try { o.disconnect(); g.disconnect(); } catch { /* already disconnected */ }
-    };
-    o.start(now);
-    o.stop(now + 0.16);
+    // Last-resort fallback：皮肤和内置 buffer 都还没有（预渲染未完成 /
+    // OfflineAudioContext 不可用）。用同一套 NeonSynth hit-voice 图实时发声。
+    triggerHitVoice(type, this.ctx, this.sfxGain, this.ctx.currentTime);
   }
 
-  /** Play the packaged ui sound for DOM button/card interactions. */
+  /** Play the built-in ui plink for DOM button/card interactions.
+   *  ui 音效不来自 /sounds，也不接受皮肤覆盖（皮肤只提供 tap/touch/slide）。 */
   public playUiSound() {
     if (this.effectVolume <= 0) return;
     // Init must run inside a user gesture in order for AudioContext.resume()
@@ -1162,20 +1447,8 @@ export class AudioManager {
       src.start();
       return;
     }
-    // Fallback
-    const now = this.ctx.currentTime;
-    const o1 = this.ctx.createOscillator();
-    const o2 = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    o1.type = 'sine'; o1.frequency.value = 1240;
-    o2.type = 'sine'; o2.frequency.value = 1860;
-    g.gain.setValueAtTime(0.35, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
-    o1.connect(g); o2.connect(g); g.connect(this.sfxGain);
-    o1.onended = () => {
-      try { o1.disconnect(); o2.disconnect(); g.disconnect(); } catch { /* already disconnected */ }
-    };
-    o1.start(now); o2.start(now); o1.stop(now + 0.06); o2.stop(now + 0.06);
+    // Last-resort fallback: use the same NeonSynth hit-voice graph.
+    triggerHitVoice('ui', this.ctx, this.sfxGain, this.ctx.currentTime);
   }
 
   private startSynthesizedMusic(startOffset: number, leadInSec = 0) {
@@ -1196,6 +1469,7 @@ export class AudioManager {
 
   /** 取消合成调度；ScoreReader 负责停表并静默已排布的音符。 */
   private clearSynth(): void {
+    this.clearSynthEndTimer();
     this.scoreReader?.stop();
   }
 }

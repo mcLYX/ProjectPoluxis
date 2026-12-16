@@ -51,6 +51,27 @@ export interface PlayStateControllerDeps {
   applyBgEvent: (evt: { gradientStart?: string; gradientEnd?: string; duration?: number }) => void;
 }
 
+export function disposeNoteMeshEntry(entry: { group: THREE.Group; projectionGroup: THREE.Group }): void {
+  entry.group.removeFromParent();
+  entry.projectionGroup.removeFromParent();
+  disposeGroup(entry.group);
+  disposeGroup(entry.projectionGroup);
+}
+
+export function disposeSlideMeshSet(sm: SlideMeshSet): void {
+  sm.nodes.forEach((nd) => {
+    nd.group.removeFromParent();
+    if (nd.proj) nd.proj.removeFromParent();
+    disposeGroup(nd.group);
+    if (nd.proj) disposeGroup(nd.proj);
+  });
+  sm.pipes.forEach((p) => {
+    p.mesh.removeFromParent();
+    if (!isSharedGeo(p.geo)) p.geo.dispose();
+    p.mat.dispose();
+  });
+}
+
 export function createPlayStateController(deps: PlayStateControllerDeps) {
   const {
     eventsRef,
@@ -126,38 +147,7 @@ export function createPlayStateController(deps: PlayStateControllerDeps) {
     }
   };
 
-  const resetPlayState = () => {
-    noteMeshesRef.current.forEach((entry) => {
-      entry.group.removeFromParent();
-      entry.projectionGroup.removeFromParent();
-      disposeGroup(entry.group);
-      disposeGroup(entry.projectionGroup);
-    });
-    noteMeshesRef.current.clear();
-    slideMeshesRef.current.forEach((sm) => {
-      sm.nodes.forEach((nd) => {
-        nd.group.removeFromParent();
-        if (nd.proj) nd.proj.removeFromParent();
-        disposeGroup(nd.group);
-        if (nd.proj) disposeGroup(nd.proj);
-      });
-      sm.pipes.forEach((p) => {
-        p.mesh.removeFromParent();
-        if (!isSharedGeo(p.geo)) p.geo.dispose();
-        p.mat.dispose();
-      });
-    });
-    slideMeshesRef.current.clear();
-    activeBurstsRef.current.forEach((b) => {
-      b.group.removeFromParent();
-      recycleBurst(b.group);
-    });
-    activeBurstsRef.current = [];
-    judgedNotesRef.current.clear();
-    songEndedRef.current = false;
-    for (const n of resolvedRef.current) n.extraHitRegions = undefined;
-    lastWindowRef.current = { firstIdx: 0, lastIdx: 0, notes: null };
-
+  const computeChartStats = () => {
     const resolved = resolvedRef.current;
     let total = 0;
     let lastT = 0;
@@ -183,11 +173,70 @@ export function createPlayStateController(deps: PlayStateControllerDeps) {
     totalNotesRef.current = total;
     lastNoteTimeRef.current = lastT;
     maxSlideSpanRef.current = maxSlideSpan;
+  };
+
+  /**
+   * 编辑器改谱增量同步：只销毁被删除或类型/节点数发生改变的音符 Mesh，
+   * 其余仍有效的 Mesh 原地保留并先置为不可见（下帧 renderNotesFrame 会按新窗口恢复可见并更新变换），
+   * 避免每次增删改音符都销毁重建整屏 GPU 资源。
+   */
+  const syncEditorChartState = (noteIndex: Map<string, PreparedNote>) => {
+    noteMeshesRef.current.forEach((entry, id) => {
+      const n = noteIndex.get(id);
+      if (!n || n.type === 'slide' || entry.group.userData.noteShape !== n.type) {
+        disposeNoteMeshEntry(entry);
+        noteMeshesRef.current.delete(id);
+      } else {
+        entry.group.visible = false;
+        entry.projectionGroup.visible = false;
+      }
+    });
+    slideMeshesRef.current.forEach((sm, id) => {
+      const n = noteIndex.get(id);
+      const nodeCount = n ? 1 + (n.resolvedNodes?.length ?? 0) : -1;
+      if (!n || n.type !== 'slide' || sm.nodes.length !== nodeCount) {
+        disposeSlideMeshSet(sm);
+        slideMeshesRef.current.delete(id);
+      } else {
+        sm.nodes.forEach((nd) => {
+          nd.group.visible = false;
+          if (nd.proj) nd.proj.visible = false;
+        });
+        sm.pipes.forEach((p) => {
+          p.mesh.visible = false;
+        });
+      }
+    });
+    lastWindowRef.current = { firstIdx: 0, lastIdx: 0, notes: null };
+    computeChartStats();
+    rebuildEventState(gameTimeRef.current);
+  };
+
+  const resetPlayState = (startSecOverride?: number) => {
+    noteMeshesRef.current.forEach(disposeNoteMeshEntry);
+    noteMeshesRef.current.clear();
+    slideMeshesRef.current.forEach(disposeSlideMeshSet);
+    slideMeshesRef.current.clear();
+    activeBurstsRef.current.forEach((b) => {
+      b.group.removeFromParent();
+      recycleBurst(b.group);
+    });
+    activeBurstsRef.current = [];
+    judgedNotesRef.current.clear();
+    songEndedRef.current = false;
+    for (const n of resolvedRef.current) n.extraHitRegions = undefined;
+    lastWindowRef.current = { firstIdx: 0, lastIdx: 0, notes: null };
+
+    const resolved = resolvedRef.current;
+    computeChartStats();
     judgedCountRef.current = 0;
     touchTrackRef.current.clear();
     slideStateRef.current.clear();
 
-    playStartTimeRef.current = gameTimeRef.current;
+    playStartTimeRef.current =
+      typeof startSecOverride === 'number' && Number.isFinite(startSecOverride) && startSecOverride >= 0
+        ? startSecOverride
+        : gameTimeRef.current;
     if (playStartTimeRef.current > 0) {
       for (const n of resolved) {
         if (n.timeSec < playStartTimeRef.current) judgedNotesRef.current.add(n.id);
@@ -251,6 +300,7 @@ export function createPlayStateController(deps: PlayStateControllerDeps) {
   return {
     rebuildEventState,
     resetPlayState,
+    syncEditorChartState,
     handleEvent,
     dispatchNoteTrigger,
   };

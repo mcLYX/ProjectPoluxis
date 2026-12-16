@@ -4,6 +4,7 @@
   var resultScreen = document.getElementById('result-screen');
   var resultCard = document.getElementById('result-card');
   var endSongBtn = document.getElementById('end-song-btn');
+  var fastForwardBtn = document.getElementById('fast-forward-btn');
   var hud = document.getElementById('hud');
   var appEl = document.getElementById('app');
   function setHudActive(on) {
@@ -21,9 +22,11 @@
   var menuNavTitleEl = document.getElementById('menu-nav-title');
   var menuStatusEl = document.getElementById('menu-status');
   var settingsModal = document.getElementById('settings-modal');
+/* LITE_UGC_BEGIN */
   var editorModal = document.getElementById('editor-modal');
   var editorTextarea = document.getElementById('editor-textarea');
   var editorError = document.getElementById('editor-error');
+/* LITE_UGC_END */
   var selectedKey = null;
   var selectedDiffIdx = 0;
   var customChartKey = null; /* key of currently-loaded custom chart, if any */

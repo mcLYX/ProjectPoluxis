@@ -1,7 +1,7 @@
 import type React from 'react';
 import { globalAudio } from '../../audio/AudioManager';
-import { liveDragStore } from '../../liveDragStore';
-import { selectionStore } from '../../selectionStore';
+import { liveDragStore } from '../../stores/liveDragStore';
+import { selectionStore } from '../../stores/selectionStore';
 import type { ChartData } from '../../types/game';
 import { beatToSecondsMultiBpm } from '../../utils/beatTime';
 import { clampPlaneX, clampPlaneY, roundCoord, snapLaneX } from '../../utils/editorCoords';
@@ -10,10 +10,14 @@ import { shouldDeselectOnRightClick } from '../../utils/editorPointer';
 import type { EditorTool, MarqueeMode } from '../VisualChartEditor';
 import {
   computeFieldRect,
+  FIELD_INNER_PAD_X,
+  JUDGE_FRAC,
   NOTE_R,
   round9,
   snap,
   timeToBeat,
+  X_MIN,
+  X_SPAN,
   type DragState,
   type LiveNotePos,
   type MarqueeAnchor,
@@ -24,6 +28,8 @@ import {
 
 export interface UseEditor2DPointerParams {
   wrapRef: React.RefObject<HTMLDivElement | null>;
+  wrapRectRef: React.RefObject<DOMRect | null>;
+  markDirty: () => void;
   chartRef: React.RefObject<ChartData>;
   segsRef: React.RefObject<Tempo>;
   snapRef: React.RefObject<number>;
@@ -41,7 +47,6 @@ export interface UseEditor2DPointerParams {
   onMoveNotesRef: React.RefObject<(positions: Array<{ id: string; x: number; y: number; beat: number }>) => void>;
   dragRef: React.RefObject<DragState | null>;
   dragLiveRef: React.RefObject<LiveNotePos | null>;
-  lastCommitRef: React.RefObject<number>;
   marqueeRectRef: React.RefObject<MarqueeRect | null>;
   marqueeAnchorRef: React.RefObject<MarqueeAnchor | null>;
   marqueePointerRef: React.RefObject<MarqueePointer | null>;
@@ -55,6 +60,8 @@ export interface UseEditor2DPointerParams {
 export function useEditor2DPointer(p: UseEditor2DPointerParams) {
   const {
     wrapRef,
+    wrapRectRef,
+    markDirty,
     chartRef,
     segsRef,
     snapRef,
@@ -72,7 +79,6 @@ export function useEditor2DPointer(p: UseEditor2DPointerParams) {
     onMoveNotesRef,
     dragRef,
     dragLiveRef,
-    lastCommitRef,
     marqueeRectRef,
     marqueeAnchorRef,
     marqueePointerRef,
@@ -83,47 +89,59 @@ export function useEditor2DPointer(p: UseEditor2DPointerParams) {
     worldToPixel,
   } = p;
 
+  const getRect = () => wrapRectRef.current ?? wrapRef.current!.getBoundingClientRect();
+
   const hitTest = (px: number, py: number): { id: string; beat: number; x: number; y: number; bx: number; by: number; layerId?: string } | null => {
     const curTime = isPlayingRef.current ? globalAudio.getCurrentTime() : gameTimeRef.current;
     const chart = chartRef.current;
-    const { bpm, offset, bpmlist } = chart.metadata;
-    const wrap = wrapRef.current!;
-    const r = wrap.getBoundingClientRect();
+    const r = getRect();
     const cssW = r.width;
     const cssH = r.height;
+    const field = computeFieldRect(cssW, cssH);
+    const fl = field.left + FIELD_INNER_PAD_X;
+    const fw = field.width - FIELD_INNER_PAD_X * 2;
+    const judgeY = field.top + field.height * JUDGE_FRAC;
+    const pxPerBeat = pxPerBeatRef.current;
+    const curBeat = timeToBeat(curTime, segsRef.current);
+    const topBeat = curBeat + (judgeY - field.top) / pxPerBeat;
+    const botBeat = curBeat + (judgeY - (field.top + field.height)) / pxPerBeat;
+    const winMin = Math.min(topBeat, botBeat) - 4;
+    const winMax = Math.max(topBeat, botBeat) + 4;
     type Hit = { id: string; beat: number; x: number; y: number; bx: number; by: number; layerId?: string; d: number };
     let best: Hit | null = null;
-    const candidates: Hit[] = [];
+    const scr = { x: 0, y: 0 };
     const consider = (id: string, beat: number, bx: number, by: number, layerId?: string) => {
+      if (beat < winMin || beat > winMax) return;
       const off = offAt(layerId, beat);
-      const scr = { x: 0, y: 0 };
       applyLayerTransform(bx, by, off, scr);
-      const tb = beatToSecondsMultiBpm(beat, bpm, offset, bpmlist);
-      const { px: ix, py: iy } = worldToPixel(tb, scr.x, cssW, cssH, curTime);
+      const ix = fl + ((scr.x - X_MIN) / X_SPAN) * fw;
+      const iy = judgeY - (beat - curBeat) * pxPerBeat;
       const d = Math.hypot(ix - px, iy - py);
-      if (d <= NOTE_R + 6) candidates.push({ id, beat, x: scr.x, y: scr.y, bx, by, layerId, d });
+      if (d <= NOTE_R + 6 && (!best || d < best.d)) {
+        best = { id, beat, x: scr.x, y: scr.y, bx, by, layerId, d };
+      }
     };
     for (const n of chart.notes) {
       consider(n.id, n.beat, n.x, n.y, n.layerId);
       if (n.nodes) {
-        n.nodes.forEach((nd, i) => consider(`${n.id}#${i + 1}`, nd.beat, nd.x, nd.y, n.layerId));
+        for (let i = 0; i < n.nodes.length; i++) {
+          const nd = n.nodes[i];
+          consider(`${n.id}#${i + 1}`, nd.beat, nd.x, nd.y, n.layerId);
+        }
       }
     }
-    for (const c of candidates) {
-      if (!best || c.d < best.d) best = c;
-    }
-    return best
-      ? { id: best.id, beat: best.beat, x: best.x, y: best.y, bx: best.bx, by: best.by, layerId: best.layerId }
-      : null;
+    if (!best) return null;
+    const hit: Hit = best;
+    return { id: hit.id, beat: hit.beat, x: hit.x, y: hit.y, bx: hit.bx, by: hit.by, layerId: hit.layerId };
   };
 
   const getPos = (e: React.PointerEvent) => {
-    const wrap = wrapRef.current!;
-    const r = wrap.getBoundingClientRect();
+    const r = getRect();
     return { px: e.clientX - r.left, py: e.clientY - r.top, w: r.width, h: r.height };
   };
 
   const onPointerDown = (e: React.PointerEvent) => {
+    markDirty();
     if (shouldDeselectOnRightClick(e.button, true, toolRef.current)) {
       e.preventDefault();
       dragRef.current = null;
@@ -171,9 +189,8 @@ export function useEditor2DPointer(p: UseEditor2DPointerParams) {
               offBeat: t - hitSec, offX: worldX - hit.x, y0: hit.y, moved: false,
               multiSnapshot: snapshot, multiGrabId: hit.id, multiGrabBaseId: hit.id,
             };
-            for (const s of snapshot) {
-              liveDragStore.set({ id: s.id, x: s.x, y: s.y, beat: s.beat });
-            }
+            const grabPos = snapshot.find((s) => s.id === hit.id) ?? snapshot[0];
+            if (grabPos) liveDragStore.set({ id: grabPos.id, x: grabPos.x, y: grabPos.y, beat: grabPos.beat });
           } else {
             onSelectRef.current(hit.id);
           }
@@ -277,11 +294,6 @@ export function useEditor2DPointer(p: UseEditor2DPointerParams) {
         drag.moved = true;
         dragLiveRef.current = { id: drag.id, x: bx, y: by, beat: placeBeat };
         liveDragStore.set({ id: drag.id, x: bx, y: by, beat: placeBeat });
-        const now = performance.now();
-        if (now - lastCommitRef.current > 90) {
-          lastCommitRef.current = now;
-          commitMove();
-        }
       }
       return;
     }
@@ -316,8 +328,9 @@ export function useEditor2DPointer(p: UseEditor2DPointerParams) {
         liveMap.set(s.id, { x: roundCoord(basePos.x), y: roundCoord(basePos.y), beat: nb });
       }
       multiLiveRef.current = liveMap;
-      for (const [id, pos] of liveMap) {
-        liveDragStore.set({ id, x: pos.x, y: pos.y, beat: pos.beat });
+      const grabPos = drag.multiGrabId ? liveMap.get(drag.multiGrabId) : undefined;
+      if (grabPos && drag.multiGrabId) {
+        liveDragStore.set({ id: drag.multiGrabId, x: grabPos.x, y: grabPos.y, beat: grabPos.beat });
       }
       return;
     }
@@ -334,11 +347,6 @@ export function useEditor2DPointer(p: UseEditor2DPointerParams) {
     drag.moved = true;
     dragLiveRef.current = { id: drag.id, x, y, beat };
     liveDragStore.set({ id: drag.id, x, y, beat });
-    const now = performance.now();
-    if (now - lastCommitRef.current > 90) {
-      lastCommitRef.current = now;
-      commitMove();
-    }
   };
 
   const onPointerUp = (e: React.PointerEvent) => {
@@ -380,25 +388,37 @@ export function useEditor2DPointer(p: UseEditor2DPointerParams) {
       if (drag.moved && x1 - x0 > 3 && y1 - y0 > 3) {
         const curTime = isPlayingRef.current ? globalAudio.getCurrentTime() : gameTimeRef.current;
         const chart = chartRef.current;
-        const { bpm, offset, bpmlist } = chart.metadata;
-        const wrap = wrapRef.current!;
-        const rect = wrap.getBoundingClientRect();
+        const rect = getRect();
         const cssW = rect.width;
         const cssH = rect.height;
+        const field = computeFieldRect(cssW, cssH);
+        const fl = field.left + FIELD_INNER_PAD_X;
+        const fw = field.width - FIELD_INNER_PAD_X * 2;
+        const judgeY = field.top + field.height * JUDGE_FRAC;
+        const pxPerBeat = pxPerBeatRef.current;
+        const curBeat = timeToBeat(curTime, segsRef.current);
+        const topBeat = curBeat + (judgeY - field.top) / pxPerBeat;
+        const botBeat = curBeat + (judgeY - (field.top + field.height)) / pxPerBeat;
+        const winMin = Math.min(topBeat, botBeat) - 4;
+        const winMax = Math.max(topBeat, botBeat) + 4;
         const hitIds: string[] = [];
         const tmpScr = { x: 0, y: 0 };
         for (const n of chart.notes) {
-          const tb = beatToSecondsMultiBpm(n.beat, bpm, offset, bpmlist);
-          applyLayerTransform(n.x, n.y, offAt(n.layerId, n.beat), tmpScr);
-          const { px: ix, py: iy } = worldToPixel(tb, tmpScr.x, cssW, cssH, curTime);
-          if (ix >= x0 && ix <= x1 && iy >= y0 && iy <= y1) hitIds.push(n.id);
+          if (n.beat >= winMin && n.beat <= winMax) {
+            applyLayerTransform(n.x, n.y, offAt(n.layerId, n.beat), tmpScr);
+            const ix = fl + ((tmpScr.x - X_MIN) / X_SPAN) * fw;
+            const iy = judgeY - (n.beat - curBeat) * pxPerBeat;
+            if (ix >= x0 && ix <= x1 && iy >= y0 && iy <= y1) hitIds.push(n.id);
+          }
           if (n.nodes) {
-            n.nodes.forEach((nd, k) => {
-              const ctb = beatToSecondsMultiBpm(nd.beat, bpm, offset, bpmlist);
+            for (let k = 0; k < n.nodes.length; k++) {
+              const nd = n.nodes[k];
+              if (nd.beat < winMin || nd.beat > winMax) continue;
               applyLayerTransform(nd.x, nd.y, offAt(n.layerId, nd.beat), tmpScr);
-              const { px: cx, py: cy } = worldToPixel(ctb, tmpScr.x, cssW, cssH, curTime);
+              const cx = fl + ((tmpScr.x - X_MIN) / X_SPAN) * fw;
+              const cy = judgeY - (nd.beat - curBeat) * pxPerBeat;
               if (cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1) hitIds.push(`${n.id}#${k + 1}`);
-            });
+            }
           }
         }
         if (hitIds.length > 0) {

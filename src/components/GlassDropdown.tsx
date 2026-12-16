@@ -8,6 +8,8 @@ export interface GlassDropdownOption<T extends string> {
   icon?: ReactNode;
   /** 危险操作（红色）。 */
   danger?: boolean;
+  /** 切换版本等导航项：标记为不参与无感全屏手势。 */
+  noSeamlessFullscreen?: boolean;
 }
 
 /**
@@ -152,6 +154,7 @@ export function GlassDropdown<T extends string>({
                     key={o.value}
                     type="button"
                     {...uiAttr}
+                    {...(o.noSeamlessFullscreen ? { 'data-no-seamless-fullscreen': '1' } : {})}
                     onClick={() => { onChange(o.value); setOpen(false); }}
                     className={`w-full flex items-center text-left transition cursor-pointer ${itemBase} ${
                       o.danger

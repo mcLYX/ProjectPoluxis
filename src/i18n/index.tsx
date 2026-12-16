@@ -19,6 +19,24 @@ interface I18nContextValue {
   t: (key: TranslationKey, vars?: Record<string, string | number>) => string;
 }
 
+type Vars = Record<string, string | number>;
+
+function translate(lang: Lang, key: string, vars?: Vars): string {
+  const dict = translations[lang] ?? translations.en;
+  let str = dict[key] ?? translations.en[key] ?? key;
+  if (vars) {
+    for (const [k, v] of Object.entries(vars)) {
+      str = str.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v));
+    }
+  }
+  return str;
+}
+
+/** 非 React 模块读取当前语言文案；语言切换会写回 poluxis-lang，随后调用即生效。 */
+export function getTranslation(key: string, vars?: Vars): string {
+  return translate(detectLang(), key, vars);
+}
+
 const I18nContext = createContext<I18nContextValue | null>(null);
 
 export function I18nProvider({ children }: { children: React.ReactNode }) {
@@ -32,16 +50,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   const setLang = useCallback((l: Lang) => setLangState(l), []);
 
   const t = useCallback(
-    (key: TranslationKey, vars?: Record<string, string | number>) => {
-      const dict = translations[lang] ?? translations.en;
-      let str = dict[key] ?? translations.en[key] ?? key;
-      if (vars) {
-        for (const [k, v] of Object.entries(vars)) {
-          str = str.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v));
-        }
-      }
-      return str;
-    },
+    (key: TranslationKey, vars?: Vars) => translate(lang, key, vars),
     [lang]
   );
 

@@ -2,12 +2,14 @@
    * Primary path: Web Audio API (modern browsers).
    * Fallback path: HTML5 <audio> element (IE10/11, which lack Web Audio API
    *   entirely). Imported audio plays via blob URL. Synth-only charts have no
-   *   BGM; their hit sounds use /sounds/*.mp3, or a short synthesized data URI
-   *   when an MP3 is missing. IE9 has no Blob and falls back or stays silent. */
+   *   BGM; their hit sounds are synthesized in JS (pre-rendered buffer, live
+   *   oscillator, or a short generated data URI in HTML5 mode) — the lite build
+   *   never requests /sounds. IE9 has no Blob and falls back or stays silent. */
   function LiteAudio() {
     this.ctx = null; this.masterGain = null; this.bgmGain = null; this.sfxGain = null;
     this.bgmSource = null; this.synthBpm = 140;
-    this.synthScoreId = null; this.scoreReader = null; this.chiptuneBank = null;
+    this.synthScoreId = null; this.synthScoreLoops = false; this.synthEndTimer = null;
+    this.scoreReader = null; this.chiptuneBank = null;
     this.startTime = 0; this.pauseTime = 0; this.isPlaying = false;
     this.userOffset = 0; this.leadInTime = 0; this.musicVolume = 0.8; this.effectVolume = 0.5;
     /* 兼容模式：谱面时钟改用 performance.now() 锚定的墙钟（而非 ctx.currentTime），
@@ -18,6 +20,9 @@
      * 服务器音频用完即弃，否则换到无音频谱面会继续放上一首。 */
     this.uploadedLocal = false;
     this.hitSoundBuffers = {}; this.disabled = false;
+    /* Skin hit sounds are layered like textures: builtin procedural buffers are
+     * the final fallback, skin-decoded buffers override them per note type. */
+    this.builtinHitBuffers = {}; this.skinHitBuffers = {}; this.skinSoundToken = 0;
     /* HTML5 fallback (IE10/11, old Android): when true, BGM plays via <audio>.
      * htmlMetronomeEl is a generated short click loop used when there is no
      * uploaded audio and no Web Audio; it is intentionally separate from
@@ -26,7 +31,7 @@
     this.htmlMetronomeEl = null; this.htmlMetronomeUrl = null;
     this.htmlMetronomeBpm = 0; this.htmlMetronomeLoopSec = 0;
     this.htmlMetronomeLoading = false; this.htmlMetronomeWaiters = [];
-    /* HTML5 hit sounds: real MP3s from /sounds, synthesized data URI fallback. */
+    /* HTML5 hit sounds: generated data URIs (no /sounds request in the lite build). */
     this.htmlHitSounds = null;
     /* 自然播完回调；pause/stop 不触发。 */
     this.onBgmEnded = null;
@@ -42,13 +47,55 @@
       if (p && typeof p.then === 'function') p.then(ok, bad);
     } catch (e) { bad(e); }
   }
+  /* 老 WebKit（webkitAudioContext）可能只有 noteOn/noteOff，或 disconnect 必须带目标节点。
+   * 这里统一兜底；失败也不抛，避免暂停路径被旧内核差异打断。 */
+  function liteStartSource(node, when, offset) {
+    try {
+      if (typeof node.start === 'function') {
+        if (when === undefined) node.start();
+        else if (offset === undefined) node.start(when);
+        else node.start(when, offset);
+        return;
+      }
+    } catch (e) { /* try legacy noteOn below */ }
+    try {
+      var legacy = node.noteOn || node.webkitNoteOn;
+      if (typeof legacy === 'function') {
+        if (when === undefined) legacy.call(node);
+        else if (offset === undefined) legacy.call(node, when);
+        else legacy.call(node, when, offset);
+      }
+    } catch (e2) { /* old kernel cannot start this source */ }
+  }
+  function liteStopSource(node, when) {
+    try {
+      if (typeof node.stop === 'function') {
+        if (when === undefined) node.stop(); else node.stop(when);
+        return;
+      }
+    } catch (e) { /* try legacy noteOff below */ }
+    try {
+      var legacy = node.noteOff || node.webkitNoteOff;
+      if (typeof legacy === 'function') {
+        if (when === undefined) legacy.call(node); else legacy.call(node, when);
+      }
+    } catch (e2) { /* old kernel cannot stop this source */ }
+  }
+  function liteDisconnectNode(node, target) {
+    try {
+      if (target && typeof node.disconnect === 'function') node.disconnect(target);
+      else if (typeof node.disconnect === 'function') node.disconnect();
+    } catch (e) {
+      try { if (typeof node.disconnect === 'function') node.disconnect(0); } catch (e2) { /* nothing else to try */ }
+    }
+  }
   LiteAudio.prototype.init = function () {
     if (this.useHtml5) return; /* already initialized as HTML5 fallback */
     if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return; }
     var AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) {
       /* No Web Audio API. Imported BGM uses HTML5 <audio>; synth-only charts
-       * use preloaded MP3 hit sounds (or generated data-URI fallbacks). */
+       * use generated data-URI hit sounds (nothing is fetched from /sounds). */
       this.useHtml5 = true;
       if (legacyIsIE() && window.console) {
         console.log('[Lite] HTML5 audio mode', {
@@ -68,11 +115,13 @@
       this.bgmGain.connect(this.masterGain);
       this.sfxGain = this.ctx.createGain(); this.sfxGain.gain.value = this.effectVolume;
       this.sfxGain.connect(this.masterGain);
-      this.loadBuiltinSounds();
+      /* 打击音 / UI 音全部由 WebAudio 合成，不请求 /sounds。 */
+      this.preRenderHitSounds();
     } catch (e) { this.disabled = true; }
   };
-  /* Pre-render per-note-type hit sounds (tap/touch/slide) offline. These are the
-   * procedural fallback; loadBuiltinSounds() may upgrade them with packaged OGG. */
+  /* Pre-render per-note-type hit sounds (tap/touch/slide) + the ui plink offline.
+   * These synthesised buffers are the only Web Audio hit-sound source: the lite
+   * build has no skin packaging and never loads /sounds. */
   LiteAudio.prototype.preRenderHitSounds = function () {
     var sr = this.ctx ? this.ctx.sampleRate : 44100;
     var OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
@@ -88,7 +137,9 @@
          * playHitSound 里的实时振荡器路径）。原先那条 `else if (result)`
          * 永远不会拿到 AudioBuffer，删掉。 */
         var result = off.startRendering();
-        var store = function (b) { if (b) self.hitSoundBuffers[key] = b; };
+        var store = function (b) {
+          if (b) { self.builtinHitBuffers[key] = b; self.syncLiteHitBuffer(key); }
+        };
         if (result && typeof result.then === 'function') result.then(store, function () {});
       } catch (e) { /* fall back to oscillator path per-call */ }
     };
@@ -121,7 +172,8 @@
       o.connect(f); f.connect(g); g.connect(out); o.start(0); o.stop(0.16);
     });
     /* ui: crisp 2-note plink (sine 1240 + 1860 Hz, 60ms) — same recipe as the
-     * full version, used for DOM button/card clicks when ui.ogg is absent. */
+     * full version, used for DOM button/card clicks (the only ui sound source:
+     * nothing is packaged, nothing is fetched). */
     render('ui', 0.08, function (ctx, out) {
       var o1 = ctx.createOscillator(), o2 = ctx.createOscillator(), g = ctx.createGain();
       o1.type = 'sine'; o1.frequency.value = 1240;
@@ -131,40 +183,50 @@
       o1.start(0); o2.start(0); o1.stop(0.06); o2.stop(0.06);
     });
   };
-  /* 打包音效：iOS / WebKit 完全无法解码 OGG Vorbis，所以每个音效按
-   * ogg → mp3 → m4a → wav 依次尝试，用第一个能成功解码的（与完整版
-   * AudioManager.loadBuiltinSounds 同口径）。wav 放最后：通用但体积大。
-   * 全部失败时保留 preRenderHitSounds / 实时振荡器的合成音。
-   * 无 Web Audio 的浏览器在 useHtml5 处已返回；有 Web Audio 但无 fetch 的
-   * 老 WebKit（Chrome 22 / Safari 6）跳过整个加载，直接用合成音。 */
-  var SOUND_EXTS = ['ogg', 'mp3', 'm4a', 'wav'];
-  LiteAudio.prototype.loadBuiltinSounds = function () {
-    if (this.useHtml5 || !this.ctx) return;
-    this.preRenderHitSounds(); /* guarantee a fallback is ready immediately */
-    if (!window.fetch || !this.ctx.decodeAudioData) return;
-    var self = this;
-    var names = ['tap', 'touch', 'slide', 'ui'];
-    var tryExt = function (name, i) {
-      if (i >= SOUND_EXTS.length) return; /* 全格式失败 → 合成音 */
-      /* advanced 防止 404 / decode 失败 / 网络 reject 多条路径重复递归。 */
-      var advanced = false;
-      var next = function () { if (advanced) return; advanced = true; tryExt(name, i + 1); };
-      var url = '../sounds/' + name + '.' + SOUND_EXTS[i];
-      try {
-        fetch(url).then(function (res) {
-          if (!res || !res.ok) { next(); return null; }
-          return res.arrayBuffer();
-        }).then(function (ab) {
-          if (!ab) { next(); return; }
-          decodeOnce(self.ctx, ab, function (buf) {
-            if (buf) self.hitSoundBuffers[name] = buf;
-            else next();
-          }, next);
-        }).catch(next);
-      } catch (e) { next(); }
-    };
-    for (var i = 0; i < names.length; i++) tryExt(names[i], 0);
+
+  LiteAudio.prototype.syncLiteHitBuffer = function (slot) {
+    var next = this.skinHitBuffers[slot] || this.builtinHitBuffers[slot];
+    if (next) this.hitSoundBuffers[slot] = next;
+    else delete this.hitSoundBuffers[slot];
   };
+
+  /* Decode the current in-memory skin sound for each tap/touch/slide slot.
+   * Missing or failed slots keep their current effective buffer; there is no
+   * per-import candidate chain and no reset to builtin. */
+  LiteAudio.prototype.applySkinSounds = function () {
+    if (!this.ctx || typeof LiteSkin === 'undefined') return;
+    var token = ++this.skinSoundToken;
+    var ref = { audio: this };
+    var ctx = this.ctx;
+    var hitBuffers = this.hitSoundBuffers;
+    var builtin = this.builtinHitBuffers;
+    var skins = this.skinHitBuffers;
+    function sync(slot) {
+      var next = skins[slot] || builtin[slot];
+      if (next) hitBuffers[slot] = next;
+      else delete hitBuffers[slot];
+    }
+    function replace(slot, blob) {
+      if (!blob) return; /* slot unchanged -> keep current effective buffer */
+      var fr = new FileReader();
+      fr.onerror = function () { /* keep previous skin sound */ };
+      fr.onload = function () {
+        decodeOnce(ctx, fr.result, function (buf) {
+          if (token !== ref.audio.skinSoundToken) return;
+          skins[slot] = buf;
+          sync(slot);
+        }, function () { /* decode failed -> keep previous skin sound */ });
+      };
+      fr.readAsArrayBuffer(blob);
+    }
+    var slots = ['tap', 'touch', 'slide'];
+    for (var i = 0; i < slots.length; i++) {
+      replace(slots[i], LiteSkin.soundBlob(slots[i]));
+    }
+  };
+
+  /* 不再有 loadBuiltinSounds()：Lite 版不请求 ../sounds/。命中音只有三条路：
+   * 内存皮肤包音效、preRenderHitSounds() 合成 buffer、实时振荡器兜底。 */
   LiteAudio.prototype.playHitSound = function (type) {
     if (this.useHtml5) {
       /* Only when there is no music: an uploaded/server track owns the only
@@ -219,9 +281,10 @@
       o.onended = function () { stopCleanup([o, o2, g]); };
     }
   };
-  /* Play the UI click sound (ui.ogg when shipped, synthesized plink otherwise).
-   * init() runs here because callers are always inside a click handler, which is
-   * the only place AudioContext creation/resume is allowed by autoplay policy. */
+  /* Play the UI click sound (pre-rendered 1240/1860Hz plink, live oscillator as
+   * backstop). init() runs here because callers are always inside a click
+   * handler, which is the only place AudioContext creation/resume is allowed by
+   * autoplay policy. */
   LiteAudio.prototype.playUiSound = function () {
     if (this.effectVolume <= 0) return;
     this.init();
@@ -325,7 +388,7 @@
    * No external audio assets: synthesize a 4-beat click loop in JS, wrap it in
    * WAV for normal browsers and only load lamejs for IE (which wants MP3).
    * IE9 has no Blob, so it stays silent; IE10+ can use this path. */
-  var LAMEJS_CDNS = [
+  var LAMEJS_CDNS = window.__NO_REMOTE_SCRIPTS__ ? [] : [
     'https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js',
     'https://unpkg.com/lamejs@1.2.1/lame.min.js'
   ];
@@ -686,6 +749,8 @@
       return;
     }
     if (this.bgmGain && this.ctx) {
+      /* 暂停期间调音量不要顺手把 BGM 解除静音。 */
+      if (!this.isPlaying) { this.bgmGain.gain.value = 0; return; }
       /* setTargetAtTime 从最早的 Web Audio 草案就在 AudioParam 上，
        * 原来那条 `else gain.value = ...` 永远不会命中。 */
       this.bgmGain.gain.setTargetAtTime(this.musicVolume, this.ctx.currentTime, 0.015);
@@ -798,6 +863,9 @@
     });
   };
 
+  /* 没有 Web Audio 时的 HTML5 命中音：直接把 buildHitPcm 生成的 PCM 包成
+   * WAV / MP3（IE）data URI 交给 <audio>，**不再请求 ../sounds/**。
+   * 生成失败（老浏览器缺 Blob / lamejs 不可用）时该音效保持静音，不影响游玩。 */
   LiteAudio.prototype.prepareHtml5HitSounds = function () {
     if (!this.useHtml5 || this.htmlHitSounds) return;
     var self = this;
@@ -810,23 +878,25 @@
         el.volume = self.effectVolume;
         attachMediaEl(el);
         el.onerror = function () {
-          if (el.__liteSynthTried) return;
-          el.__liteSynthTried = true;
-          self.synthesizeHtml5HitSound(type, function (url) {
-            if (!url) return;
-            el.src = url;
-            try { el.load(); } catch (e1) {}
-          });
+          if (window.console) {
+            console.warn('[Lite] hit sound media error', type, el.error && el.error.code);
+          }
         };
-        el.src = '../sounds/' + type + '.mp3';
-        try { el.load(); } catch (e2) {}
         self.htmlHitSounds[type] = el;
+        self.synthesizeHtml5HitSound(type, function (url) {
+          if (!url) return;
+          el.src = url;
+          try { el.load(); } catch (e1) {}
+        });
       })(types[i]);
     }
   };
 
   LiteAudio.prototype.synthesizeHtml5HitSound = function (type, callback) {
-    var pcm = buildHitPcm(type);
+    /* 老浏览器可能缺 Int16Array / DataView / Blob：直接静音，不能抛错中断开游。 */
+    if (!legacyCanMakeBlobAudio()) { callback(null); return; }
+    var pcm;
+    try { pcm = buildHitPcm(type); } catch (e0) { callback(null); return; }
     var finish = function (blob) {
       if (!blob) { callback(null); return; }
       blobToDataUrl(blob, callback);
@@ -964,6 +1034,7 @@
       return;
     }
     if (!this.ctx) return; this.stop();
+    this.setBgmGainImmediate(this.musicVolume);
     /* startTime is anchored so getCurrentTime() returns startChartSec - leadInSec
      * right after play() and counts up normally. Real audio begins when the
      * chart clock reaches the offset (baseStart), from the song's beginning
@@ -985,23 +1056,84 @@
         if (self.onBgmEnded) self.onBgmEnded();
       };
       if (baseStart >= this.ctx.currentTime) {
-        src.start(baseStart, 0);
+        liteStartSource(src, baseStart, 0);
       } else {
-        src.start(this.ctx.currentTime, audioStartSec);
+        liteStartSource(src, this.ctx.currentTime, audioStartSec);
       }
     } else {
       this.startSynthesizedMusic(Math.max(0, audioStartSec), effLeadIn);
     }
   };
+  LiteAudio.prototype.seek = function (targetChartSec) {
+    if (!this.isPlaying) return;
+    var audioTarget = (targetChartSec || 0) - this.userOffset;
+    if (this.compatMode) this.chartWallMs = now() - audioTarget * 1000;
+    var self = this;
+    if (this.useHtml5) {
+      this.startTime = now() - audioTarget * 1000;
+      if (this.htmlAudioEl && !this.forceSynth) {
+        try { this.htmlAudioEl.currentTime = Math.max(0, audioTarget); } catch (e) {}
+      }
+      return;
+    }
+    if (!this.ctx) return;
+    this.startTime = this.ctx.currentTime - audioTarget;
+    var useBuffer = this.hasUploadedAudio && !this.forceSynth && this.bgmBuffer;
+    if (useBuffer && this.bgmBuffer && this.bgmGain) {
+      if (this.bgmSource) {
+        var oldSrc = this.bgmSource;
+        this.bgmSource = null;
+        liteStopSource(oldSrc);
+        liteDisconnectNode(oldSrc, this.bgmGain);
+      }
+      var src = this.ctx.createBufferSource(); src.buffer = this.bgmBuffer;
+      this.bgmSource = src;
+      src.connect(this.bgmGain);
+      src.onended = function () {
+        if (self.bgmSource !== src) return;
+        self.bgmSource = null;
+        self.isPlaying = false;
+        if (self.onBgmEnded) self.onBgmEnded();
+      };
+      var when = audioTarget >= 0 ? this.ctx.currentTime : this.ctx.currentTime - audioTarget;
+      var offset = Math.max(0, audioTarget);
+      liteStartSource(src, when, offset);
+    } else if (this.scoreReader && this.scoreReader.getSnapshot().isPlaying) {
+      this.clearSynthEndTimer();
+      this.scoreReader.seek(audioTarget);
+    }
+  };
+  LiteAudio.prototype.setBgmGainImmediate = function (value) {
+    if (!this.bgmGain) return;
+    try { this.bgmGain.gain.value = value; } catch (e) { /* gain param unavailable */ }
+  };
   LiteAudio.prototype.pause = function () { if (!this.isPlaying) return; this.pauseTime = this.getCurrentTime(); this.stop(); };
+  LiteAudio.prototype.clearSynthEndTimer = function () {
+    if (this.synthEndTimer !== null) {
+      clearTimeout(this.synthEndTimer);
+      this.synthEndTimer = null;
+    }
+  };
+  LiteAudio.prototype.hasFiniteBgm = function () {
+    if (this.useHtml5) return !!this.htmlAudioEl;
+    if (this.hasUploadedAudio && this.bgmBuffer && !this.forceSynth) return true;
+    return !!(this.forceSynth && !this.synthScoreLoops && this.synthScoreId);
+  };
   LiteAudio.prototype.stop = function () {
     this.isPlaying = false;
+    this.clearSynthEndTimer();
     if (this.useHtml5) {
       if (this.htmlAudioEl) { try { this.htmlAudioEl.pause(); } catch (e) {} }
       if (this.htmlMetronomeEl) { try { this.htmlMetronomeEl.pause(); } catch (e2) {} }
       return;
     }
-    if (this.bgmSource) { try { this.bgmSource.stop(); this.bgmSource.disconnect(); } catch (e) {} this.bgmSource = null; }
+    /* 硬静音：老内核里 stop()/disconnect() 可能不可用或抛错，但 gain.value 一定有效。 */
+    this.setBgmGainImmediate(0);
+    if (this.bgmSource) {
+      liteStopSource(this.bgmSource);
+      liteDisconnectNode(this.bgmSource, this.bgmGain);
+      this.bgmSource = null;
+    }
     if (this.scoreReader) { try { this.scoreReader.stop(); } catch (e) {} }
   };
   LiteAudio.prototype.getCurrentTime = function () {
@@ -1047,7 +1179,22 @@
     }
     if (!neonScore) return;
     if (!this.chiptuneBank) this.chiptuneBank = new LiteChiptuneSoundbank();
-    if (!this.scoreReader) this.scoreReader = new NeonLite.ScoreReader(this.chiptuneBank);
+    if (!this.scoreReader) {
+      this.scoreReader = new NeonLite.ScoreReader(this.chiptuneBank);
+      var self = this;
+      this.scoreReader.onEnded(function () {
+        if (!self.isPlaying || self.synthScoreLoops) return;
+        self.clearSynthEndTimer();
+        self.synthEndTimer = setTimeout(function () {
+          self.synthEndTimer = null;
+          if (!self.isPlaying) return;
+          self.isPlaying = false;
+          if (self.onBgmEnded) self.onBgmEnded();
+        }, 600);
+      });
+    }
+    this.synthScoreLoops = loops;
+    this.clearSynthEndTimer();
     try {
       this.scoreReader.startAtChartTime(this.ctx, this.bgmGain, neonScore, startOffset, leadInSec, 1, loops);
     } catch (e) {

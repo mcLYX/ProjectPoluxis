@@ -132,6 +132,11 @@ html, body {
   --glass-fill: rgba(13, 17, 24, 0.45);
   --glass-fill-strong: rgba(14, 18, 26, 0.58);
 
+  /* Accent RGB components for alpha tints. Inline hudAccentVars() overrides this
+     per chart/button; rgba(var(...), alpha) works down to iOS 15.4 without
+     relying on Safari 16.2+ color-mix(). */
+  --hud-accent-rgb: 34, 211, 238;
+
   /* Text hierarchy (white at decreasing alpha) */
   --text-1: rgba(255, 255, 255, 0.92);
   --text-2: rgba(255, 255, 255, 0.70);
@@ -164,6 +169,13 @@ html, body {
   background-image: linear-gradient(var(--surface-2), var(--surface-2));
   -webkit-backdrop-filter: blur(var(--glass-blur-lg)) saturate(150%);
   backdrop-filter: blur(var(--glass-blur-lg)) saturate(150%);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--glass-shadow), var(--glass-rim);
+}
+/* Nested modal card inside an already-blurred backdrop: avoids double backdrop-filter pass */
+.glass-panel-modal {
+  background-color: var(--glass-fill-strong);
+  background-image: linear-gradient(var(--surface-2), var(--surface-2));
   border: 1px solid var(--glass-border-strong);
   box-shadow: var(--glass-shadow), var(--glass-rim);
 }
@@ -232,19 +244,19 @@ html, body {
 .glass-accent {
   background-color: var(--glass-fill);
   background-image: linear-gradient(
-    color-mix(in srgb, var(--hud-accent, #22d3ee) 14%, transparent),
-    color-mix(in srgb, var(--hud-accent, #22d3ee) 14%, transparent));
-  border: 1px solid color-mix(in srgb, var(--hud-accent, #22d3ee) 45%, transparent);
+    rgba(var(--hud-accent-rgb, 34, 211, 238), 0.14),
+    rgba(var(--hud-accent-rgb, 34, 211, 238), 0.14));
+  border: 1px solid rgba(var(--hud-accent-rgb, 34, 211, 238), 0.45);
   color: var(--text-1);
-  box-shadow: 0 0 18px color-mix(in srgb, var(--hud-accent, #22d3ee) 22%, transparent),
+  box-shadow: 0 0 18px rgba(var(--hud-accent-rgb, 34, 211, 238), 0.22),
               var(--glass-rim-soft);
   transition: background-image 160ms ease, box-shadow 160ms ease, transform 120ms ease;
 }
 .glass-accent:hover {
   background-image: linear-gradient(
-    color-mix(in srgb, var(--hud-accent, #22d3ee) 24%, transparent),
-    color-mix(in srgb, var(--hud-accent, #22d3ee) 24%, transparent));
-  box-shadow: 0 0 26px color-mix(in srgb, var(--hud-accent, #22d3ee) 38%, transparent),
+    rgba(var(--hud-accent-rgb, 34, 211, 238), 0.24),
+    rgba(var(--hud-accent-rgb, 34, 211, 238), 0.24));
+  box-shadow: 0 0 26px rgba(var(--hud-accent-rgb, 34, 211, 238), 0.38),
               var(--glass-rim);
 }
 .glass-accent:active {
@@ -277,6 +289,13 @@ html, body {
   transform: translateZ(0);
 }
 
+/* 玻璃容器内部不再叠加第二层 backdrop-filter，保留半透明纯色底与边框阴影，
+   视觉几乎等价，同时消除嵌套高斯模糊带来的合成器开销。 */
+:is(.editor-sidebar-glass, .glass-panel, .glass-panel-strong) :is(.glass-btn, .glass-btn-primary, .glass-panel, .glass-panel-strong) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
 /* 引擎完全不支持 backdrop-filter 时（老 Android WebView / 旧内核），把玻璃底
    烘焙得更实：此时退化成"深色半透明面板"而不是"几乎透明"，可读性优先。
    支持模糊的引擎（含现代 Android WebView / Chromium）走上面的轻量底，保持
@@ -295,20 +314,20 @@ html, body {
 .glass-btn-primary {
   background-color: var(--glass-fill);
   background-image: linear-gradient(
-    color-mix(in srgb, var(--hud-accent, #22d3ee) 18%, transparent),
-    color-mix(in srgb, var(--hud-accent, #22d3ee) 18%, transparent));
+    rgba(var(--hud-accent-rgb, 34, 211, 238), 0.18),
+    rgba(var(--hud-accent-rgb, 34, 211, 238), 0.18));
   -webkit-backdrop-filter: blur(10px) saturate(140%);
   backdrop-filter: blur(10px) saturate(140%);
-  border: 1px solid color-mix(in srgb, var(--hud-accent, #22d3ee) 50%, transparent);
+  border: 1px solid rgba(var(--hud-accent-rgb, 34, 211, 238), 0.5);
   color: var(--text-1);
-  box-shadow: 0 0 24px color-mix(in srgb, var(--hud-accent, #22d3ee) 30%, transparent),
+  box-shadow: 0 0 24px rgba(var(--hud-accent-rgb, 34, 211, 238), 0.3),
               inset 0 1px 0 rgba(255, 255, 255, 0.20);
 }
 .glass-btn-primary:hover {
   background-image: linear-gradient(
-    color-mix(in srgb, var(--hud-accent, #22d3ee) 28%, transparent),
-    color-mix(in srgb, var(--hud-accent, #22d3ee) 28%, transparent));
-  box-shadow: 0 0 34px color-mix(in srgb, var(--hud-accent, #22d3ee) 45%, transparent),
+    rgba(var(--hud-accent-rgb, 34, 211, 238), 0.28),
+    rgba(var(--hud-accent-rgb, 34, 211, 238), 0.28));
+  box-shadow: 0 0 34px rgba(var(--hud-accent-rgb, 34, 211, 238), 0.45),
               inset 0 1px 0 rgba(255, 255, 255, 0.26);
 }
 
@@ -316,11 +335,11 @@ html, body {
  * 侧栏里同时出现两团强光会盖过周围控件。放在 .glass-btn-primary:hover 之后，
  * 同特异性下后者胜出；配色仍跟随 --hud-accent。 */
 .glass-btn-primary-soft {
-  box-shadow: 0 0 10px color-mix(in srgb, var(--hud-accent, #22d3ee) 16%, transparent),
+  box-shadow: 0 0 10px rgba(var(--hud-accent-rgb, 34, 211, 238), 0.16),
               inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 .glass-btn-primary-soft:hover {
-  box-shadow: 0 0 14px color-mix(in srgb, var(--hud-accent, #22d3ee) 24%, transparent),
+  box-shadow: 0 0 14px rgba(var(--hud-accent-rgb, 34, 211, 238), 0.24),
               inset 0 1px 0 rgba(255, 255, 255, 0.20);
 }
 
@@ -419,6 +438,89 @@ canvas {
 @keyframes clearBannerExit {
   0% { transform: scale(1); opacity: 1; }
   100% { transform: scale(1.2); opacity: 0; filter: blur(8px); }
+}
+
+/* Tutorial cinematic + coach motion */
+@keyframes tutorialTitleIn {
+  0% { opacity: 0; transform: translateY(26px) scaleX(0.82) scaleY(0.94); filter: blur(12px); }
+  55% { opacity: 1; transform: translateY(-4px) scaleX(1.04) scaleY(0.98); filter: blur(0); }
+  100% { opacity: 1; transform: none; filter: blur(0); }
+}
+@keyframes tutorialTitleOut {
+  0% { opacity: 1; transform: none; filter: blur(0); }
+  100% { opacity: 0; transform: translateY(-28px) scale(1.04); filter: blur(8px); }
+}
+@keyframes tutorialCoachIn {
+  0% { opacity: 0; transform: translateY(12px) scale(0.98); }
+  100% { opacity: 1; transform: none; }
+}
+.tutorial-title-in { animation: tutorialTitleIn 900ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.tutorial-title-out { animation: tutorialTitleOut 520ms ease-in both; }
+.tutorial-title-glow {
+  text-shadow: 0 0 18px rgba(103, 232, 249, 0.55), 0 0 70px rgba(103, 232, 249, 0.28);
+}
+.tutorial-aurora {
+  background:
+    radial-gradient(58% 48% at 50% 40%, rgba(34, 211, 238, 0.24) 0%, rgba(14, 116, 144, 0.10) 38%, transparent 72%),
+    radial-gradient(42% 38% at 68% 60%, rgba(52, 211, 153, 0.12) 0%, transparent 70%),
+    linear-gradient(180deg, #05070b 0%, #0a1820 55%, #05070b 100%);
+}
+.tutorial-coach-in { animation: tutorialCoachIn 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+
+@keyframes tutorialCursorBlink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+.tutorial-type-cursor {
+  display: inline-block;
+  animation: tutorialCursorBlink 1s steps(1, end) infinite;
+}
+
+.tutorial-cal-copy {
+  position: absolute;
+  top: 5vh;
+  left: 50%;
+  width: clamp(180px, 22vw, 260px);
+  transform: translateX(-50%);
+  transition: left 1s ease-in-out, transform 1s ease-in-out, opacity 300ms ease;
+}
+.tutorial-cal-copy[data-docked='true'] {
+  left: max(0.75rem, env(safe-area-inset-left));
+  max-height: calc(95vh - 1rem);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  transform: none;
+}
+.tutorial-cal-copy[data-docked='true']::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+.tutorial-cal-title,
+.tutorial-cal-desc {
+  transition: font-size 1s ease-in-out;
+}
+.tutorial-cal-controls {
+  transition: opacity 350ms ease, transform 350ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tutorial-title-in,
+  .tutorial-title-out,
+  .tutorial-coach-in,
+  .tutorial-type-cursor {
+    animation: none !important;
+  }
+  .tutorial-title-out { opacity: 0; }
+  .tutorial-cal-copy,
+  .tutorial-cal-title,
+  .tutorial-cal-desc,
+  .tutorial-cal-controls {
+    transition: none !important;
+  }
 }
 
 /* Responsive viewport adaptation for small devices (e.g., iPhone SE) */

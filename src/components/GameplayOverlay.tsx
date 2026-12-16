@@ -1,10 +1,11 @@
 import React from 'react';
 import { ArrowLeft, Pause, Play, RotateCcw } from 'lucide-react';
 import { useI18n } from '../i18n';
-import { useMods, getEffectiveMods } from '../modsStore';
+import { useMods, getEffectiveMods } from '../stores/modsStore';
 import type { ChartData } from '../types/game';
 import { adjustBrightness, FALLBACK_BG, withAlpha } from '../utils/appHelpers';
-import { TimingBar, type TimingBarHandle } from './TimingBar';
+import { hudAccentVars } from '../utils/style';
+import type { TimingBarHandle } from './TimingBar';
 
 type HudCssVars = React.CSSProperties & { [k: `--${string}`]: string };
 
@@ -14,7 +15,7 @@ export function buildHudPalette(rawBgScheme: ChartData['metadata']['bgScheme'] |
     : FALLBACK_BG;
   const accent = bgScheme.accentColor;
   const hudCssVars: HudCssVars = {
-    '--hud-accent': accent,
+    ...hudAccentVars(accent),
     '--hud-accent-20': withAlpha(accent, 0.2),
     '--hud-accent-30': withAlpha(accent, 0.3),
     '--hud-accent-40': withAlpha(accent, 0.4),
@@ -62,6 +63,9 @@ export interface GameplayHudProps {
   isLiteRenderer: boolean;
   isPlayTestMode: boolean;
   isVisualSettingsMode?: boolean;
+  tutorialMode?: boolean;
+  tutorialRetryOpen?: boolean;
+  tutorialCanRetry?: boolean;
   isSongEnded: boolean;
   countdownVal: number | null;
   playSession: number;
@@ -81,13 +85,13 @@ export interface GameplayHudProps {
   onRetry: () => void;
 }
 
-export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
+export const GameplayHud: React.FC<GameplayHudProps> = React.memo((p) => {
   const { t } = useI18n();
   const pal = buildHudPalette(p.currentChart.metadata.bgScheme);
 
   return (
     <div
-      className={`absolute inset-0 z-10 pointer-events-none transition-opacity duration-300 ${
+      className={`absolute inset-0 pointer-events-none transition-opacity duration-300 ${
         p.transitionPhase === 'fade-out' ? 'opacity-0' : 'opacity-100'
       }`}
       style={pal.hudCssVars}
@@ -98,11 +102,11 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
         <div
           ref={p.comboWrapRef}
           className="flex flex-col items-center select-none"
-          style={{ visibility: 'hidden' }}
+          style={{ visibility: 'hidden', contain: 'layout style paint', transform: 'translateZ(0)' }}
         >
           <div
             ref={p.comboNumRef}
-            className="text-[12rem] leading-none font-black font-orbitron text-white/[0.07] tracking-tighter"
+            className="text-[12rem] leading-none font-black font-orbitron text-white/[0.07] tracking-tighter tabular-nums min-w-[3.5ch] text-center"
             style={{ textShadow: 'none' }}
           >
             0
@@ -115,11 +119,11 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
           ref={p.comboBurstRef}
           aria-hidden="true"
           className="absolute flex items-center justify-center pointer-events-none"
-          style={{ display: 'none' }}
+          style={{ visibility: 'hidden', opacity: 0, contain: 'layout style paint', willChange: 'transform, opacity' }}
         >
           <div
             ref={p.comboBurstNumRef}
-            className="text-[10rem] font-black font-orbitron text-transparent tracking-tighter"
+            className="text-[10rem] font-black font-orbitron text-transparent tracking-tighter tabular-nums"
             style={{ WebkitTextStroke: `2px ${pal.comboBurstStroke}` }}
           >
             0
@@ -128,26 +132,14 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
       </div>
       )}
 
-      {/* Top HUD overlay */}
-      <div
-        className={`absolute inset-x-0 top-0 z-10 pointer-events-none bg-gradient-to-b ${
-          p.isLiteRenderer || p.isVisualSettingsMode
-            ? 'from-transparent to-transparent'
-            : 'from-black/55 via-black/15 to-transparent'
-        }`}
-      >
-        {!p.isLiteRenderer && (
-          <div className="absolute inset-x-0 top-0">
-            <TimingBar ref={p.timingBarRef} key={p.playSession} accentColor={pal.accent} />
-          </div>
-        )}
-
+      {/* Top HUD overlay（顶部黑色渐变已随 TimingBar 一并移至主画布下层，避免压暗彩虹条） */}
+      <div className="absolute inset-x-0 top-0 z-10 pointer-events-none">
         {!p.isVisualSettingsMode && (
         <div className="flex items-start justify-between px-4 pt-2">
-          <div>
+          <div data-tutorial-anchor="song">
             <div className="flex items-center gap-2">
               <span
-                className="px-2 py-0.5 rounded text-[10px] font-bold uppercase border backdrop-blur-md"
+                className="px-2 py-0.5 rounded text-[10px] font-bold uppercase border"
                 style={{
                   background: pal.hudAccent20,
                   color: pal.hudAccentLight,
@@ -165,16 +157,20 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
               {p.currentChart.metadata.title}
             </h2>
           </div>
-          <div className="text-right">
+          <div
+            data-tutorial-anchor="score"
+            className="text-right min-w-[180px]"
+            style={{ contain: 'layout style paint', transform: 'translateZ(0)' }}
+          >
             <div className="text-[10px] font-bold uppercase tracking-widest text-white/50">Score</div>
             <div
               ref={p.scoreRef}
-              className="text-3xl font-black font-orbitron tracking-tight gradient-text"
+              className="text-3xl font-black font-orbitron tracking-tight gradient-text tabular-nums"
               style={{ backgroundImage: `linear-gradient(90deg, #ffffff 0%, ${pal.hudAccentBright} 55%, #fcd34d 100%)` }}
             >
               00000000
             </div>
-            <div ref={p.accRankRef} style={{ color: pal.hudAccentLight }} className="text-xs font-mono">
+            <div ref={p.accRankRef} style={{ color: pal.hudAccentLight }} className="text-xs font-mono tabular-nums">
               ACC: 100.00% | RANK: --
             </div>
           </div>
@@ -208,8 +204,8 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
       )}
 
       {/* Dark Pause Overlay with Action Cards */}
-      {p.gameState === 'paused' && p.countdownVal === null && (
-        <div className="absolute inset-0 z-30 flex flex-col items-center justify-center pointer-events-auto">
+      {p.gameState === 'paused' && p.countdownVal === null && !p.tutorialRetryOpen && (
+        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center pointer-events-auto">
           <div aria-hidden className="absolute inset-0 bg-black/65 backdrop-blur-md" />
           <div
             className="glass-panel-strong relative text-center max-w-sm w-full p-6 rounded-3xl animate-in zoom-in-95 duration-200"
@@ -229,7 +225,7 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
               <button
                 onClick={p.onExit}
                 className="glass-btn w-14 h-14 rounded-full text-white/85 hover:text-white flex items-center justify-center cursor-pointer group"
-                title={p.isPlayTestMode ? t('hud.backToEditor') : t('hud.backToMenu')}
+                title={p.tutorialMode ? t('hud.exitTutorial') : p.isPlayTestMode ? t('hud.backToEditor') : t('hud.backToMenu')}
               >
                 <ArrowLeft size={22} className="group-hover:-translate-x-0.5 transition" />
               </button>
@@ -249,29 +245,31 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
                 <Play size={26} className="fill-white translate-x-0.5" />
               </button>
 
-              <button
-                onClick={p.onRetry}
-                className="w-14 h-14 rounded-full border flex items-center justify-center transition cursor-pointer group"
-                title={t('hud.retry')}
-                style={{
-                  borderColor: pal.hudAccent40,
-                  background: withAlpha(pal.accent, 0.1),
-                  color: pal.hudAccentLight,
-                  boxShadow: `0 0 16px ${pal.hudAccent10}, inset 0 1px 0 rgba(255,255,255,0.12)`,
-                }}
-                onMouseEnter={(e) => {
-                  const el = e.currentTarget as HTMLButtonElement;
-                  el.style.background = withAlpha(pal.accent, 0.2);
-                  el.style.color = pal.hudAccentBright;
-                }}
-                onMouseLeave={(e) => {
-                  const el = e.currentTarget as HTMLButtonElement;
-                  el.style.background = withAlpha(pal.accent, 0.1);
-                  el.style.color = pal.hudAccentLight;
-                }}
-              >
-                <RotateCcw size={20} className="group-hover:rotate-45 transition" />
-              </button>
+              {(!p.tutorialMode || p.tutorialCanRetry !== false) && (
+                <button
+                  onClick={p.onRetry}
+                  className="w-14 h-14 rounded-full border flex items-center justify-center transition cursor-pointer group"
+                  title={p.tutorialMode ? t('hud.retrySection') : t('hud.retry')}
+                  style={{
+                    borderColor: pal.hudAccent40,
+                    background: withAlpha(pal.accent, 0.1),
+                    color: pal.hudAccentLight,
+                    boxShadow: `0 0 16px ${pal.hudAccent10}, inset 0 1px 0 rgba(255,255,255,0.12)`,
+                  }}
+                  onMouseEnter={(e) => {
+                    const el = e.currentTarget as HTMLButtonElement;
+                    el.style.background = withAlpha(pal.accent, 0.2);
+                    el.style.color = pal.hudAccentBright;
+                  }}
+                  onMouseLeave={(e) => {
+                    const el = e.currentTarget as HTMLButtonElement;
+                    el.style.background = withAlpha(pal.accent, 0.1);
+                    el.style.color = pal.hudAccentLight;
+                  }}
+                >
+                  <RotateCcw size={20} className="group-hover:rotate-45 transition" />
+                </button>
+              )}
             </div>
 
             <div className="text-[10px] text-white/45 uppercase tracking-wider">
@@ -292,7 +290,8 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
             }`}
           >
             <div
-              className="w-full h-1 rounded-full overflow-hidden border backdrop-blur-sm"
+              data-tutorial-anchor="progress"
+              className="w-full h-1 rounded-full overflow-hidden border"
               style={{
                 background: 'rgba(255,255,255,0.06)',
                 borderColor: 'rgba(255,255,255,0.12)',
@@ -301,11 +300,12 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
             >
               <div
                 ref={p.progressRef}
-                className="h-full w-full origin-left rounded-full transition-transform duration-100 ease-linear will-change-transform"
+                className="h-full w-full origin-left rounded-full will-change-transform"
                 style={{
                   background: pal.progressGradient,
                   boxShadow: `0 0 12px ${pal.hudAccent60}`,
                   transform: 'scaleX(0)',
+                  transition: 'transform 80ms linear',
                 }}
               />
             </div>
@@ -316,7 +316,7 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
             <button
               onClick={p.onTogglePause}
               disabled={p.isSongEnded}
-              className={`p-1.5 rounded-lg border backdrop-blur-md transition ${p.isSongEnded ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}
+              className={`p-1.5 rounded-lg border transition ${p.isSongEnded ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}
               title={p.isSongEnded ? t('hud.songEnded') : t('hud.pause')}
               style={{
                 background: withAlpha(pal.accent, 0.12),
@@ -332,19 +332,28 @@ export const GameplayHud: React.FC<GameplayHudProps> = (p) => {
           </div>
 
           {/* Speed & Active Mods */}
-          <GameplayModsBadges speedMultiplier={p.speedMultiplier} isPlayTestMode={p.isPlayTestMode} />
+          <GameplayModsBadges
+            speedMultiplier={p.speedMultiplier}
+            isPlayTestMode={p.isPlayTestMode}
+            tutorialMode={p.tutorialMode === true}
+          />
         </>
       )}
     </div>
   );
-};
+});
 
-const GameplayModsBadges: React.FC<{ speedMultiplier: number; isPlayTestMode: boolean }> = ({
+const GameplayModsBadges: React.FC<{
+  speedMultiplier: number;
+  isPlayTestMode: boolean;
+  tutorialMode: boolean;
+}> = ({
   speedMultiplier,
   isPlayTestMode,
+  tutorialMode,
 }) => {
   const mods = useMods();
-  const eff = getEffectiveMods(mods, false, isPlayTestMode);
+  const eff = getEffectiveMods(mods, tutorialMode, isPlayTestMode);
   return (
     <div className="absolute right-4 bottom-4 z-20 pointer-events-none font-mono text-[11px] text-white/55 flex items-center gap-2.5">
       <span>×{speedMultiplier.toFixed(1)}</span>
@@ -389,11 +398,11 @@ export const ClearBannerOverlay: React.FC<{
   );
 };
 
-export const WaitingEndButton: React.FC<{
+const HudCenterActionButton: React.FC<{
   bgScheme: ChartData['metadata']['bgScheme'] | undefined;
-  onFinish: () => void;
-}> = ({ bgScheme, onFinish }) => {
-  const { t } = useI18n();
+  label: string;
+  onClick: () => void;
+}> = ({ bgScheme, label, onClick }) => {
   const pal = buildHudPalette(bgScheme);
   return (
     <div
@@ -402,7 +411,7 @@ export const WaitingEndButton: React.FC<{
     >
       <button
         type="button"
-        onClick={onFinish}
+        onClick={onClick}
         className="pointer-events-auto px-9 py-3 rounded-xl border-2 font-orbitron font-black tracking-[0.18em] text-lg active:scale-95 transition-transform"
         style={{
           borderColor: pal.hudAccent40,
@@ -411,8 +420,24 @@ export const WaitingEndButton: React.FC<{
           boxShadow: `0 0 24px ${withAlpha(pal.accent, 0.25)}`,
         }}
       >
-        {t('hud.end')}
+        {label}
       </button>
     </div>
   );
+};
+
+export const WaitingEndButton: React.FC<{
+  bgScheme: ChartData['metadata']['bgScheme'] | undefined;
+  onFinish: () => void;
+}> = ({ bgScheme, onFinish }) => {
+  const { t } = useI18n();
+  return <HudCenterActionButton bgScheme={bgScheme} label={t('hud.end')} onClick={onFinish} />;
+};
+
+export const FastForwardButton: React.FC<{
+  bgScheme: ChartData['metadata']['bgScheme'] | undefined;
+  onFastForward: () => void;
+}> = ({ bgScheme, onFastForward }) => {
+  const { t } = useI18n();
+  return <HudCenterActionButton bgScheme={bgScheme} label={t('hud.fastForward')} onClick={onFastForward} />;
 };

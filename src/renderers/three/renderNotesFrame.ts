@@ -5,7 +5,8 @@ import type { getScrollDistance } from '../../utils/beatTime';
 import { layerDistAt, type ChartRuntime, type PreparedNote } from '../../utils/chartRuntime';
 import { layerColorAt, applyLayerTransform, type LayerTree, type LayerOffset } from '../../utils/layers';
 import { easingXY } from '../../utils/easing';
-import { applyJudgeOffset } from '../../utils/judgeOffset';
+import { applyJudgeOffset } from '../../stores/judgeOffsetStore';
+import { prunePointerTimeline, type PointerTimeline } from '../../shared/inputTimeline';
 import { HIT_WINDOW_MS, JUDGE_Z, SLIDE_HIT_HALF } from '../../gameplayConstants';
 import {
   createTouchJudgeState,
@@ -14,8 +15,9 @@ import {
   type TouchJudgeEnv,
   type TouchJudgeState,
 } from '../../systems/tapJudge';
-import type { SceneGroups } from '../../scenes/sceneGroups';
+import type { SceneGroups } from './sceneGroups';
 import { buildSlideTubeGeometry, type SlideNodeSnapshot } from './slideGeometry';
+import { slidePipeFadeUniforms } from './noteMeshFactory';
 import {
   SLIDE_PIPE_HALF,
   SLIDE_RED,
@@ -60,6 +62,8 @@ export interface RenderNotesFrameOpts {
   isPausedRef: React.MutableRefObject<boolean>;
   autoPlayRef: React.MutableRefObject<boolean>;
   judgedNotesRef: React.MutableRefObject<Set<string>>;
+  judgeCursorRef: React.MutableRefObject<number>;
+  pointerTimeline?: PointerTimeline;
   slideMeshesRef: React.MutableRefObject<Map<string, SlideMeshSet>>;
   noteMeshesRef: React.MutableRefObject<Map<string, { group: THREE.Group; projectionGroup: THREE.Group }>>;
   slideStateRef: React.MutableRefObject<Map<string, SlideRt>>;
@@ -75,7 +79,7 @@ export interface RenderNotesFrameOpts {
   projectionLeadRef: React.MutableRefObject<number>;
   effectTogglesRef: React.MutableRefObject<{
     bloom: boolean;
-    particles: boolean;
+    dynamicBg: boolean;
     projection: boolean;
     gridLines: boolean;
   }>;
@@ -91,6 +95,7 @@ export interface RenderNotesFrameOpts {
   mkTap: (c: string) => THREE.Group;
   mkTouch: (c: string) => THREE.Group;
   mkProj: (type: NoteType, c: string) => THREE.Group;
+  acquireNoteEntry?: (type: 'tap' | 'touch', colorHex: string) => { group: THREE.Group; projectionGroup: THREE.Group };
   commitJudgement: (note: PreparedNote, judgement: JudgementType, dtMs: number) => void;
   touchEnv: TouchJudgeEnv<PreparedNote>;
   retireNoteMeshes: (note: PreparedNote) => void;
@@ -122,6 +127,8 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
     isPausedRef,
     autoPlayRef,
     judgedNotesRef,
+    judgeCursorRef,
+    pointerTimeline,
     slideMeshesRef,
     noteMeshesRef,
     slideStateRef,
@@ -145,6 +152,7 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
     mkTap,
     mkTouch,
     mkProj,
+    acquireNoteEntry,
     commitJudgement,
     touchEnv,
     retireNoteMeshes,
@@ -153,6 +161,9 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
   _visNoteMeshes.length = 0;
   _visSlideNodes.length = 0;
   _visSlidePipes.length = 0;
+  const fadeZone = Math.max(1, -spawnLimit / 6);
+  slidePipeFadeUniforms.uPipeSpawnLimit.value = spawnLimit;
+  slidePipeFadeUniforms.uPipeFadeZone.value = isEditorModeRef.current ? 0 : fadeZone;
   const iterTotal = lastIdx - firstIdx;
 
   for (let q = 0; q < iterTotal; q++) {
@@ -162,9 +173,6 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
 
     if (note.type === 'slide') {
       const allNodes = getAllNodesEff(note);
-      if (playing && !isEditorModeRef.current) {
-        processSlide(note, applyJudgeOffset(curTime));
-      }
       const nliPre = note.layerIdx;
       let anyNodeInBand = false;
       for (let i = 0; i < allNodes.length; i++) {
@@ -210,11 +218,10 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
           nm.group.scale.set(vScale, vScale, 1);
           nm.group.rotation.z = -(allNodes[i].angle ?? 0);
           if (nm.proj) nm.proj.rotation.z = -(allNodes[i].angle ?? 0);
-          nm.fill.color.copy(cachedColor(isRed ? SLIDE_RED : noteEffectiveColor));
-          nm.innerWire?.color.copy(cachedColor(isRed ? SLIDE_RED : noteEffectiveColor));
-          nm.outerWire?.color.copy(cachedColor(defaultSkinOuterColorRef.current));
+          const innerColor = cachedColor(isRed ? SLIDE_RED : noteEffectiveColor);
+          const outerColor = cachedColor(defaultSkinOuterColorRef.current);
+          nm.fill.color.copy(innerColor);
 
-          const fadeZone = 12;
           const fadeInAlpha = isEditorModeRef.current
             ? 1
             : THREE.MathUtils.clamp((z - spawnLimit) / fadeZone, 0, 1);
@@ -222,34 +229,42 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
             nm.fill.map && !nm.fill.userData.defaultFill
               ? fadeInAlpha
               : (isRed ? 0.4 : i === 0 ? 0.2 : 0.26) * fadeInAlpha;
-          if (nm.innerWire)
+          if (nm.innerWire) {
+            nm.innerWire.color.copy(innerColor);
             nm.innerWire.opacity =
-              i === 0 && defaultSkinInnerEnabledRef.current ? 0.85 * fadeInAlpha : 0;
-          if (nm.outerWire)
+              i === 0 && defaultSkinInnerEnabledRef.current ? fadeInAlpha : 0;
+          }
+          if (nm.outerWire) {
+            nm.outerWire.color.copy(outerColor);
             nm.outerWire.opacity =
               i === 0 && defaultSkinOuterEnabledRef.current
                 ? defaultSkinOuterAlphaRef.current * fadeInAlpha
                 : 0;
+          }
         }
         if (nm.proj && nm.projMat) {
           const timeToHitMs = (allNodes[i].timeSec - curTime) * 1000;
           const leadMs = projectionLeadRef.current;
           const projEnabled = effectTogglesRef.current.projection !== false;
           const po =
-            !projEnabled || leadMs <= 0 || timeToHitMs < 0 || judged
+            !vis || !projEnabled || leadMs <= 0 || timeToHitMs < 0 || judged
               ? 0
               : THREE.MathUtils.clamp(1 - timeToHitMs / leadMs, 0, 0.95);
-          nm.proj.visible = vis && po > 0;
-          const headOff = offOf(note);
-          const projLanding = layerOffAtIdx(layerIdxOf(note), allNodes[i].timeSec);
-          nm.proj.position.set(
-            allNodes[i].x - headOff.x + projLanding.x,
-            allNodes[i].y - headOff.y + projLanding.y,
-            JUDGE_Z + 0.01,
-          );
-          nm.proj.scale.set(vScale, vScale, 1);
-          nm.projMat.color.copy(cachedColor(noteEffectiveColor));
-          nm.projMat.opacity = po;
+          if (po <= 0) {
+            nm.proj.visible = false;
+          } else {
+            nm.proj.visible = true;
+            const headOff = offOf(note);
+            const projLanding = layerOffAtIdx(layerIdxOf(note), allNodes[i].timeSec);
+            nm.proj.position.set(
+              allNodes[i].x - headOff.x + projLanding.x,
+              allNodes[i].y - headOff.y + projLanding.y,
+              JUDGE_Z + 0.01,
+            );
+            nm.proj.scale.set(vScale, vScale, 1);
+            nm.projMat.color.copy(cachedColor(noteEffectiveColor));
+            nm.projMat.opacity = po;
+          }
         }
       }
 
@@ -357,13 +372,19 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
         const eX = segPair.x(tau),
           eY = segPair.y(tau);
         const nli2 = note.layerIdx;
-        const lpts = (runtime.layerDist[nli2] && runtime.layerDist[nli2].points) || speedPoints;
+        const lpts = runtime.hasSpeedChanges
+          ? (runtime.layerDist[nli2] && runtime.layerDist[nli2].points) || speedPoints
+          : null;
         let midSpeed = false;
-        for (const p of lpts) {
-          if (p.timeSec > tA && p.timeSec < tB) {
-            midSpeed = true;
-            break;
+        if (lpts && lpts.length > 0) {
+          let lo = 0;
+          let hi = lpts.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (lpts[mid].timeSec <= tA) lo = mid + 1;
+            else hi = mid;
           }
+          if (lo < lpts.length && lpts[lo].timeSec < tB) midSpeed = true;
         }
         const scrollDistA = midSpeed ? layerDistAt(runtime, nli2, tA) : 0;
         const zAt = midSpeed
@@ -386,7 +407,7 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
           .set((ex * (eXHi - eXLo)) / 0.01, (ey * (eYHi - eYLo)) / 0.01, (zHi - zLo) / 0.01)
           .normalize();
         pipe.judgePlane.constant = -pipe.judgePlane.normal.dot(_vConsP);
-        pipe.farPlane.constant = isEditorModeRef.current ? -spawnLimit : Number.POSITIVE_INFINITY;
+        pipe.farPlane.constant = -spawnLimit;
 
         if (tau >= 0.999) {
           pipe.mesh.visible = false;
@@ -448,13 +469,33 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
         pipe.mesh.visible = true;
         _visSlidePipes.push(pipe);
         pipe.mid.set((ax + bx) / 2, (ay + by) / 2, (az + bz) / 2);
+        let sax = ax,
+          say = ay,
+          saz = az;
+        let sbx = bx,
+          sby = by,
+          sbz = bz;
+        const dz = sbz - saz;
+        if (Math.abs(dz) > 1e-4) {
+          if (saz > JUDGE_Z && pipe.clipAmount > 0.5 && sbz <= JUDGE_Z) {
+            const tClip = THREE.MathUtils.clamp((JUDGE_Z - saz) / dz, 0, 1);
+            sax += (sbx - sax) * tClip;
+            say += (sby - say) * tClip;
+            saz = JUDGE_Z;
+          }
+          if (sbz < spawnLimit && saz >= spawnLimit) {
+            const tFar = THREE.MathUtils.clamp((spawnLimit - saz) / (sbz - saz), 0, 1);
+            sbx = sax + (sbx - sax) * tFar;
+            sby = say + (sby - say) * tFar;
+            sbz = spawnLimit;
+          }
+        }
+        pipe.start.set(sax, say, saz);
+        pipe.end.set(sbx, sby, sbz);
 
         const nodeRt = rt?.nodes[i + 1];
         const isRed = !!nodeRt && nodeRt.missLocked && !nextJudged;
         pipe.mat.color.copy(cachedColor(isRed ? SLIDE_RED : noteEffectiveColor));
-        const pipeFadeAlpha = isEditorModeRef.current
-          ? 1
-          : THREE.MathUtils.clamp((Math.max(naturalA.z, naturalB.z) - spawnLimit) / 12, 0, 1);
         const pipeOpacity = isHoldingCrossSection
           ? isRed
             ? 0.6
@@ -462,7 +503,7 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
           : isRed
             ? 0.38
             : 0.25;
-        pipe.mat.opacity = pipeOpacity * pipeFadeAlpha;
+        pipe.mat.opacity = pipeOpacity;
       }
 
       continue;
@@ -481,14 +522,19 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
     const noteOff = offOf(note);
     if (vis) {
       if (!entry) {
-        const ng = note.type === 'tap' ? mkTap(noteEffectiveColor) : mkTouch(noteEffectiveColor);
-        const pg = mkProj(note.type, noteEffectiveColor);
+        const created = acquireNoteEntry
+          ? acquireNoteEntry(note.type, noteEffectiveColor)
+          : {
+              group: note.type === 'tap' ? mkTap(noteEffectiveColor) : mkTouch(noteEffectiveColor),
+              projectionGroup: mkProj(note.type, noteEffectiveColor),
+            };
+        const { group: ng, projectionGroup: pg } = created;
         landingOffOfInto(note, _landingOff);
         applyLayerTransform(note.x, note.y, _landingOff, _posTmp);
         pg.position.set(_posTmp.x, _posTmp.y, JUDGE_Z + 0.01);
         groupsRef.current?.gameplay.add(ng);
         groupsRef.current?.gameplay.add(pg);
-        entry = { group: ng, projectionGroup: pg };
+        entry = created;
         noteMeshesRef.current.set(note.id, entry);
       }
       applyLayerTransform(note.x, note.y, noteOff, _posTmp);
@@ -498,24 +544,25 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
       entry.group.visible = true;
       _visNoteMeshes.push(entry);
 
-      const fadeZone = 12;
       const fadeInAlpha = isEditorModeRef.current
         ? 1
         : THREE.MathUtils.clamp((nz - spawnLimit) / fadeZone, 0, 1);
+      const noteColor = cachedColor(noteEffectiveColor);
+      const outerColor = cachedColor(defaultSkinOuterColorRef.current);
       entry.group.children.forEach((child) => {
         if (child.userData.isBorder === 'inner') {
           if (child instanceof THREE.Mesh || child instanceof THREE.Line) {
             const m = child.material;
             if (m instanceof THREE.MeshBasicMaterial || m instanceof THREE.LineBasicMaterial) {
-              m.color.copy(cachedColor(noteEffectiveColor));
-              m.opacity = defaultSkinInnerEnabledRef.current ? 0.85 * fadeInAlpha : 0;
+              m.color.copy(noteColor);
+              m.opacity = defaultSkinInnerEnabledRef.current ? fadeInAlpha : 0;
             }
           }
         } else if (child.userData.isBorder === 'outer') {
           if (child instanceof THREE.Mesh || child instanceof THREE.Line) {
             const m = child.material;
             if (m instanceof THREE.MeshBasicMaterial || m instanceof THREE.LineBasicMaterial) {
-              m.color.copy(cachedColor(defaultSkinOuterColorRef.current));
+              m.color.copy(outerColor);
               m.opacity = defaultSkinOuterEnabledRef.current
                 ? defaultSkinOuterAlphaRef.current * fadeInAlpha
                 : 0;
@@ -525,7 +572,7 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
           child instanceof THREE.Mesh &&
           child.material instanceof THREE.MeshBasicMaterial
         ) {
-          child.material.color.copy(cachedColor(noteEffectiveColor));
+          child.material.color.copy(noteColor);
           child.material.opacity =
             child.material.map && !child.userData.defaultFill
               ? fadeInAlpha
@@ -540,58 +587,106 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
         !projEnabled || leadMs <= 0 || timeToHitMs < 0
           ? 0
           : THREE.MathUtils.clamp(1 - timeToHitMs / leadMs, 0, 0.95);
-      entry.projectionGroup.visible = po > 0;
-      landingOffOfInto(note, _landingOff);
-      applyLayerTransform(note.x, note.y, _landingOff, _posTmp);
-      entry.projectionGroup.position.set(
-        _posTmp.x,
-        _posTmp.y,
-        JUDGE_Z + 0.01,
-      );
-      entry.projectionGroup.scale.set(vScale, vScale, 1);
-      entry.projectionGroup.rotation.z = -((note.angle ?? 0) + _landingOff.angle * _DEG_TO_RAD);
-      entry.projectionGroup.children.forEach((c) => {
-        const material = (c as THREE.Mesh).material as THREE.MeshBasicMaterial | null;
-        if (!material) return;
-        material.color.copy(cachedColor(noteEffectiveColor));
-        material.opacity = po;
-      });
+      if (po <= 0) {
+        entry.projectionGroup.visible = false;
+      } else {
+        entry.projectionGroup.visible = true;
+        landingOffOfInto(note, _landingOff);
+        applyLayerTransform(note.x, note.y, _landingOff, _posTmp);
+        entry.projectionGroup.position.set(
+          _posTmp.x,
+          _posTmp.y,
+          JUDGE_Z + 0.01,
+        );
+        entry.projectionGroup.scale.set(vScale, vScale, 1);
+        entry.projectionGroup.rotation.z = -((note.angle ?? 0) + _landingOff.angle * _DEG_TO_RAD);
+        const children = entry.projectionGroup.children;
+        const col = cachedColor(noteEffectiveColor);
+        for (let ci = 0; ci < children.length; ci++) {
+          const material = (children[ci] as THREE.Mesh).material as THREE.MeshBasicMaterial | null;
+          if (!material) continue;
+          material.color.copy(col);
+          material.opacity = po;
+        }
+      }
     } else if (entry) {
       entry.group.visible = false;
       entry.projectionGroup.visible = false;
     }
+  }
 
-    if (playing && !judged && !isEditorModeRef.current && !note.fake) {
-      const judgeTime = applyJudgeOffset(curTime);
-      if (autoPlayRef.current && note.type === 'tap') {
-        const dt = (judgeTime - note.timeSec) * 1000;
-        if (dt >= 0) {
-          commitJudgement(note, 'S-Perfect', dt);
-          continue;
-        }
+  // 帧率无关判定通道：与渲染窗口（pastThreshold / negativeWindowed）解耦，
+  // 通过单调递增的 judgeCursor 保证卡顿后恢复时绝不漏判任何音符。
+  if (playing && !isEditorModeRef.current) {
+    const judgeTime = applyJudgeOffset(curTime);
+    const futureCutoff = judgeTime + HIT_WINDOW_MS / 1000 + 0.05;
+    let cursor = judgeCursorRef.current;
+    if (cursor < 0 || cursor > notes.length || judgedNotesRef.current.size === 0) cursor = 0;
+
+    while (cursor < notes.length) {
+      const cn = notes[cursor];
+      if (cn.fake) {
+        cursor++;
+        continue;
       }
-      if (note.type === 'touch') {
-        let track = touchTrackRef.current.get(note.id);
+      if (cn.type === 'slide') {
+        const nodeCount = getAllNodesEff(cn).length;
+        const rt = slideStateRef.current.get(cn.id);
+        let allDone = !!rt && rt.nodes.length === nodeCount;
+        if (allDone && rt) {
+          for (let k = 0; k < rt.nodes.length; k++) {
+            if (!rt.nodes[k].judged) {
+              allDone = false;
+              break;
+            }
+          }
+        }
+        if (!allDone) break;
+        cursor++;
+      } else {
+        if (!judgedNotesRef.current.has(cn.id)) break;
+        cursor++;
+      }
+    }
+    judgeCursorRef.current = cursor;
+
+    for (let i = cursor; i < notes.length; i++) {
+      const n = notes[i];
+      if (n.timeSec > futureCutoff) break;
+      if (n.fake) continue;
+      if (n.type === 'slide') {
+        processSlide(n, judgeTime);
+        continue;
+      }
+      if (judgedNotesRef.current.has(n.id)) continue;
+      if (autoPlayRef.current && n.type === 'tap') {
+        const dt = (judgeTime - n.timeSec) * 1000;
+        if (dt >= 0) commitJudgement(n, 'S-Perfect', dt);
+        continue;
+      }
+      if (n.type === 'touch') {
+        let track = touchTrackRef.current.get(n.id);
         if (!track) {
           track = createTouchJudgeState();
-          touchTrackRef.current.set(note.id, track);
+          touchTrackRef.current.set(n.id, track);
         }
         const dec = processTouchCore(
-          note,
+          n,
           judgeTime,
           autoPlayRef.current,
           track,
           touchEnv,
           tapJudgeDeps,
         );
-        if (dec) {
-          commitJudgement(note, dec.judgement, dec.dtMs);
-          continue;
-        }
+        if (dec) commitJudgement(n, dec.judgement, dec.dtMs);
       } else {
-        const dt = (judgeTime - note.timeSec) * 1000;
-        if (dt > HIT_WINDOW_MS) commitJudgement(note, 'Miss', dt);
+        const dt = (judgeTime - n.timeSec) * 1000;
+        if (dt > HIT_WINDOW_MS) commitJudgement(n, 'Miss', dt);
       }
+    }
+
+    if (pointerTimeline) {
+      prunePointerTimeline(pointerTimeline, judgeTime - 0.5);
     }
   }
 

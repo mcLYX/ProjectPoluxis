@@ -48,7 +48,9 @@ export class Soundbank {
   private externalTarget: AudioNode | null = null;
   private master: MasterEffectsChain | null = null;
   private channelStrips = new Map<VoiceId, ChannelStripNodes>();
+  private channelBusTargets = new Map<VoiceId, AudioBusTargets>();
   private channelStates = new Map<VoiceId, ChannelState>();
+  private anySolo = false;
   private masterVolume = 0.82;
   private currentBpm = 118;
   private renderMode: SoundbankRenderMode = 'full';
@@ -92,6 +94,7 @@ export class Soundbank {
         delaySendBus,
         masterGain,
         analyser: null,
+        getOrCreateAnalyser: () => null,
         noiseBuffer,
         syncTempo: () => {},
         setMasterVolume: (vol: number, immediate = false) => {
@@ -213,7 +216,7 @@ export class Soundbank {
   }
 
   public getAnalyser(): AnalyserNode | null {
-    return this.master?.analyser ?? null;
+    return this.master?.getOrCreateAnalyser() ?? null;
   }
 
   public getInstruments(): InstrumentDefinition[] {
@@ -268,9 +271,21 @@ export class Soundbank {
     this.applyChannelMix();
   }
 
+  private refreshAnySolo(): void {
+    let solo = false;
+    for (const st of this.channelStates.values()) {
+      if (st.solo) {
+        solo = true;
+        break;
+      }
+    }
+    this.anySolo = solo;
+  }
+
   public toggleSolo(id: VoiceId): void {
     const state = this.getChannelState(id);
     this.channelStates.set(id, { ...state, solo: !state.solo });
+    this.refreshAnySolo();
     this.applyChannelMix();
   }
 
@@ -282,19 +297,13 @@ export class Soundbank {
         solo: false,
       });
     }
+    this.anySolo = false;
     this.applyChannelMix();
   }
 
   public isVoiceAudible(id: VoiceId): boolean {
-    let anySolo = false;
-    for (const st of this.channelStates.values()) {
-      if (st.solo) {
-        anySolo = true;
-        break;
-      }
-    }
     const state = this.getChannelState(id);
-    if (anySolo) {
+    if (this.anySolo) {
       return state.solo && !state.muted;
     }
     return !state.muted;
@@ -331,6 +340,7 @@ export class Soundbank {
   private rebuildChannelStrips(): void {
     if (!this.ctx || !this.master) return;
     this.channelStrips.clear();
+    this.channelBusTargets.clear();
     for (const id of VOICE_IDS) {
       const dry = this.ctx.createGain();
       const reverb = this.ctx.createGain();
@@ -339,6 +349,12 @@ export class Soundbank {
       reverb.connect(this.master.reverbSendBus);
       delay.connect(this.master.delaySendBus);
       this.channelStrips.set(id, { dry, reverb, delay });
+      this.channelBusTargets.set(id, {
+        dry,
+        reverbSend: reverb,
+        delaySend: delay,
+        noiseBuffer: this.master.noiseBuffer,
+      });
     }
     this.applyChannelMix(true);
   }
@@ -369,15 +385,8 @@ export class Soundbank {
     if (!this.isVoiceAudible(voiceId)) return;
 
     const def = INSTRUMENT_LIBRARY[voiceId];
-    const strip = this.channelStrips.get(voiceId);
-    if (!def || !strip) return;
-
-    const bus: AudioBusTargets = {
-      dry: strip.dry,
-      reverbSend: strip.reverb,
-      delaySend: strip.delay,
-      noiseBuffer: this.master.noiseBuffer,
-    };
+    const bus = this.channelBusTargets.get(voiceId);
+    if (!def || !bus) return;
 
     if (this.renderMode === 'chiptune') {
       CHIPTUNE_VOICE_TRIGGERS[voiceId](ctx, bus, params);
@@ -421,6 +430,13 @@ export class Soundbank {
         variant,
       }
     );
+
+    const cleanupDelayMs = Math.max(200, Math.ceil((duration + 2.5) * 1000));
+    window.setTimeout(() => {
+      try { auditionGain.disconnect(); } catch { /* ignore */ }
+      try { auditionRev.disconnect(); } catch { /* ignore */ }
+      try { auditionDel.disconnect(); } catch { /* ignore */ }
+    }, cleanupDelayMs);
   }
 
   /**

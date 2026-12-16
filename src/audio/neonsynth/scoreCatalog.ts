@@ -22,6 +22,17 @@ export const SCORE_CATALOG: ScoreCatalogEntry[] = BUILTIN_TRACK_IDS.map((id) => 
   score: allScores[id] as ScoreFile,
 }));
 
+export const TUTORIAL_SCORE_ENTRY: ScoreCatalogEntry = {
+  id: 'tutorial-trance',
+  filePath: 'src/data/system-scores/tutorial.lms1',
+  score: allScores['tutorial-trance'] as ScoreFile,
+};
+
+export const BUILTIN_SCORE_ENTRIES: ScoreCatalogEntry[] = [
+  ...SCORE_CATALOG,
+  TUTORIAL_SCORE_ENTRY,
+];
+
 const importedScores: Record<string, ScoreFile> = {};
 
 export function registerImportedScore(id: string, score: ScoreFile): void {
@@ -40,11 +51,17 @@ function resolveScore(idOrTitle: string): ScoreFile | undefined {
     if (normalizeKey(id) === needle || normalizeKey(score.meta.title) === needle
       || normalizeKey(score.meta.theme) === needle) return score;
   }
-  const entry = SCORE_CATALOG.find((item) =>
+  const entry = BUILTIN_SCORE_ENTRIES.find((item) =>
     normalizeKey(item.id) === needle
     || normalizeKey(item.score.meta.title) === needle
     || normalizeKey(item.score.meta.theme) === needle);
-  return entry?.score;
+  if (entry) return entry.score;
+  // 内置谱面目录里的教程曲 id 是 'tutorial'（embedded://tutorial），
+  // 而系统乐句 id 是 'tutorial-trance'；卡片预览必须识别这个别名，否则会回退。
+  if (needle === 'tutorial' || needle === 'tutorialtrance' || needle === 'poluxistutorialtrance') {
+    return allScores['tutorial-trance'] as ScoreFile | undefined;
+  }
+  return undefined;
 }
 
 export function getScoreByIdOrTitle(idOrTitle: string): ScoreFile | undefined {
@@ -54,10 +71,15 @@ export function getScoreByIdOrTitle(idOrTitle: string): ScoreFile | undefined {
 export function getScoreCatalogEntry(idOrTitle: string): ScoreCatalogEntry | undefined {
   const needle = normalizeKey(idOrTitle);
   if (!needle) return undefined;
-  return SCORE_CATALOG.find((item) =>
+  const entry = BUILTIN_SCORE_ENTRIES.find((item) =>
     normalizeKey(item.id) === needle
     || normalizeKey(item.score.meta.title) === needle
     || normalizeKey(item.score.meta.theme) === needle);
+  if (entry) return entry;
+  if (needle === 'tutorial' || needle === 'tutorialtrance' || needle === 'poluxistutorialtrance') {
+    return TUTORIAL_SCORE_ENTRY;
+  }
+  return undefined;
 }
 
 function safeBpm(bpm: number, fallback = 120): number {
@@ -84,7 +106,7 @@ export function getCalibrationScore(bpm = 60): ScoreFile {
   return calibrationCache[key];
 }
 
-export function getTutorialTranceScore(bpm = 120): ScoreFile {
+export function getTutorialTranceScore(bpm = 96): ScoreFile {
   const key = String(Math.round(safeBpm(bpm) * 10) / 10);
   if (!tutorialCache[key]) tutorialCache[key] = withBpm(allScores['tutorial-trance'], Number(key));
   return tutorialCache[key];

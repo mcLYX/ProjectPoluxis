@@ -3,7 +3,8 @@ import type { RingPt } from '../../systems/geometry';
 import {
   TAP_SIZE,
   TOUCH_SIZE,
-  BLOOM_LAYER,
+  SLIDE_SIZE,
+  OUTLINE_BLOOM_LAYER,
   TAP_RING_OUTER,
   TOUCH_RING_OUTER,
   SLIDE_RING_OUTER,
@@ -36,6 +37,7 @@ export const _unitGeo = markShared(new THREE.PlaneGeometry(1, 1));
 // material.color * map, so a plain opaque quad sized to the note bbox is enough.
 export const _tapSkinGeo = markShared(new THREE.PlaneGeometry(TAP_SIZE, TAP_SIZE));
 export const _touchSkinGeo = markShared(new THREE.PlaneGeometry(TOUCH_SIZE, TOUCH_SIZE));
+export const _slideSkinGeo = markShared(new THREE.PlaneGeometry(SLIDE_SIZE, SLIDE_SIZE));
 
 export interface SoftShapeTex {
   texture: THREE.CanvasTexture;
@@ -147,7 +149,7 @@ export function makeSoftFillTexture(pts: RingPt[]): SoftShapeTex {
   return record;
 }
 
-/** 默认皮肤描边环网格（软边纹理），已开启 bloom 层。 */
+/** 默认皮肤描边环网格（软边纹理）；只有 isBorder='outer' 的版本进入描边 Bloom 层。 */
 export function makeRingMesh(
   outer: RingPt[],
   thickness: number,
@@ -165,11 +167,14 @@ export function makeRingMesh(
       map: rec.texture,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     }),
   );
   mesh.scale.set(rec.size, rec.size, 1);
   if (isBorder) mesh.userData.isBorder = isBorder;
-  mesh.layers.enable(BLOOM_LAYER);
+  if (isBorder === 'outer') mesh.layers.enable(OUTLINE_BLOOM_LAYER);
+  mesh.updateMatrix();
+  mesh.matrixAutoUpdate = false;
   return mesh;
 }
 
@@ -189,12 +194,14 @@ export function makeSoftFillMesh(
       map: rec.texture,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     }),
   );
   mesh.scale.set(rec.size, rec.size, 1);
   mesh.position.z = FILL_Z;
   mesh.userData.defaultFill = true;
-  mesh.layers.enable(BLOOM_LAYER);
+  mesh.updateMatrix();
+  mesh.matrixAutoUpdate = false;
   return mesh;
 }
 

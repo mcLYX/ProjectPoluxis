@@ -10,6 +10,7 @@
       if (panes[j].getAttribute('data-pane') === name) addClass(panes[j], 'active');
       else removeClass(panes[j], 'active');
     }
+    if (name === 'about') renderLiteAbout();
   }
   function syncOffsetInputs() {
     var pairs = [['set-offset', 'val-offset'], ['set-offset-audio', 'val-offset-audio']];
@@ -42,6 +43,7 @@
     }
     try { document.getElementById('set-compat').checked = !!settings.compatMode; } catch (e) {}
     try { document.getElementById('set-noextra').checked = !!settings.disableExtraContent; } catch (e) {}
+    renderLiteAbout();
     activateSettingsTab('game');
     addClass(settingsModal, 'active');
   }
@@ -181,4 +183,142 @@
       setBgImageLite(on ? null : bgRequestUrl);
     }
     el.addEventListener('change', update);
+  })();
+
+  /* --- About pane: minimal environment info & collapsed build tools (ES5/IE9-safe) --- */
+  var lastLiteEnvReport = '';
+  function buildLiteEnvReport() {
+    var meta = window.__LITE_META__ || {};
+    var ver = meta.version || '0.0.0';
+    var dm = document.documentMode;
+    var ua = (navigator && navigator.userAgent) ? navigator.userAgent : '';
+    var vw = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
+    var vh = window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 0;
+    var sw = (window.screen && screen.width) || 0;
+    var sh = (window.screen && screen.height) || 0;
+    var dpr = window.devicePixelRatio || 1;
+    dpr = Math.round(dpr * 100) / 100;
+    var touchPts = (navigator && typeof navigator.maxTouchPoints === 'number')
+      ? navigator.maxTouchPoints
+      : (('ontouchstart' in window) ? 1 : 0);
+    var renderTag = 'Canvas 2D';
+    if (hasClass(document.documentElement, 'legacy')) renderTag += ' (legacy)';
+    if (dm) renderTag += ' / IE' + dm;
+    renderTag += ' · ' + Math.round((settings.renderScale || 1) * 100) + '%';
+    var audioTag;
+    var hasWA = !!(window.AudioContext || window.webkitAudioContext);
+    if (audio && audio.ctx) {
+      audioTag = L('aboutAudioWeb') + ' (' + (audio.ctx.state || 'ok') + (audio.ctx.sampleRate ? ', ' + audio.ctx.sampleRate + 'Hz' : '') + ')';
+    } else if (hasWA && !(audio && audio.useHtml5)) {
+      audioTag = L('aboutAudioWeb');
+    } else if (typeof Audio !== 'undefined') {
+      audioTag = L('aboutAudioHtml5');
+    } else {
+      audioTag = L('aboutAudioNone');
+    }
+    var lines = [
+      L('aboutEnvVer') + ': Poluxis Lite v' + ver + ' (' + getLang() + ')',
+      L('aboutEnvDisplay') + ': ' + vw + 'x' + vh + ' / ' + sw + 'x' + sh + ' @' + dpr + 'x',
+      L('aboutEnvRender') + ': ' + renderTag,
+      L('aboutEnvAudio') + ': ' + audioTag,
+      L('aboutEnvInput') + ': ' + (touchPts > 0 ? L('aboutTouchYes', { n: touchPts }) : L('aboutTouchNo')),
+      'UA: ' + (ua || '-')
+    ];
+    return lines.join('\n');
+  }
+  function renderLiteAbout() {
+    var meta = window.__LITE_META__ || {};
+    var verEl = document.getElementById('about-ver');
+    if (verEl) verEl.textContent = 'v' + (meta.version || '0.0.0');
+    lastLiteEnvReport = buildLiteEnvReport();
+    var envEl = document.getElementById('about-env-body');
+    if (envEl) envEl.textContent = lastLiteEnvReport;
+    var toolsEl = document.getElementById('about-tools-list');
+    if (toolsEl) {
+      while (toolsEl.firstChild) toolsEl.removeChild(toolsEl.firstChild);
+      var tools = [
+        { name: 'esbuild', ver: meta.esbuild, desc: L('aboutToolEsbuild'), lic: 'MIT', url: 'https://esbuild.github.io/' },
+        { name: 'TypeScript', ver: meta.typescript, desc: L('aboutToolTs'), lic: 'Apache-2.0', url: 'https://www.typescriptlang.org/' }
+      ];
+      for (var i = 0; i < tools.length; i++) {
+        var row = document.createElement('a');
+        row.className = 'about-tool-row';
+        if (tools[i].url) row.href = tools[i].url;
+        row.target = '_blank';
+        row.rel = 'noopener noreferrer';
+        var left = document.createElement('span');
+        left.className = 'about-tool-left';
+        var nm = document.createElement('span');
+        nm.className = 'about-tool-name';
+        nm.textContent = tools[i].name + (tools[i].ver ? ' v' + tools[i].ver : '');
+        var ds = document.createElement('span');
+        ds.className = 'about-tool-desc';
+        ds.textContent = tools[i].desc;
+        left.appendChild(nm);
+        left.appendChild(ds);
+        var lic = document.createElement('span');
+        lic.className = 'about-tool-lic';
+        lic.textContent = tools[i].lic;
+        row.appendChild(left);
+        row.appendChild(lic);
+        toolsEl.appendChild(row);
+      }
+    }
+  }
+  function copyLiteText(text, onDone) {
+    if (navigator && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        var p = navigator.clipboard.writeText(text);
+        if (p && typeof p.then === 'function') {
+          p.then(function () { onDone(true); }, function () { onDone(copyLiteFallback(text)); });
+          return;
+        }
+      } catch (e) {}
+    }
+    onDone(copyLiteFallback(text));
+  }
+  function copyLiteFallback(text) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', 'readonly');
+      ta.style.cssText = 'position:fixed;opacity:0;left:-9999px;top:0;';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return !!ok;
+    } catch (e) { return false; }
+  }
+  (function () {
+    var copyBtn = document.getElementById('btn-about-copy');
+    if (copyBtn) {
+      copyBtn.onclick = function () {
+        lastLiteEnvReport = buildLiteEnvReport();
+        var envEl = document.getElementById('about-env-body');
+        if (envEl) envEl.textContent = lastLiteEnvReport;
+        copyLiteText(lastLiteEnvReport, function (ok) {
+          if (!ok) return;
+          copyBtn.textContent = L('aboutCopied');
+          setTimeout(function () { copyBtn.textContent = L('aboutCopy'); }, 1600);
+        });
+      };
+    }
+    function bindFold(btnId, bodyId, arrowId) {
+      var btn = document.getElementById(btnId);
+      var body = document.getElementById(bodyId);
+      var arrow = document.getElementById(arrowId);
+      if (!btn || !body) return;
+      btn.onclick = function () {
+        if (hasClass(body, 'hidden')) {
+          removeClass(body, 'hidden');
+          if (arrow) arrow.textContent = '▾';
+        } else {
+          addClass(body, 'hidden');
+          if (arrow) arrow.textContent = '▸';
+        }
+      };
+    }
+    bindFold('btn-about-env', 'about-env-body', 'about-env-arrow');
+    bindFold('btn-about-lic', 'about-lic-body', 'about-lic-arrow');
   })();

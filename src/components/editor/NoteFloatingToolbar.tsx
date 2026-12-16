@@ -3,8 +3,8 @@ import { MoreHorizontal, Palette, Trash2 } from 'lucide-react';
 import type { EasingType } from '../../types/game';
 import { EASING_TYPES } from '../../utils/easing';
 import { useI18n } from '../../i18n';
-import { useNoteAnchor } from '../../noteAnchorStore';
-import { NumField } from './EditorControls';
+import { useNoteAnchor } from '../../stores/noteAnchorStore';
+import { ColorField, NumField } from './EditorControls';
 
 const TB_ROW = 24;
 const TB_GAP = 4;
@@ -162,10 +162,9 @@ export function NoteFloatingToolbar({
             style={{ backgroundColor: color, backgroundImage: 'none', transition: 'none' }}
           >
             <Palette size={12} className="text-white/90 mix-blend-difference" />
-            <input
-              type="color"
+            <ColorField
               value={color}
-              onChange={(e) => onColor(e.target.value)}
+              onChange={(c) => onColor(c)}
               onDoubleClick={() => onColor(undefined)}
               className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
             />

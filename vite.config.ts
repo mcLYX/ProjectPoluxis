@@ -6,6 +6,7 @@ import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 import { excludePublicContent } from "./scripts/exclude-public-content.mjs";
 import { formatRawTextPlugin } from "./scripts/format-raw-plugin.mjs";
+import { getDependencyVersions } from "./scripts/dep-versions.mjs";
 import packageJson from "./package.json" with { type: "json" };
 
 const __filename = fileURLToPath(import.meta.url);
@@ -232,9 +233,10 @@ function colorMixFallbackPlugin() {
 }
 
 export default defineConfig({
-  // 版本号注入（toy 构建在 vite.toy.config.ts 追加 `_toy` 后缀）。
+  // 版本号与关键依赖版本注入（toy 构建在 vite.toy.config.ts 追加 `_toy` 后缀）。
   define: {
     __APP_VERSION__: JSON.stringify(packageJson.version),
+    __DEP_VERSIONS__: JSON.stringify(getDependencyVersions()),
   },
   base: "./",
   // 颜色回退：oklch()/color-mix() → rgb()/rgba()（见上方两个 PostCSS 插件注释）。
@@ -276,7 +278,7 @@ export default defineConfig({
         manualChunks(id) {
           if (id.includes("node_modules/three/")) return "three";
           if (
-            /[\\/]node_modules[\\/](react|react-dom|lucide-react|canvas-confetti|fflate|liquid-glass-react)[\\/]/.test(
+            /[\\/]node_modules[\\/](react|react-dom|lucide-react|fflate)[\\/]/.test(
               id,
             )
           ) {
@@ -333,7 +335,8 @@ export default defineConfig({
       workbox: {
         // 预缓存应用外壳（JS/CSS/HTML/字体/图标）。
         globPatterns: ["**/*.{js,css,html,svg,woff2,ttf}"],
-        // 外部内容（谱面 / 音效）体积可能较大且不固定，走运行时缓存而非预缓存。
+        // 外部谱面体积可能较大且不固定，走运行时缓存而非预缓存。
+        // 音效已不再从 /sounds 请求：内置 WebAudio 合成 + 皮肤包 IDB 音效，不进 SW 缓存。
         runtimeCaching: [
           {
             urlPattern: ({ url }) => url.pathname.includes("/beatmaps/"),
@@ -341,14 +344,6 @@ export default defineConfig({
             options: {
               cacheName: "poluxis-beatmaps",
               expiration: { maxEntries: 200, maxAgeSeconds: 60 * 60 * 24 * 30 },
-            },
-          },
-          {
-            urlPattern: ({ url }) => url.pathname.includes("/sounds/"),
-            handler: "CacheFirst",
-            options: {
-              cacheName: "poluxis-sounds",
-              expiration: { maxEntries: 50, maxAgeSeconds: 60 * 60 * 24 * 30 },
             },
           },
         ],

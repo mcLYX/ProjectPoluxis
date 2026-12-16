@@ -34,8 +34,13 @@ export function ConfirmDialog({ title, message, actions, onChoose }: ConfirmDial
   }, [actions, onChoose]);
 
   return (
-    <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-      <div role="dialog" aria-modal="true" className="w-full max-w-md rounded-2xl border border-white/15 bg-[#0b1020]/95 p-5 shadow-2xl">
+    <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4">
+      <div aria-hidden className="absolute inset-0 bg-black/60 backdrop-blur-sm" />
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="glass-panel-modal relative w-full max-w-md rounded-2xl border border-white/15 p-5 text-white font-rajdhani"
+      >
         <div className="flex items-center gap-2 text-amber-300 mb-2">
           <AlertTriangle size={18} />
           <h2 className="text-sm font-bold tracking-wide">{title}</h2>

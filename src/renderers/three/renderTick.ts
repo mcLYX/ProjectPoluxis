@@ -2,7 +2,7 @@ import type React from 'react';
 import * as THREE from 'three';
 import type { ChartData, JudgementType, NoteType, ResolvedEvent } from '../../types/game';
 import { globalAudio } from '../../audio/AudioManager';
-import { getScrollDistance } from '../../utils/beatTime';
+import { getScrollDistance, secondsToBeatMultiBpm } from '../../utils/beatTime';
 import {
   appendVisibleLayerCandidates,
   layerDistAt,
@@ -22,13 +22,14 @@ import {
 import { WORLD_UNITS_PER_SECOND } from '../../systems/judge';
 import { JUDGE_Z, TAP_SIZE } from '../../gameplayConstants';
 import type { TouchJudgeEnv, TouchJudgeState } from '../../systems/tapJudge';
-import type { SceneGroups } from '../../scenes/sceneGroups';
-import { selectionStore } from '../../selectionStore';
-import { noteAnchorStore } from '../../noteAnchorStore';
-import { playheadStore } from '../../playheadStore';
-import { timePlaneStore } from '../../timePlaneStore';
-import { beatGuideStore } from '../../beatGuideStore';
-import { liveDragStore } from '../../liveDragStore';
+import { clearPointerTimeline, type PointerTimeline } from '../../shared/inputTimeline';
+import type { SceneGroups } from './sceneGroups';
+import { selectionStore } from '../../stores/selectionStore';
+import { noteAnchorStore } from '../../stores/noteAnchorStore';
+import { playheadStore } from '../../stores/playheadStore';
+import { timePlaneStore } from '../../stores/timePlaneStore';
+import { beatGuideStore } from '../../stores/beatGuideStore';
+import { liveDragStore } from '../../stores/liveDragStore';
 import {
   DEFAULT_HUD_FONT_PX,
   DRAG_START_THRESHOLD,
@@ -44,15 +45,18 @@ import {
 } from './canvasHelpers';
 import type { SlideNodeSnapshot } from './slideGeometry';
 import type { TimePlaneFrame } from './timePlane';
-import type { BloomComposerState, ShatterSystemItem } from './sceneSetup';
+import type { BloomComposerState, ClassicBgState, ShatterSystemItem } from './sceneSetup';
+import type { StageBgController } from './stageBg/types';
 import { renderNotesFrame } from './renderNotesFrame';
 import { renderEffectsAndCommitFrame, type ActiveBurstItem } from './renderEffectsFrame';
+import type { TimingBarOverlay } from './timingBarOverlay';
 
 export interface CreateRenderTickDeps {
   lastTickPerfRef: React.MutableRefObject<number>;
   sceneRef: React.MutableRefObject<THREE.Scene | null>;
   cameraRef: React.MutableRefObject<THREE.PerspectiveCamera | null>;
   rendererRef: React.MutableRefObject<THREE.WebGLRenderer | null>;
+  containerRectRef: React.MutableRefObject<DOMRect | null>;
   isPlayingRef: React.MutableRefObject<boolean>;
   isPausedRef: React.MutableRefObject<boolean>;
   gameTimeRef: React.MutableRefObject<number>;
@@ -66,6 +70,7 @@ export interface CreateRenderTickDeps {
   activeToolRef: React.MutableRefObject<string>;
   resolvedRef: React.MutableRefObject<PreparedNote[]>;
   currentNoteColorRef: React.MutableRefObject<string | null>;
+  currentBgRef: React.MutableRefObject<{ gradientStart: string; gradientEnd: string } | null>;
   chartRef: React.MutableRefObject<ChartData>;
   layerTreeRef: React.MutableRefObject<LayerTree | null>;
   layerOffsRef: React.MutableRefObject<LayerOffset[]>;
@@ -125,6 +130,8 @@ export interface CreateRenderTickDeps {
   }>;
   autoPlayRef: React.MutableRefObject<boolean>;
   judgedNotesRef: React.MutableRefObject<Set<string>>;
+  judgeCursorRef: React.MutableRefObject<number>;
+  pointerTimelineRef: React.MutableRefObject<PointerTimeline>;
   slideMeshesRef: React.MutableRefObject<Map<string, SlideMeshSet>>;
   noteMeshesRef: React.MutableRefObject<
     Map<string, { group: THREE.Group; projectionGroup: THREE.Group }>
@@ -137,18 +144,25 @@ export interface CreateRenderTickDeps {
   defaultSkinOuterColorRef: React.MutableRefObject<string>;
   defaultSkinOuterAlphaRef: React.MutableRefObject<number>;
   projectionLeadRef: React.MutableRefObject<number>;
+  noteGlowStrengthRef: React.MutableRefObject<number>;
   effectTogglesRef: React.MutableRefObject<{
     bloom: boolean;
-    particles: boolean;
+    dynamicBg: boolean;
     projection: boolean;
     gridLines: boolean;
   }>;
+  ultraWallsRef: React.MutableRefObject<THREE.Group | null>;
   ultraLightPoolRef: React.MutableRefObject<THREE.PointLight[]>;
   activeBurstsRef: React.MutableRefObject<ActiveBurstItem[]>;
   particleFieldRef: React.MutableRefObject<THREE.Points | null>;
   particleVelRef: React.MutableRefObject<Float32Array | null>;
+  classicBgRef: React.MutableRefObject<ClassicBgState | null>;
+  stageBgControllerRef: React.MutableRefObject<StageBgController | null>;
   shatterSystemsRef: React.MutableRefObject<ShatterSystemItem[]>;
   bloomComposerRef: React.MutableRefObject<BloomComposerState | null>;
+  timingBarOverlayRef: React.MutableRefObject<TimingBarOverlay | null>;
+  showTimingBarRef: React.MutableRefObject<boolean>;
+  showTimingBackdropRef: React.MutableRefObject<boolean>;
   songEndedRef: React.MutableRefObject<boolean>;
   totalNotesRef: React.MutableRefObject<number>;
   judgedCountRef: React.MutableRefObject<number>;
@@ -182,6 +196,7 @@ export interface CreateRenderTickDeps {
   mkTap: (c: string) => THREE.Group;
   mkTouch: (c: string) => THREE.Group;
   mkProj: (type: NoteType, c: string) => THREE.Group;
+  acquireNoteEntry?: (type: 'tap' | 'touch', colorHex: string) => { group: THREE.Group; projectionGroup: THREE.Group };
   commitJudgement: (note: PreparedNote, judgement: JudgementType, dtMs: number) => void;
   touchEnv: TouchJudgeEnv<PreparedNote>;
 }
@@ -192,6 +207,7 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
     sceneRef,
     cameraRef,
     rendererRef,
+    containerRectRef,
     isPlayingRef,
     isPausedRef,
     gameTimeRef,
@@ -205,6 +221,7 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
     activeToolRef,
     resolvedRef,
     currentNoteColorRef,
+    currentBgRef,
     chartRef,
     layerTreeRef,
     layerOffsRef,
@@ -241,6 +258,8 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
     lastWindowRef,
     autoPlayRef,
     judgedNotesRef,
+    judgeCursorRef,
+    pointerTimelineRef,
     slideMeshesRef,
     noteMeshesRef,
     slideStateRef,
@@ -251,13 +270,20 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
     defaultSkinOuterColorRef,
     defaultSkinOuterAlphaRef,
     projectionLeadRef,
+    noteGlowStrengthRef,
     effectTogglesRef,
+    ultraWallsRef,
     ultraLightPoolRef,
     activeBurstsRef,
     particleFieldRef,
     particleVelRef,
+    classicBgRef,
+    stageBgControllerRef,
     shatterSystemsRef,
     bloomComposerRef,
+    timingBarOverlayRef,
+    showTimingBarRef,
+    showTimingBackdropRef,
     songEndedRef,
     totalNotesRef,
     judgedCountRef,
@@ -286,6 +312,7 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
     mkTap,
     mkTouch,
     mkProj,
+    acquireNoteEntry,
     commitJudgement,
     touchEnv,
   } = deps;
@@ -297,12 +324,22 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
     const camera = cameraRef.current;
     const renderer = rendererRef.current;
     if (!scene || !camera || !renderer) return;
+    const groups = groupsRef.current;
+    if (groups) {
+      const ed = isEditorModeRef.current;
+      groups.editor.visible = ed;
+      groups.editor.matrixWorldAutoUpdate = ed;
+    }
 
     const playing = isPlayingRef.current && !isPausedRef.current && globalAudio.isRunning();
     const curTime = playing ? globalAudio.getCurrentTime() : gameTimeRef.current;
 
     if (Math.abs(curTime - lastTickTimeRef.current) > 0.5 && eventsRef.current.length > 0) {
       rebuildEventState(curTime);
+    }
+    if (curTime < lastTickTimeRef.current - 0.5) {
+      judgeCursorRef.current = 0;
+      clearPointerTimeline(pointerTimelineRef.current);
     }
     lastTickTimeRef.current = curTime;
 
@@ -464,7 +501,9 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
             });
             for (const u of shifted) {
               liveMoveResolvedNote(noteIndexRef.current, u.id, u.x, u.y);
-              liveDragStore.set({ id: u.id, x: u.x, y: u.y });
+              if (u.id === multiGrabId) {
+                liveDragStore.set({ id: u.id, x: u.x, y: u.y });
+              }
             }
             multiDragPositionsRef.current = shifted;
           } else {
@@ -766,6 +805,8 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
       isPausedRef,
       autoPlayRef,
       judgedNotesRef,
+      judgeCursorRef,
+      pointerTimeline: pointerTimelineRef.current,
       slideMeshesRef,
       noteMeshesRef,
       slideStateRef,
@@ -789,29 +830,47 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
       mkTap,
       mkTouch,
       mkProj,
+      acquireNoteEntry,
       commitJudgement,
       touchEnv,
       retireNoteMeshes,
     });
 
     const now = performance.now();
+    const chartMeta = chartRef.current.metadata;
+    const curBeat = secondsToBeatMultiBpm(
+      curTime,
+      chartMeta.bpm,
+      chartMeta.offset || 0,
+      chartMeta.bpmlist,
+    );
     renderEffectsAndCommitFrame({
       now,
       curTime,
+      curBeat,
       audioDt,
       globalSpeed,
       playing,
       scene,
       camera,
       renderer,
+      ultraWalls: ultraWallsRef.current,
       ultraLightPool: ultraLightPoolRef.current,
       activeBursts: activeBurstsRef.current,
       particleField: particleFieldRef.current,
       particleVel: particleVelRef.current,
+      classicBg: classicBgRef.current,
+      stageBgController: stageBgControllerRef.current,
+      chartBgColors: currentBgRef.current,
       runtime: runtimeRef.current,
       renderDist: renderDistRef.current,
       shatterSystems: shatterSystemsRef.current,
       bloomComposer: bloomComposerRef.current,
+      noteGlowStrength: noteGlowStrengthRef.current,
+      timingBarOverlay: timingBarOverlayRef.current,
+      showTimingBar: showTimingBarRef.current,
+      showTimingBackdrop: showTimingBackdropRef.current,
+      viewportCssHeight: containerRectRef.current?.height ?? 0,
       songEndedRef,
       isEditorModeRef,
       totalNotesRef,
@@ -822,5 +881,6 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
       firstFrameReportedRef,
       onFirstFrameRef,
     });
+
   };
 }

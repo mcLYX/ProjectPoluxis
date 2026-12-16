@@ -24,7 +24,7 @@
 - [如何部署](#如何部署)
 - [作为 PWA 安装 / 离线可用](#作为-pwa-安装--离线可用)
 - [自定义皮肤](#自定义皮肤)
-- [自定义 UI 与打击音效（sounds）](#自定义-ui-与打击音效sounds)
+- [自定义 UI 与打击音效](#自定义-ui-与打击音效)
 - [项目结构（简览）](#项目结构简览)
 - [常见问题](#常见问题)
 
@@ -270,7 +270,7 @@ node update-beatmaps.mjs
 
 > **部署者私有内容**：`public/beatmaps/`、`public/sounds/` 属于部署者私有内容，**不会**在构建时进入 `dist`——构建流程会在打包阶段主动剔除它们，改由部署者在其服务器上自行提供（详见[如何部署](#如何部署)）。游戏内置的示范谱面（硬编码于 `src/shared/demoCharts.ts`）与合成器音效始终可玩，不受此影响。
 
-`public/beatmaps/` 的本地索引会被选歌界面读取以列出专辑与歌曲；构建后需由部署者把谱面 / 音效放到其服务器对应路径（`/beatmaps`、`/sounds`，或「在线谱面服务器」）。
+`public/beatmaps/` 的本地索引会被选歌界面读取以列出专辑与歌曲；构建后需由部署者把谱面放到其服务器对应路径（`/beatmaps`，或「在线谱面服务器」）。命中音效**内置 WebAudio 合成，不再请求 `/sounds`**（皮肤包也可以自带打击音，见[自定义 UI 与打击音效](#自定义-ui-与打击音效)）。
 
 ```bash
 node update-beatmaps.mjs   # 生成 / 更新索引（本地用，供 dev server 或部署者取用）
@@ -376,9 +376,14 @@ export default {
 - `api.game.style({ opacity, filter, transform })` / `api.hud.style(...)` —— 受限地调整**游戏画布**与 **HUD** 的视觉（同一套白名单三个键）。故事板层恒在 HUD 之下（z-5 vs z-10），想把 HUD 一起卷进画面效果只能走 `api.hud`。
 - `api.input` —— 指针观测与判定拦截：`pointers`（判定面坐标 + 画布像素，每帧原地刷新）、`setPointerFilter(fn)`（返回 false = 该指针不参与任何判定，多个拦截器 AND，回调异常按放行处理）、`releasePointerBindings(id)`（解除该指针在所有 slide 上的绑定 = "立即脱手"）。仅 3D 渲染器有数据。
 - `api.assets.json(path)` / `.fetch(path)` / `.url(path)` —— **歌曲目录相对资源**。故事板在 zip / 本地库场景是以 `blob:` URL 加载的，内部 `fetch('./x.json')` 必然失败，所以相对路径由宿主按歌曲 basePath 解析（在线与本地目录谱面行为一致；zip 导入的歌曲不收录约定外文件，会明确 reject，故事板应自行降级）。
+- `api.scene` —— **游戏画面快照**。宿主每次 `update` 之前把游戏画布按 `scale`（默认 1/6）缩放复制到一张 2D 画布，故事板可 `texImage2D(..., canvas)` 当纹理用。用途：让"域内透出被位移 + 块量化的背景"这类效果**限定在域内**（CSS `filter` 只能作用于整个元素，做不到）。`scene.enabled = false` 即完全零开销。
 - `api.chartData` —— 原始谱面只读引用。⚠️ **不要依赖它承载自定义数据**：`shared/chartSchema` 会逐字段重建 metadata 与顶层结构，未声明的自定义键会被剥离；给故事板传数据请走 `api.assets`。
 
 `api.snapshot` 是**同一对象每帧原地刷新**，读到的永远是最新值，不要持有旧引用。
+
+> 一个现成的例子：`temp/noise-domain-mv/` 是模仿 Phigros「噪域」的故事板 demo（噪域拦截触点并
+> 永久污染、压低音量 + 4kHz 低通、扭曲含 HUD 的后方画面、纯 JSON 驱动多噪域生命周期），
+> 用上面这些接口从零搭起来，可直接 `node temp/noise-domain-mv/scripts/build.mjs` 构建。
 
 ---
 
@@ -590,10 +595,10 @@ npm run build     # 产物输出到 dist/
 - **Nginx / OpenResty / Apache**：将 `dist/` 作为网站根目录。
 - **GitHub Pages / Vercel / Netlify / Cloudflare Pages / 对象存储**：直接关联仓库或拖拽上传 `dist/`。
 
-> **部署者私有内容不在 `dist` 内**：谱面（`beatmaps/`）与音效（`sounds/`）属于部署者私有内容，构建时**不会**随 `dist` 分发（构建流程会主动剔除）。请由部署者自行提供：
-> - 放到部署站点的 `/beatmaps`、`/sounds` 路径下（游戏内置「本机服务器」默认指向站点根 `/beatmaps`）；或
+> **部署者私有内容不在 `dist` 内**：谱面（`beatmaps/`）与旧版音效目录（`sounds/`）属于部署者私有内容，构建时**不会**随 `dist` 分发（构建流程会主动剔除）。请由部署者自行提供谱面：
+> - 放到部署站点的 `/beatmaps` 路径下（游戏内置「本机服务器」默认指向站点根 `/beatmaps`）；或
 > - 在「设置 → 网络」中添加一台「在线谱面服务器」指向你的谱面目录 URL。
-> 未提供时，游戏会自动回退到内置示范谱面与合成器音效，保证始终可玩。
+> 未提供时，游戏会自动回退到内置示范谱面与合成器音效，保证始终可玩。命中音效**内置 WebAudio 合成，不再请求 `/sounds`**；想自定义请用皮肤包自带的打击音。
 
 > 默认 `base` 为相对路径 `./`，放在域名根目录或子目录都能正常加载。若部署到子目录（如 `https://域名/poly/`），把 `vite.config.ts` 里的 `base` 改为 `'/poly/'` 再重新构建即可。
 
@@ -693,7 +698,7 @@ dist/
 ### 缓存策略
 
 - **应用外壳**（JS / CSS / HTML / 字体 / 图标）走 workbox **预缓存**，离线可打开。
-- **谱面 `beatmaps/`、音效 `sounds/`** 为可选外部内容且体积可能较大，走 **运行时缓存**（`CacheFirst`，最多保留 200 / 50 条，30 天），不会一次性塞进预缓存。
+- **谱面 `beatmaps/`** 为可选外部内容且体积可能较大，走 **运行时缓存**（`CacheFirst`，最多保留 200 / 50 条，30 天），不会一次性塞进预缓存。命中音效**内置 WebAudio 合成，不再请求 `/sounds`**（皮肤包的打击音随皮肤资源存于 IndexedDB）。
 
 ### 替换为你自己的图标
 
@@ -705,11 +710,11 @@ dist/
 
 ## 自定义皮肤
 
-游戏支持用 **ZIP 皮肤包**替换音符外观（Tap / Touch / Slide 的音符本体与投影引导）。未选择皮肤包时使用内置默认外观（纯色描边，可微调内框 / 外框 / 判定框粗细）。导入与选择入口在 **设置 → 皮肤**。
+游戏支持用 **ZIP 皮肤包**替换音符外观（Tap / Touch / Slide 的音符本体与投影引导）与打击音。可同时启用多个皮肤包，逐槽位按优先级回退；兜底一层是内置默认外观（纯色描边，可微调内框 / 外框 / 判定框粗细）与内置合成打击音。导入、启用与排序入口在 **设置 → 皮肤**。
 
 ### 皮肤包结构
 
-一个皮肤包是 `.zip` 压缩包，内含一份 `skin.json` 清单 + 若干图片：
+一个皮肤包是 `.zip` 压缩包，内含一份 `skin.json` 清单 + 若干图片（可再加打击音）：
 
 ```
 我的皮肤.zip
@@ -719,10 +724,11 @@ dist/
 ├── slide.png        # （可选）
 ├── projTap.png      # 投影引导贴图（可选，按类型）
 ├── preview.jpg      # 设置界面展示用预览图（可选）
+├── tap.mp3          # 打击音（可选，格式 mp3/ogg/m4a/wav）
 └── ...
 ```
 
-`skin.json` 格式：
+`skin.json` 格式（`maps` 与 `sounds` 都可省略，但不能同时为空）：
 
 ```jsonc
 {
@@ -730,61 +736,60 @@ dist/
   "author": "作者",             // 可选
   "preview": "preview.jpg",     // 可选：zip 内相对路径
   "maps": {
-    "tap": "tap.png",           // 可选
-    "touch": "touch.png",       // 可选
-    "slide": "slide.png",       // 可选
+    "tap": "tap.png",           // 可选：音符本体贴图
+    "touch": "touch.png",
+    "slide": "slide.png",
     "projTap": "projTap.png",   // 可选：按音符类型的投影引导
     "projTouch": "projTouch.png",
-    "projSlide": "projSlide.png"
-    // "projection": "guide.png"   // 旧版共享投影引导（无 per-type 时兜底）
+    "projSlide": "projSlide.png",
+    "projection": "guide.png"   // 旧版共享投影引导（无 per-type 时兜底）
+  },
+  "sounds": {
+    "tap": "tap.mp3",           // 可选：自带打击音
+    "touch": "touch.ogg",
+    "slide": "slide.wav"
   }
 }
 ```
+
+- `maps` 可用键：`tap` / `touch` / `slide`（音符本体）、`projTap` / `projTouch` / `projSlide`（按类型的投影引导）、`projection`（旧版共享投影引导）。只写 `sounds` 的纯音效包同样合法（如只替换打击音）。
+- `sounds` 可用键：`tap` / `touch` / `slide`，文件支持 `mp3 / ogg / m4a / wav`。
 
 ### 制作要点
 
 - **图片必须是灰度 + 透明通道（alpha）**。运行时用音符的判定色给贴图着色（`颜色 × 贴图`），所以贴图本身的彩色会被忽略——用白色图形配 alpha 描边 / 填充最合适。
 - 支持 `png / jpg / jpeg / webp / gif / bmp / svg`（SVG 会被栅格化后再着色）。
-- `skin.json` 里引用的每个文件都必须存在于压缩包内，且文件路径与 `maps` / `preview` 里的相对路径一致；缺失会导入失败并提示缺哪个文件。
-- 至少要有 `name` 与一个贴图映射，否则导入报错。
+- `skin.json` 里引用的每个文件都必须存在于压缩包内，且文件路径与 `maps` / `sounds` / `preview` 里的相对路径一致；缺失会导入失败并提示缺哪个文件。
+- 至少要有 `name`，以及 `maps`（贴图）或 `sounds`（打击音）中的**任意一项**，否则导入报错。
 - 预览图 `preview` 也必须是包内文件，选填。
 
-导入后点击皮肤卡片即可**设为当前皮肤**；删除皮肤会级联删除其引用的图片。任一贴图缺失 / 加载失败时，对应音符类型自动回退到默认纯色外观，不影响游玩。
+### 多皮肤与优先级
+
+设置 → 皮肤里**可以同时启用多个皮肤包**（列表自上而下优先级递减，拖动把手或上下按钮排序）：
+
+- 逐**槽位**回退：某个包缺少 `tap` 贴图 / `tap` 打击音，就由后面第一个提供该槽位的包补上。
+- 打击音还多一层「能解码才算数」：同一槽位按优先级依次尝试，第一个成功解码的生效。
+- **默认皮肤自定义是最低一层**：所有已启用包都缺少某槽位时，才会用到默认外观（内框 / 外框 / 判定框粗细）与内置合成打击音。
+
+导入后会自动启用并置于最高优先级，之后可停用、拖动排序或用上移/下移按钮调整；删除皮肤会级联删除其引用的图片与音频。任一贴图缺失 / 加载失败时，对应音符类型自动回退到下一层，不影响游玩。
+
+Lite 版行为不同：设置 → 关于里只有一个导入按钮，皮肤只在本次会话内生效。每次导入按**槽位**覆盖当前皮肤，未提供的槽位保持不变，刷新后恢复默认。
 
 ---
 
-## 自定义 UI 与打击音效（sounds）
+## 自定义 UI 与打击音效
 
-游戏的命中音效、UI 点击音效默认由**代码内合成器**实时生成，开箱即用、无需任何音频文件。如果你想换成自己的音效，只需在 `public/sounds/` 目录放入对应的音频文件；这部分属于**部署者私有内容，构建时不会进入 `dist`**（见[如何部署](#如何部署)），需由部署者随其服务器一起提供，运行时会自动加载。
+命中音效（tap / touch / slide）与 UI 点击音效**内置 WebAudio 合成**，开箱即用、无需任何音频文件；运行时**不再请求 `/sounds`**（`public/sounds/` 已不再是音效来源）。
 
-> 同 `beatmaps/`，`public/sounds/` 默认被 `.gitignore` 忽略，**不会随仓库提交**（避免携带有版权的音频）。放入自己的音效文件即可，缺失时自动回退到合成器音效，游戏不会静音。
+想要自定义打击音，用**皮肤包**提供即可：
 
-### 1. 音效文件约定
+- 在 `skin.json` 的 `sounds` 字段声明包内音频文件（`tap` / `touch` / `slide`，格式 mp3 / ogg / m4a / wav）。
+- 导入皮肤并启用后，该音效**优先于内置合成音**播放。
+- 多个皮肤同时启用时，逐槽位按皮肤优先级尝试，**第一个能成功解码**的生效（解码失败/文件缺失继续试下一个）。
+- 某个槽位没有任何可用皮肤音效时，自动回退内置合成音，游戏不会静音。
+- UI 点击音始终是内置的 1240Hz + 1860Hz 短 plink，不接受皮肤覆盖。
 
-在 `public/sounds/` 下放置以下四个文件：
-
-| 文件名 | 作用 | 触发时机 |
-| --- | --- | --- |
-| `tap.mp3` | Tap 命中音 | 点触音符命中时 |
-| `touch.mp3` | Touch 命中音 | 连点音符命中时 |
-| `slide.mp3` | Slide 命中音 | 滑条节点命中时 |
-| `ui.mp3` | UI 交互音 | 按钮、卡片点击等界面操作 |
-
-- 格式推荐 **`.mp3`**（兼容性好）；其他能被浏览器解码的格式也可，后缀名可以是ogg、mp3、m4a。
-- 建议时长 **0.1 ~ 0.3 秒** 的短音，过长会与后续音符重叠、显得浑浊。
-- 缺失任意一个文件时，该类型自动改用合成器音效兜底；放错文件名则不会被识别。
-
-### 2. 让音效生效
-
-```bash
-# 把你的音效放到 public/sounds/（由部署者随服务器提供，不进 dist）
-npm run build
-npm run preview   # 试听效果（需部署者已提供 /sounds 或依赖合成器兜底）
-```
-
-只要 `public/sounds/tap.mp3` 等存在且能正常解码，就会**优先于合成器音效**播放。
-
-### 3. 关于 UI 视觉风格
+### 关于 UI 视觉风格
 
 界面视觉（玻璃拟态、配色、字体 Orbitron 等）由 `src/index.css` 的 CSS 变量与 Tailwind 类定义。想微调主题色、模糊度、文字层级，优先改 `src/index.css` 顶部的 `--glass-*`、`--text-*` 等变量；想调整选歌界面标题、卡片样式，改 `src/components/SongSelect.tsx`。这些属于代码层自定义，改动后重新 `npm run build` 即可。
 
@@ -805,7 +810,7 @@ npm run preview   # 试听效果（需部署者已提供 /sounds 或依赖合成
 │   │   ├── VisualChartEditor.tsx # 编辑器 UI 与手势
 │   │   ├── SongSelect.tsx      # 选歌界面
 │   │   ├── SettingsModal.tsx   # 设置（质量 / 皮肤 / 网络 / 语言 / 帮助）
-│   │   ├── SkinManager.tsx     # 皮肤导入 / 选择 / 删除
+│   │   ├── SkinManager.tsx     # 皮肤导入 / 多选启用 / 拖动排序 / 删除
 │   │   ├── NetworkSettings.tsx # 在线谱面服务器管理
 │   │   ├── filemgr/            # 文件管理器（本地库 / ZIP 导入 / 服务器）
 │   │   └── ...
@@ -814,7 +819,7 @@ npm run preview   # 试听效果（需部署者已提供 /sounds 或依赖合成
 │   │   ├── libraryStore.ts     # 本地谱面库（IndexedDB）读写 / 增删改 / 移动
 │   │   ├── zipImport.ts        # ZIP / 散文件谱面导入（fflate 解压）
 │   │   ├── onlineServers.ts    # 在线谱面服务器列表与切换
-│   │   ├── skinStore.ts        # 皮肤 ZIP 导入 / 贴图预加载
+│   │   ├── skinStore.ts        # 皮肤 ZIP 导入 / 贴图与打击音预加载
 │   │   └── beatmapLoader.ts    # 清单装配（内置+在线+本地）与谱面加载
 │   ├── utils/
 │   │   ├── chartParser.ts      # 谱面 JSON 解析 / 校验 / 导出
@@ -827,7 +832,7 @@ npm run preview   # 试听效果（需部署者已提供 /sounds 或依赖合成
 ├── beatmaps/               # （可选）你的谱面 / 封面 / 音乐源目录，见上文
 ├── public/
 │   ├── beatmaps/           # update-beatmaps.mjs 生成的索引（构建时进 dist/）
-│   └── sounds/             # （可选）自定义 tap/touch/slide/ui.ogg 命中音效
+│   └── sounds/             # （旧版）命中音效目录，现已不再请求；自定义请用皮肤包打击音
 ├── update-beatmaps.mjs     # 扫描 beatmaps/ 生成 beatmaps.json 的脚本
 └── dist/                   # 构建产物（需自己build，部署用）
 ```
@@ -848,7 +853,7 @@ A：`crypto.subtle` 仅在 HTTPS / localhost 等安全上下文可用。已做�
 A：放置规则只在**新放置音符**那一刻套用，已放下的音符不会被改写；且规则存于本地（localStorage），每个浏览器 / 设备需各自配置。面板下方会显示行号级错误，有错的行会被跳过。
 
 **Q：皮肤导入失败 / 不生效？**
-A：检查压缩包内是否含 `skin.json`（含 `name` 与至少一个 `maps` 键），且 `maps` / `preview` 引用的文件确实存在于包内且路径一致。图片应为**灰度 + 透明通道**，运行时会被判定色着色。未选择任何皮肤包时走默认纯色外观。
+A：检查压缩包内是否含 `skin.json`（含 `name`，且 `maps` 或 `sounds` 至少有一项），并确认 `maps` / `sounds` / `preview` 引用的文件确实存在于包内且路径一致。图片应为**灰度 + 透明通道**，运行时会被判定色着色；`sounds` 只接受 `mp3 / ogg / m4a / wav`。导入后还要在设置 → 皮肤里**启用**它（未启用任何包、或该槽位被更高优先级的包覆盖时，看到的是其它层的外观 / 音效）。
 
 **Q：音符摆得不对齐 / 间隔太密？**
 A：在编辑器里调大「吸附间隔」（如改为 1/4 拍）。吸附最小为 1/16 拍。

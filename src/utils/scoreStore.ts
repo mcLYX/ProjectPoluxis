@@ -24,18 +24,33 @@ export interface HighScoreMap {
   [songId_diffName: string]: HighScoreEntry;
 }
 
+let cachedScores: HighScoreMap | null = null;
+
+/** 仅测试用：重置内存缓存以重新从存储读取。 */
+export function resetScoreStoreCacheForTest(): void {
+  cachedScores = null;
+}
+
 function loadFromStorage(): HighScoreMap {
+  if (cachedScores) return cachedScores;
   try {
     const raw = safeStorage.getItem(STORAGE_KEY);
-    if (!raw) return {};
-    return JSON.parse(raw) as HighScoreMap;
+    if (!raw) {
+      cachedScores = {};
+      return cachedScores;
+    }
+    const parsed = JSON.parse(raw) as HighScoreMap;
+    cachedScores = parsed && typeof parsed === 'object' ? parsed : {};
+    return cachedScores;
   } catch (e) {
     console.warn('Failed to load high scores:', e);
-    return {};
+    cachedScores = {};
+    return cachedScores;
   }
 }
 
 function saveToStorage(data: HighScoreMap) {
+  cachedScores = data;
   try {
     safeStorage.setItem(STORAGE_KEY, JSON.stringify(data));
   } catch (e) {

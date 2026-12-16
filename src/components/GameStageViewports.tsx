@@ -1,5 +1,7 @@
 import React, { lazy, Suspense } from 'react';
-import type { useQuality } from '../qualityStore';
+import type { useQuality } from '../stores/qualityStore';
+import { useBgTheme } from '../stores/themeStore';
+import { resolveStageBgMode } from '../renderers/three/stageBg/types';
 import type { ChartData, GameStats, JudgementFeedback, SkinImageSet, SkinTextureSet } from '../types/game';
 import { beatToSecondsMultiBpm } from '../utils/beatTime';
 import { buildLayerTree, layerOffsetAt } from '../utils/layers';
@@ -13,13 +15,20 @@ export const loadRenderer2D = (): Promise<typeof import('./GameCanvas2D')> => im
 
 const GameCanvas = lazy(() => loadRenderer3D().then((m) => ({ default: m.GameCanvas })));
 const GameCanvas2D = lazy(() => loadRenderer2D().then((m) => ({ default: m.GameCanvas2D })));
-const Editor2DCanvas = lazy(() => import('./Editor2DCanvas').then((m) => ({ default: m.Editor2DCanvas })));
+/* no-ugc 构建不生成编辑器专用 chunk（运行时也不会进入 editor 视图）。 */
+// eslint-disable-next-line @typescript-eslint/no-non-null-assertion
+const Editor2DCanvas = (import.meta.env.VITE_NO_UGC === 'true'
+  ? null
+  : lazy(() => import('./Editor2DCanvas').then((m) => ({ default: m.Editor2DCanvas }))))!;
 
 export interface GameStageViewportsProps {
   quality: ReturnType<typeof useQuality>;
+  appFrameTickRef?: React.RefObject<(() => void) | null>;
+  threeLoopActiveRef?: React.MutableRefObject<boolean>;
   show3D: boolean;
   show2D: boolean;
   viewportActive: boolean;
+  isVisualSettingsMode?: boolean;
   gameState: 'menu' | 'playing' | 'paused' | 'editor';
   editorViewMode: '3d' | '2d';
   editorPreview3D: boolean;
@@ -28,7 +37,9 @@ export interface GameStageViewportsProps {
   editorChart: ChartData;
   currentChartRef: React.RefObject<ChartData>;
   bgMedia: { image?: string; video?: string } | undefined;
+  hasCustomAudio?: boolean;
   disableExtraContent: boolean;
+  songId?: string;
   ambientBgRef: React.RefObject<HTMLDivElement | null>;
   storyBgRef: React.RefObject<HTMLDivElement | null>;
   storyOverlayRef: React.RefObject<HTMLDivElement | null>;
@@ -86,16 +97,35 @@ export interface GameStageViewportsProps {
 
 export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
   const { quality, gameState } = p;
+  const bgTheme = useBgTheme();
   const isPlaying = gameState === 'playing' || (gameState === 'editor' && p.editorPreviewPlaying);
   const effectiveSpeed = gameState === 'editor' ? p.editorNoteSpeed : p.speedMultiplier;
   const extraBg = gameState === 'editor' || p.disableExtraContent ? undefined : p.bgMedia;
+  const hasAuthoredBg = Boolean((!p.disableExtraContent && p.storyUrl) || extraBg?.image || extraBg?.video);
+  const stageBgMode = p.show3D
+    ? resolveStageBgMode({
+        allowDynamicBackground: quality.customDynamicBackground,
+        chartDynamicBackgroundToggle: p.editorChart.metadata.effectToggles?.dynamicBg !== false,
+        disableExtraContent: p.disableExtraContent,
+        hasAuthoredBg,
+        hasCustomAudio: Boolean(p.hasCustomAudio),
+        selectedTheme: bgTheme,
+        synthScoreId: p.editorChart.metadata.synthScoreId,
+        songId: p.songId,
+      })
+    : { kind: 'none' as const };
+  const hideDomAmbientBg = p.show3D && (!hasAuthoredBg || stageBgMode.kind === 'story' || stageBgMode.kind === 'theme');
 
   return (
     <>
       {quality.qualityMode === 'lite' ? (
         <div className="absolute inset-0 bg-[#0e1218] pointer-events-none z-0" />
       ) : (
-        <div ref={p.ambientBgRef} className="absolute inset-0 pointer-events-none opacity-75" />
+        <div
+          ref={p.ambientBgRef}
+          className="absolute inset-0 pointer-events-none opacity-75"
+          style={hideDomAmbientBg ? { display: 'none' } : undefined}
+        />
       )}
 
       <div ref={p.storyBgRef} className="absolute inset-0 z-0 pointer-events-none" />
@@ -112,6 +142,8 @@ export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
               chart={p.editorChart}
               ambientBgRef={p.ambientBgRef}
               bgMedia={extraBg}
+              hasStoryboard={!p.disableExtraContent && Boolean(p.storyUrl)}
+              hasCustomAudio={Boolean(p.hasCustomAudio)}
               projectorRef={p.gameProjectorRef}
               gameCanvasRef={p.gameCanvasRef}
               storyboardBridge={p.storyboardPointerBridge}
@@ -124,8 +156,8 @@ export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
               noteRenderDistance={p.noteRenderDistance}
               noteSizeScale={p.noteSizeScale}
               antialias={quality.customAntialias}
-              allowBloom={quality.customBloom}
-              allowParticles={quality.customParticles}
+              noteGlowStrength={quality.customNoteGlow}
+              allowDynamicBackground={quality.customDynamicBackground}
               allowDynamicLighting={quality.customDynamicLighting}
               allowHitEffects={quality.customHitEffects}
               renderScale={quality.customRenderScale}
@@ -150,6 +182,14 @@ export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
               defaultSkinOuterColor={p.defaultSkinOuterColor}
               defaultSkinOuterAlpha={p.defaultSkinOuterAlpha}
               defaultSkinJudgeWidth={p.defaultSkinJudgeWidth}
+              showTimingBar={gameState === 'playing' || gameState === 'paused'}
+              showTimingBackdrop={!p.isVisualSettingsMode}
+              onRegisterJudgeSink={p.onRegisterJudgeSink}
+              appFrameTickRef={p.appFrameTickRef}
+              threeLoopActiveRef={p.threeLoopActiveRef}
+              bgTheme={bgTheme}
+              disableExtraContent={p.disableExtraContent}
+              songId={p.songId}
             />
           </Suspense>
         </div>
@@ -196,12 +236,14 @@ export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
               defaultSkinOuterAlpha={p.defaultSkinOuterAlpha}
               defaultSkinJudgeWidth={p.defaultSkinJudgeWidth}
               onRegisterJudgeSink={p.onRegisterJudgeSink}
+              appFrameTickRef={p.appFrameTickRef}
+              threeLoopActiveRef={p.threeLoopActiveRef}
             />
           </Suspense>
         </div>
       )}
 
-      {gameState === 'editor' && p.editorViewMode === '2d' && (
+      {import.meta.env.VITE_NO_UGC !== 'true' && gameState === 'editor' && p.editorViewMode === '2d' && (
         <div className="absolute inset-0 z-0" data-viewport="2d">
           <Suspense fallback={null}>
             <Editor2DCanvas
@@ -230,6 +272,8 @@ export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
               onSelectNotes={p.onSelectNotes}
               onMarqueeSelect={p.onMarqueeSelect}
               onMoveNotes={p.onMoveEditorNotes}
+              appFrameTickRef={p.appFrameTickRef}
+              threeLoopActiveRef={p.threeLoopActiveRef}
             />
           </Suspense>
         </div>
@@ -257,6 +301,7 @@ export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
           playSession={p.playSession}
           playing={gameState === 'playing'}
           paused={gameState === 'paused'}
+          viewportActive={gameState !== 'menu'}
         />
       )}
     </>

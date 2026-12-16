@@ -1,6 +1,13 @@
 import type { AlbumItem } from '../types/beatmap';
 import type { SkinMeta } from '../types/game';
 
+/**
+ * 通用构建开关：禁用一切 IndexedDB 读写（平台合规用），公开源码不含平台名。
+ * 读函数返回安全空值、写函数 no-op，使内置曲目等纯内存路径照常工作，
+ * 同时保证运行期不会调用 indexedDB.open / 事务。
+ */
+const NO_IDB = import.meta.env.VITE_NO_IDB === 'true';
+
 const DB_NAME = 'poluxis-filemanager';
 const DB_VERSION = 3;
 const STORE_FILES = 'files';
@@ -17,6 +24,7 @@ export interface StoredFile {
 let dbPromise: Promise<IDBDatabase> | null = null;
 
 function openDB(): Promise<IDBDatabase> {
+  if (NO_IDB) return Promise.reject(new Error('[no-idb] IndexedDB disabled in this build'));
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
@@ -56,6 +64,7 @@ export interface FileEntryMeta {
 }
 
 export async function listFileEntries(): Promise<FileEntryMeta[]> {
+  if (NO_IDB) return [];
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const out: FileEntryMeta[] = [];
@@ -82,6 +91,7 @@ export async function listFileEntries(): Promise<FileEntryMeta[]> {
 }
 
 export async function putFile(id: string, blob: Blob, mime = blob.type || 'application/octet-stream'): Promise<void> {
+  if (NO_IDB) return;
   const db = await openDB();
   await new Promise<void>((resolve, reject) => {
     const t = db.transaction(STORE_FILES, 'readwrite');
@@ -92,7 +102,22 @@ export async function putFile(id: string, blob: Blob, mime = blob.type || 'appli
   registerBlobUrl(id, blob);
 }
 
+export async function hasFile(id: string): Promise<boolean> {
+  if (NO_IDB) return false;
+  const cleanId = stripIdbPrefix(id);
+  if (!cleanId) return false;
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const t = db.transaction(STORE_FILES, 'readonly');
+    const store = t.objectStore(STORE_FILES);
+    const req = typeof store.getKey === 'function' ? store.getKey(cleanId) : store.count(cleanId);
+    req.onsuccess = () => resolve(Boolean(req.result));
+    req.onerror = () => reject(req.error);
+  });
+}
+
 export async function getFile(id: string): Promise<Blob | null> {
+  if (NO_IDB) return null;
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const t = db.transaction(STORE_FILES, 'readonly');
@@ -107,6 +132,7 @@ export async function deleteFile(id: string): Promise<void> {
 }
 
 export async function deleteFiles(ids: string[]): Promise<void> {
+  if (NO_IDB) return;
   const cleanIds = Array.from(new Set(ids.map(stripIdbPrefix).filter(Boolean)));
   if (cleanIds.length === 0) return;
   const db = await openDB();
@@ -141,6 +167,7 @@ export async function deleteFiles(ids: string[]): Promise<void> {
 }
 
 export async function pruneDanglingHashes(): Promise<number> {
+  if (NO_IDB) return 0;
   const db = await openDB();
   const entries = await listFileEntries();
   const validRefs = new Set(entries.map((e) => `idb://${e.id}`));
@@ -165,6 +192,7 @@ export async function pruneDanglingHashes(): Promise<number> {
 
 // ---- Object URL cache (idb://<fileId> -> blob: URL) ----
 export const idbUrlCache: Map<string, string> = new Map();
+const inFlightUrlLoads = new Map<string, Promise<string>>();
 
 export function getCachedIdbUrl(fileId: string): string | null {
   return idbUrlCache.get(fileId) ?? null;
@@ -184,15 +212,29 @@ export async function resolveIdbUrl(ref: string): Promise<string> {
   const fileId = ref.replace(/^idb:\/\//, '');
   const cached = idbUrlCache.get(fileId);
   if (cached) return cached;
-  const blob = await getFile(fileId);
-  if (!blob) return ref;
-  const url = URL.createObjectURL(blob);
-  idbUrlCache.set(fileId, url);
-  return url;
+  const existing = inFlightUrlLoads.get(fileId);
+  if (existing) return existing;
+  const task = (async () => {
+    const blob = await getFile(fileId);
+    if (!blob) return ref;
+    const again = idbUrlCache.get(fileId);
+    if (again) return again;
+    const url = URL.createObjectURL(blob);
+    idbUrlCache.set(fileId, url);
+    return url;
+  })();
+  inFlightUrlLoads.set(fileId, task);
+  try {
+    return await task;
+  } finally {
+    inFlightUrlLoads.delete(fileId);
+  }
 }
 
 export async function preloadIdbUrls(refs: string[]): Promise<void> {
-  await Promise.all(refs.map((r) => resolveIdbUrl(r).catch(() => null)));
+  const unique = Array.from(new Set(refs.filter(Boolean)));
+  if (unique.length === 0) return;
+  await Promise.all(unique.map((r) => resolveIdbUrl(r).catch(() => null)));
 }
 
 // Store a File/Blob and return an idb:// reference usable in beatmap fields.
@@ -218,6 +260,7 @@ async function sha256Hex(data: ArrayBuffer): Promise<string | null> {
 }
 
 async function getHashRef(hash: string): Promise<string | null> {
+  if (NO_IDB) return null;
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const t = db.transaction(STORE_HASHES, 'readonly');
@@ -228,6 +271,7 @@ async function getHashRef(hash: string): Promise<string | null> {
 }
 
 async function putHashRef(hash: string, ref: string): Promise<void> {
+  if (NO_IDB) return;
   const db = await openDB();
   await new Promise<void>((resolve, reject) => {
     const t = db.transaction(STORE_HASHES, 'readwrite');
@@ -245,7 +289,7 @@ export async function storeFileDedup(file: Blob): Promise<string> {
     if (hash) {
       const existing = await getHashRef(hash);
       if (existing) {
-        const exists = await getFile(stripIdbPrefix(existing));
+        const exists = await hasFile(existing);
         if (exists) return existing;
       }
       const ref = await storeFile(new Blob([buf], { type: file.type || 'application/octet-stream' }));
@@ -260,6 +304,7 @@ export async function storeFileDedup(file: Blob): Promise<string> {
 
 // ---- Library (local album list) ----
 export async function saveLibrary(albums: AlbumItem[]): Promise<void> {
+  if (NO_IDB) return;
   const db = await openDB();
   await new Promise<void>((resolve, reject) => {
     const t = db.transaction(STORE_LIBRARY, 'readwrite');
@@ -270,6 +315,7 @@ export async function saveLibrary(albums: AlbumItem[]): Promise<void> {
 }
 
 export async function getLibrary(): Promise<AlbumItem[]> {
+  if (NO_IDB) return [];
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const t = db.transaction(STORE_LIBRARY, 'readonly');
@@ -282,6 +328,7 @@ export async function getLibrary(): Promise<AlbumItem[]> {
 // ---------- Skins store ----------
 
 export async function putSkin(meta: SkinMeta): Promise<void> {
+  if (NO_IDB) return;
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const t = db.transaction(STORE_SKINS, 'readwrite');
@@ -292,6 +339,7 @@ export async function putSkin(meta: SkinMeta): Promise<void> {
 }
 
 export async function getSkin(id: string): Promise<SkinMeta | undefined> {
+  if (NO_IDB) return undefined;
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const t = db.transaction(STORE_SKINS, 'readonly');
@@ -302,6 +350,7 @@ export async function getSkin(id: string): Promise<SkinMeta | undefined> {
 }
 
 export async function listSkins(): Promise<SkinMeta[]> {
+  if (NO_IDB) return [];
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const t = db.transaction(STORE_SKINS, 'readonly');
@@ -315,6 +364,7 @@ export async function listSkins(): Promise<SkinMeta[]> {
 }
 
 export async function deleteSkin(id: string): Promise<void> {
+  if (NO_IDB) return;
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const t = db.transaction(STORE_SKINS, 'readwrite');

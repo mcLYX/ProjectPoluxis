@@ -7,11 +7,12 @@ import type {
   JudgementType,
   NoteType,
 } from '../types/game';
-import type { SceneGroups } from '../scenes/sceneGroups';
+import type { SceneGroups } from '../renderers/three/sceneGroups';
 import type { RingPt } from '../systems/geometry';
 import type { PreparedNote } from '../utils/chartRuntime';
-// SlideRt 在 GameCanvas 中定义（与 slide 运行态绑定），此处仅作类型引用。
-import type { SlideRt } from '../components/GameCanvas';
+import type { MultiDragUnit } from '../utils/editorCoords';
+// SlideRt 在 three/canvasHelpers 中定义，避免与 GameCanvas 形成循环引用。
+import type { SlideRt } from '../renderers/three/canvasHelpers';
 
 /**
  * 音符触发器（§3.4）的分发回调：判定提交后由渲染器执行该音符触发的事件。
@@ -56,7 +57,7 @@ export interface ShatterEntry {
  * - 模块级 helper（getAllNodes / makeRingMesh / pickProj / projSize / chartTimeToBeat）
  *   以函数引用传入；它们是稳定的纯函数，无闭包陈旧问题。
  * - 外部单例（globalAudio / liveDragStore）由 hook 内部直接 import，不在此列出。
- * - 游戏常量（JUDGE_Z / BLOOM_LAYER / HIT_WINDOW_MS 等）统一收敛在 gameplayConstants。
+ * - 游戏常量（JUDGE_Z / OUTLINE_BLOOM_LAYER / HIT_WINDOW_MS 等）统一收敛在 gameplayConstants。
  *
  * 字段必须与被迁出逻辑实际读取的依赖严格一一对应；缺字段会在编译期触发 TS 报错，
  * 从而消除"漏依赖只在运行时暴露"的回归风险。
@@ -96,9 +97,8 @@ export interface JudgeSystemContext {
   onPlaceEditorNoteRef: MutableRefObject<((x: number, y: number, beat?: number) => void) | undefined>;
   onSelectEditorNoteRef: MutableRefObject<((id: string | null) => void) | undefined>;
   isDraggingRef: MutableRefObject<boolean>;
-  /** 编辑器多选 / 批量拖拽运行态，由 3D 渲染器注入给 useEditorGestures。 */
   isMultiSelectRef: MutableRefObject<boolean>;
-  multiDragUnitsRef: MutableRefObject<Array<{ id: string; x: number; y: number; beat: number }> | null>;
+  multiDragUnitsRef: MutableRefObject<MultiDragUnit[] | null>;
   multiDragGrabIdRef: MutableRefObject<string | null>;
   clickSelectedRef: MutableRefObject<boolean>;
 
@@ -110,9 +110,6 @@ export interface JudgeSystemContext {
     angle: number;
     easing: EasingType;
   }>;
-  /** 3D 编辑器专用：屏幕点投影到指定深度平面 / 音符在指定时刻的深度。 */
-  pointerAtDepth: (x: number, y: number, z: number) => { x: number; y: number };
-  noteDepthAt: (note: PreparedNote, timeSec: number) => number;
   /**
    * 图层（Layer）偏移后的音符位置。未提供 = 无图层概念，按原坐标判定（旧行为，
    * 2D / Lite 目前不提供）。slide 子节点由调用方按头节点图层换算。
@@ -126,7 +123,7 @@ export interface JudgeSystemContext {
    * `childIdx`（1-based，与 id 后缀一致）取各自坐标。未提供时退回 getEffectivePos。
    */
   getLandingPos?: (note: PreparedNote, childIdx?: number) => { x: number; y: number };
-  /** 判定落位处的音符有效角度（弧度，含图层旋转）。未提供时退回音符自身角度。 */
+  /** 落位角度（含 slide 子节点与图层角度偏移），用于命中特效方向。 */
   getLandingAngle?: (note: PreparedNote, childIdx?: number) => number;
   /**
    * 音符的**有效音符色**：note.color → 图层色（就近继承 / 图层内 note_color_change 事件）
@@ -150,4 +147,10 @@ export interface JudgeSystemContext {
   pickProj: (nt: NoteType) => THREE.Texture | undefined;
   projSize: (nt: NoteType) => number;
   chartTimeToBeat: (tSec: number) => number;
+  /** 将判定面指针沿相机射线重映射到指定音符深度平面。 */
+  pointerAtDepth: (x: number, y: number, z: number) => { x: number; y: number };
+  /** 音符（或 slide 子节点）在指定时间的深度 z，按所属图层时间轴计算。 */
+  noteDepthAt: (note: PreparedNote, timeSec: number) => number;
+  /** 判断给定深度 z 是否在编辑器 3D 拾取范围内（与时间平面选择模式最远平面一致）。 */
+  isDepthInPickRange?: (z: number) => boolean;
 }

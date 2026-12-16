@@ -3,7 +3,7 @@ import type { VoiceId } from '../soundbank/types';
 import {
   beatToSec,
   clampBpm,
-  compileScore,
+  getCompiledScore,
   getBpmAtBeat,
   secToBeat,
 } from './noteParser';
@@ -35,6 +35,7 @@ export {
   buildTempoMap,
   clampBpm,
   compileScore,
+  getCompiledScore,
   getBeatsPerBar,
   getBpmAtBeat,
   midiToFrequency,
@@ -89,7 +90,7 @@ export class ScoreReader {
   public loadScore(score: ScoreFile): CompiledScore {
     this.stop();
     if (!this.compiled || this.compiled.score !== score) {
-      this.compiled = compileScore(score);
+      this.compiled = getCompiledScore(score);
     }
     this.bpm = clampBpm(score.meta.bpm);
     this.tempoScale = 1;
@@ -145,7 +146,7 @@ export class ScoreReader {
     this.soundbank.attachExternalContext(audioCtx, targetNode);
 
     if (!this.compiled || this.compiled.score !== score) {
-      this.compiled = compileScore(score);
+      this.compiled = getCompiledScore(score);
     }
 
     this.loop = loop;

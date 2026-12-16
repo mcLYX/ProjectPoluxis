@@ -36,13 +36,15 @@
     })();
   </script>
   <!-- 未捕获异常（含内联脚本语法错误）直接显示在顶部：老设备没有 console，
-       白屏是最糟的失败模式。同一句只显示一次，避免 rAF 每帧抛错刷屏。 -->
+       白屏是最糟的失败模式。同一句只显示一次，避免 rAF 每帧抛错刷屏。
+       这条诊断条可手动关闭：外部注入的脚本（用户脚本扩展等）也会触发它，
+       关闭后不再重新弹出（置 __liteBootClosed）。 -->
   <script>
     (function () {
       var seen = {};
       var shown = 0;
       function report(text) {
-        if (seen[text] || shown >= 6) return;
+        if (seen[text] || shown >= 6 || window.__liteBootClosed) return;
         seen[text] = 1;
         shown++;
         var el = document.getElementById('boot-error');
@@ -51,6 +53,19 @@
           el.id = 'boot-error';
           el.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99999;padding:8px 10px;'
             + 'background:rgba(127,29,29,0.95);color:#fff;font:12px/1.5 monospace;white-space:pre-wrap;';
+          /* 纯 ASCII 的 x，样式做成横幅正文里的文本链接：无底色、无边框，
+           * 避免看起来是压在红条上的另一个控件块。
+           * 用 onclick 而非 addEventListener —— IE9 没有后者；createTextNode
+           * 而非 innerHTML/textContent，老内核都安全。 */
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.appendChild(document.createTextNode('x'));
+          btn.style.cssText = 'position:absolute;top:8px;right:10px;padding:0;'
+            + 'background:transparent;border:0;color:#fff;font:12px/1.5 monospace;'
+            + 'text-decoration:underline;cursor:pointer;'
+            + '-webkit-appearance:none;appearance:none;';
+          btn.onclick = function () { window.__liteBootClosed = true; el.style.display = 'none'; };
+          el.appendChild(btn);
           (document.body || document.documentElement).appendChild(el);
         }
         el.appendChild(document.createTextNode(text + '\n'));
@@ -100,6 +115,7 @@
     </div>
     <div class="hud-progress"><div class="hud-progress-fill" id="hud-progress-fill"></div></div>
     <button class="btn-tool end-song-btn" id="end-song-btn" data-i18n="endSong">结束</button>
+    <button class="btn-tool end-song-btn" id="fast-forward-btn" data-i18n="fastForward">快进</button>
   </div>
   <div class="overlay">
     <!-- Menu -->
@@ -236,7 +252,14 @@
       </div>
 
       <div class="settings-pane" data-pane="about">
-        <p class="modal-hint about-intro" data-i18n="aboutIntro">Poluxis Lite 是一个可离线运行的单文件音乐节奏游戏，支持谱面导入与 Auto-Play。</p>
+        <div class="about-head">
+          <div class="about-brand">
+            <span class="about-name">Poluxis Lite</span>
+            <span class="about-badge" id="about-ver"></span>
+          </div>
+          <a href="https://github.com/mcLYX/ProjectPoluxis" target="_blank" rel="noopener noreferrer" class="btn-tool about-link">GitHub</a>
+        </div>
+        <p class="modal-hint about-intro" data-i18n="aboutIntro">Poluxis Lite 是一个可离线运行的单文件音乐节奏游戏。</p>
         <div class="modal-row" style="-webkit-box-align:center;-webkit-align-items:center;align-items:center;">
           <label data-i18n="lang" style="margin-right:8px;">语言</label>
           <div id="lang-switch" style="display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-orient:horizontal;gap:6px;">
@@ -245,11 +268,45 @@
             <button type="button" data-lang="ja">日本語</button>
           </div>
         </div>
+<!--LITE_SKIN_IMPORT-->
+        <div class="modal-row" style="-webkit-box-align:center;-webkit-align-items:center;align-items:center;">
+          <label data-i18n="skinLabel" style="margin-right:8px;">皮肤</label>
+          <button type="button" class="btn-tool" id="set-skin-import" data-i18n="skinImport" data-i18n-title="skinImportHint">导入</button>
+          <input type="file" id="skin-import-file" accept=".zip" style="display:none;">
+        </div>
+<!--LITE_SKIN_IMPORT_END-->
         <!--LITE_SERVER-->
+        <div class="about-section">
+          <div class="about-section-head">
+            <button type="button" class="about-section-toggle" id="btn-about-env">
+              <span class="about-arrow" id="about-env-arrow">▸</span>
+              <span class="about-section-title" data-i18n="aboutEnvTitle">运行环境</span>
+            </button>
+            <button type="button" class="btn-tool about-copy-btn" id="btn-about-copy" data-i18n="aboutCopy">复制</button>
+          </div>
+          <div id="about-env-body" class="about-env-body hidden"></div>
+        </div>
+        <div class="about-section">
+          <div class="about-section-head">
+            <button type="button" class="about-section-toggle" id="btn-about-lic">
+              <span class="about-arrow" id="about-lic-arrow">▸</span>
+              <span class="about-section-title" data-i18n="aboutLicTitle">开源与许可</span>
+            </button>
+          </div>
+          <div id="about-lic-body" class="about-lic-body hidden">
+            <div class="about-subtitle" data-i18n="aboutBuildTools">构建工具</div>
+            <div id="about-tools-list" class="about-tools-list"></div>
+          </div>
+        </div>
+        <div class="about-footer">
+          <span class="about-copy-note">Project:Poluxis &copy; 2026 mcLYX</span>
+          <a href="https://github.com/mcLYX/ProjectPoluxis/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" class="about-lic-link">MIT License</a>
+        </div>
       </div>
       </div>
     </div>
   </div>
+<!--LITE_EDITOR_MODAL-->
   <!-- Chart Editor Modal -->
   <div class="modal-backdrop" id="editor-modal">
     <div class="modal-card">
@@ -272,6 +329,7 @@
       </div>
     </div>
   </div>
+<!--LITE_EDITOR_MODAL_END-->
 </div>
 
 <!--LITE_PWA_SW-->

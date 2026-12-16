@@ -68,6 +68,18 @@
     .ie9 .modal-row input[type="number"],
     .ie9 .modal-row .val { display: inline-block; vertical-align: middle; margin: 2px 0; }
     .ie9 .modal-actions { text-align: right; }
+    .ie9 .about-head,
+    .ie9 .about-section-head,
+    .ie9 .about-tool-row,
+    .ie9 .about-footer { display: block; zoom: 1; overflow: hidden; }
+    .ie9 .about-brand,
+    .ie9 .about-section-toggle,
+    .ie9 .about-tool-left,
+    .ie9 .about-copy-note { display: inline-block; float: left; }
+    .ie9 .about-link,
+    .ie9 .about-copy-btn,
+    .ie9 .about-tool-lic,
+    .ie9 .about-lic-link { float: right; margin-left: 8px; }
 
     /* 4. pointer-events:none is ignored on IE9 HTML elements.
      *    The JS forwarder handles the event re-dispatch, but we also force

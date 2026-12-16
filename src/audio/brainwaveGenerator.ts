@@ -1,4 +1,5 @@
 import { beatToSecondsMultiBpm, secondsToBeatMultiBpm } from '../shared/beatTime';
+import { clamp } from '../utils/math';
 
 /** 单次脑电波生成最长时长上限（秒，5 分钟） */
 export const MAX_BRAINWAVE_DURATION_SEC = 300;
@@ -158,9 +159,7 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
+// clamp imported from ../utils/math
 
 function clampX(x: number): number {
   return roundCoord(clamp(x, -NOTE_X_RANGE, NOTE_X_RANGE));

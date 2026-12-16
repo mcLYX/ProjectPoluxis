@@ -3,6 +3,12 @@
 interface ImportMetaEnv {
   /** 构建风味：'toy' 走平台适配器与对应构建配置；缺省为 'web'。 */
   readonly VITE_PLATFORM?: string;
+  /** 构建风味：禁用一切站外链接 / 远程脚本（平台合规用），值为 'true' 时生效。 */
+  readonly VITE_NO_EXTERNAL_LINKS?: string;
+  /** 构建风味：移除 UGC 入口（编辑器 / 歌曲增删改 / 存储与网络设置 / 皮肤包导入），值为 'true' 时生效。 */
+  readonly VITE_NO_UGC?: string;
+  /** 构建风味：禁用一切 IndexedDB 读写（读返回空、写 no-op），值为 'true' 时生效。 */
+  readonly VITE_NO_IDB?: string;
 }
 
 interface ImportMeta {
@@ -21,4 +27,5 @@ declare module 'virtual:toy-platform' {
 declare module '*.mjs' {
   export const excludePublicContent: () => import('vite').Plugin;
   export const formatRawTextPlugin: () => import('vite').Plugin;
+  export const getDependencyVersions: () => Record<string, string>;
 }

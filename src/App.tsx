@@ -2,46 +2,66 @@ import { useState, useEffect, useRef, useCallback, useMemo, lazy, Suspense } fro
 // 重度/非首屏组件按需懒加载，降低菜单首屏 JS 体积（three 等仅在使用时下载）。
 /* 渲染器代码块加载器：lazy 挂载与开局预热共用同一 promise（模块去重），
  * 开局流程用它确保 chunk 下载+解析完成后才启动游戏时钟，消除首局黑屏竞走。 */
-const VisualChartEditor = lazy(() => import('./components/VisualChartEditor').then(m => ({ default: m.VisualChartEditor })));
+/* no-ugc 构建：连动态 import 本身都不要生成（Rollup 会把死分支里的 chunk 整块删掉）。
+ * 非 no-ugc 构建保持原样；`!` 非空断言只为满足 TS（该分支在运行时永不渲染）。 */
+// eslint-disable-next-line @typescript-eslint/no-non-null-assertion
+const VisualChartEditor = (import.meta.env.VITE_NO_UGC === 'true'
+  ? null
+  : lazy(() => import('./components/VisualChartEditor').then(m => ({ default: m.VisualChartEditor }))))!;
 const VisualSettingsSidebar = lazy(() => import('./components/VisualSettingsSidebar').then(m => ({ default: m.VisualSettingsSidebar })));
 const SettingsModal = lazy(() => import('./components/SettingsModal').then(m => ({ default: m.SettingsModal })));
 import { createVisualSettingsChart } from './utils/visualSettingsChart';
-import type { EditorTool, BatchSelection, MarqueeMode } from './components/VisualChartEditor';
+import type { BatchSelection } from './components/VisualChartEditor';
 import { GameStageViewports, loadRenderer2D, loadRenderer3D } from './components/GameStageViewports';
-import { GameplayHud, ClearBannerOverlay, WaitingEndButton } from './components/GameplayOverlay';
+import { GameplayHud, ClearBannerOverlay, WaitingEndButton, FastForwardButton } from './components/GameplayOverlay';
 import type { StoryboardHostHandle } from './components/StoryboardHost';
 import { createPointerBridge } from './utils/storyboardPointerBridge';
 import { dirOfUrl, isFetchableAssetBase, resolveAssetPath } from './utils/storyboardAssets';
 import { SongSelect, SongSelectNavState, ResultInfo } from './components/SongSelect';
 import { OrientationHint } from './components/OrientationHint';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { resolveConfirmDialog, useConfirmDialog } from './stores/confirmStore';
+import { OnboardingModal } from './tutorial/OnboardingModal';
+import { TUTORIAL_SECTIONS } from './tutorial/tutorialChart';
+import { IntroCinematic } from './tutorial/IntroCinematic';
+import { CalibrationFlow } from './tutorial/CalibrationFlow';
+import { GameplayCoach } from './tutorial/GameplayCoach';
+import { TutorialHandoff } from './tutorial/TutorialHandoff';
+import { TutorialOutro } from './tutorial/TutorialOutro';
+import { TUTORIAL_DEFINITION } from './tutorial/tutorialDefinition';
+import { validateTutorialDefinition } from './tutorial/validateTutorialDefinition';
+import { markOnboardingCompleted } from './tutorial/onboarding';
 import type { TimingBarHandle, TimingMarker } from './components/TimingBar';
 import { DEMO_CHARTS } from './data/demoCharts';
 import { clearEditorDraft } from './data/editorDraft';
-import { qualityStore, useQuality } from './qualityStore';
-import { playheadStore } from './playheadStore';
-import { selectionStore, useSelection } from './selectionStore';
+import { qualityStore, useQuality } from './stores/qualityStore';
+import { playheadStore } from './stores/playheadStore';
+import { selectionStore, useSelection } from './stores/selectionStore';
 import { ChartData, GameStats, JudgementFeedback } from './types/game';
 import type { ChartOrigin, EditorLaunchInfo, SongItem } from './types/beatmap';
 import { calculateNoteScore, calculateRank } from './utils/scoring';
-import { chartHistoryStore } from './chartHistoryStore';
+import { chartHistoryStore } from './stores/chartHistoryStore';
 import { inferChartEdit, filterValidSelectionIds } from './utils/chartHistory';
 import { createFrameGate } from './utils/frameLimiter';
-import { getChartDuration, secondsToBeatMultiBpm, countPlayableNotes, getFirstNoteTime } from './utils/beatTime';
+import { getChartDuration, secondsToBeatMultiBpm, beatToSecondsMultiBpm, countPlayableNotes, getFirstNoteTime } from './utils/beatTime';
 import { exportChartJson } from './utils/chartParser';
 import { mergeCloudHighScores, type HighScoreMap } from './utils/scoreStore';
 import { getPlatform, hasPlatformIdentity } from './platform';
 import { usePlatform } from './platform/PlatformContext';
-import { accountStore } from './accountStore';
+import { exitSeamlessFullscreen, installSeamlessFullscreen, requestFullscreenOnGameplayStart } from './utils/fullscreen';
+import { accountStore } from './stores/accountStore';
 import { globalAudio } from './audio/AudioManager';
-import { AnswerSoundScheduler, isAnswerSoundEnabled, setAnswerSoundEnabled, useAnswerSound } from './utils/answerSound';
-import { getJudgeOffsetMs, setJudgeOffsetMs } from './utils/judgeOffset';
+import { AnswerSoundScheduler, isAnswerSoundEnabled, useAnswerSound } from './utils/answerSound';
+// 失焦后暂停开关：模块级 focusPause store；App 仅读取 getter 判定是否自动暂停。
+import { isFocusPauseEnabled } from './stores/focusPauseStore';
+import { isInputDebugEnabled, logInputDebug } from './utils/inputDebug';
 import { setActiveJudgeMode } from './utils/scoring';
-import { applyFlipModToChart, getEffectiveMods, isModsRanked, modsStore, useMods } from './modsStore';
+import { applyFlipModToChart, getEffectiveMods, isModsRanked, modsStore, useMods } from './stores/modsStore';
 import { useI18n } from './i18n';
 import { loadEditorDsl, saveEditorDsl } from './utils/editorRules';
 import { TEXT_SAFETY_ERROR_EVENT } from './components/SafeTextInput';
 import {
+  GAMEPLAY_PROGRESS_REFRESH_MS,
   PROGRESS_REFRESH_MS,
   setProgressScale,
   type EditorDialogState,
@@ -50,11 +70,30 @@ import {
 import { useAppSettings } from './hooks/useAppSettings';
 import { useEditorActions } from './hooks/useEditorActions';
 import { useEditorProject } from './hooks/useEditorProject';
+import { useCalibrationWizard } from './hooks/useCalibrationWizard';
+import { useEditorShortcuts } from './hooks/useEditorShortcuts';
 import { useGameplaySession } from './hooks/useGameplaySession';
+import { useTutorialSession } from './hooks/useTutorialSession';
+
+/** 通用构建开关：移除 UGC 入口（编辑器、谱面创建/修改入口等）。公开源码不含平台名。 */
+const NO_UGC = import.meta.env.VITE_NO_UGC === 'true';
+
+function GlobalConfirmHost() {
+  const req = useConfirmDialog();
+  if (!req) return null;
+  return (
+    <ConfirmDialog
+      title={req.title}
+      message={req.message}
+      actions={req.actions}
+      onChoose={resolveConfirmDialog}
+    />
+  );
+}
 
 export function App() {
   const { t } = useI18n();
-  const { platform, ready } = usePlatform();
+  const { platform, platformName, ready } = usePlatform();
   // R4-6: quality 渲染设置切片下沉到模块级 qualityStore（App 根 state 之外）。
   // 幂等初始化 + 自持久化（见 qualityStore）；SettingsModal/App 经 useQuality
   // 订阅，GameCanvas 仍以 props 接收。
@@ -183,20 +222,7 @@ export function App() {
   const isVisualSettingsModeRef = useRef(false);
   isVisualSettingsModeRef.current = isVisualSettingsMode;
   const [visualAutoDemo, setVisualAutoDemo] = useState(false);
-  const [wizardStep, setWizardStep] = useState<'idle' | 'step1' | 'step2'>('idle');
-  const wizardStepRef = useRef<'idle' | 'step1' | 'step2'>('idle');
-  wizardStepRef.current = wizardStep;
-  const [wizardDts, setWizardDts] = useState<number[]>([]);
-  const wizardSavedRef = useRef<{
-    answerSound: boolean;
-    effectVolume: number;
-    autoDemo: boolean;
-    audioOffsetMs: number;
-    judgeOffsetMs: number;
-  } | null>(null);
-  const step2SavedRef = useRef<{ audioOffsetMs: number; judgeOffsetMs: number } | null>(null);
-  const effectiveMods = getEffectiveMods(mods, gameState === 'editor' || isVisualSettingsMode, isPlayTestMode);
-  const autoPlay = isVisualSettingsMode ? visualAutoDemo : effectiveMods.auto;
+  const [calibrationReady, setCalibrationReady] = useState(false);
   const {
     speedMultiplier, setSpeedMultiplier,
     audioOffsetMs, setAudioOffsetMs,
@@ -208,7 +234,7 @@ export function App() {
     noteSizeScale, setNoteSizeScale,
     musicVolume, setMusicVolume,
     effectVolume, setEffectVolume,
-    selectedSkinId, setSelectedSkinId,
+    enabledSkinIds, setEnabledSkinIds,
     skinTextures, skinImages, ensureSkinAssets,
     defaultSkinInnerEnabled, setDefaultSkinInnerEnabled,
     defaultSkinOuterEnabled, setDefaultSkinOuterEnabled,
@@ -237,40 +263,19 @@ export function App() {
   const countdownTimerRef = useRef<number | null>(null);
 
   // Editor State
-  const [editorTool, setEditorTool] = useState<EditorTool>('select');
-  // ref 镜像当前工具：R 键等事件闭包中读取最新值。
-  const editorToolRef = useRef<EditorTool>('select');
-  useEffect(() => { editorToolRef.current = editorTool; }, [editorTool]);
   const [batchSelection, setBatchSelection] = useState<BatchSelection>({ startBeat: null, endBeat: null });
-  // 多选模式：双击“选择/移动”工具、双击 R 键、或按住 Ctrl 临时进入。
-  const [isMultiSelect, setIsMultiSelect] = useState(false);
   // —— 编辑选中态：单一真相源是模块级 selectionStore（App 只是订阅方）——
-  // 原实现为「集合 state + 单选焦点 state + ref 镜像 + 散落各处的双写清空」，
-  // 三者一致性只靠注释维持（新增写入点必须记得同步，漏一处就分叉）。
-  // 现收口到 store：集合与焦点同处一个快照，写入只有 setIds / setFocus / clear
-  // 三个入口，清空不再需要「记得同时清两处」。
   // 订阅后仍把值原样以 props 下发给画布，故 3D / 2D / 编辑器的 props 契约与
   // React.memo 特性零改动 —— 收口只改变「谁拥有这个状态」，不波及下游渲染链路。
   const selection = useSelection();
   const selectedNoteIds = selection.ids;
   const selectedNoteId = selection.focus;
-  // 2D 框选合并方式（仅多选 + 2D 生效）。
-  const [marqueeMode, setMarqueeMode] = useState<MarqueeMode>('normal');
-  // Ctrl 临时切换：按住时生效，松开恢复。用 state 而非 ref，以在按住/松开时
-  // 触发 re-render，让子组件及时感知多选状态。
-  const [ctrlHeld, setCtrlHeld] = useState(false);
-  /** 当前是否处于多选模式（含 Ctrl 临时切换）。供子组件判断交互分支。
-   *  规则：Ctrl 按住时对持久多选状态取反——
-   *    - 非多选（含其他工具）下按 Ctrl → 临时多选；
-   *    - 多选模式下按 Ctrl → 临时变回单选；
-   *  松开 Ctrl 恢复持久状态（isMultiSelect）。 */
-  const effectiveMultiSelect = ctrlHeld ? !isMultiSelect : isMultiSelect;
-
-  /** 实际生效的工具：任何工具下按 Ctrl → 临时变为多选工具（select）。
-   *  多选模式下按 Ctrl（effectiveMultiSelect=false）时工具仍为 select，
-   *  无需切换；其余情况沿用当前工具。 */
-  const effectiveEditorTool: EditorTool =
-    ctrlHeld && !isMultiSelect ? 'select' : editorTool;
+  const {
+    editorTool, setEditorTool, editorToolRef,
+    setIsMultiSelect,
+    marqueeMode, setMarqueeMode,
+    effectiveMultiSelect, effectiveEditorTool,
+  } = useEditorShortcuts(gameState, selectedNoteIds);
   const [snapSubdivision, setSnapSubdivision] = useState<number>(0.25);
   const [editorPreviewPlaying, setEditorPreviewPlaying] = useState(false);
   const [editorPlaybackRate, setEditorPlaybackRate] = useState<number>(1);
@@ -334,6 +339,12 @@ export function App() {
     hudDirtyRef.current = true;
   }, [stats]);
 
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const errors = validateTutorialDefinition(TUTORIAL_DEFINITION);
+    if (errors.length > 0) console.error('[tutorial] definition errors', errors);
+  }, []);
+
   // 判定精度条 marker 现由 TimingBar 组件内部维护（经 ref 的命令式接口 push），
   // 不再经过 App 的 React state —— 否则每 ~33ms 一次 setTimingMarkers 仍会让
   // App 全树重渲染（见下方 P0 说明）。comboBurst 同样改为常驻 DOM + 命令式动画：
@@ -360,7 +371,9 @@ export function App() {
 
   const markEditorDirty = useCallback(() => {
     if (!editorActiveRef.current || !editorBaselineJsonRef.current) return;
-    editorDirtyRef.current = exportChartJson(currentChartRef.current) !== editorBaselineJsonRef.current;
+    // 改谱时只做 O(1) 置脏，避免每次落音/拖动都对整份大谱面做 JSON.stringify；
+    // 精确基线比对延迟到退出确认与自动暂存周期中执行。
+    editorDirtyRef.current = true;
   }, []);
   /** 手动保存/导出成功后调用：重置脏标记与自动暂存基线，并删除暂存文件。 */
   const markChartPersisted = useCallback((json?: string) => {
@@ -447,6 +460,10 @@ export function App() {
   }, [currentChart, editorLayerId, gameState]);
   // Gameplay HUD is driven imperatively (no React re-render during play):
   const progressRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    /* 新一局/重试归零时跳过 CSS 补间，避免上一局末尾倒滑到 0。 */
+    setProgressScale(progressRef.current, 0, true);
+  }, [playSession]);
   // P0：连击 / 分数 / 精度+排名 也改为 ref 直写（原先绑定 React state，导致每次
   // 判定回传 setStats 都会让 App 全树重渲染 —— 这是完整版 2D 比 Lite 更耗电的主因）。
   const comboNumRef = useRef<HTMLDivElement | null>(null);
@@ -466,6 +483,8 @@ export function App() {
   const hudTextCacheRef = useRef({ scoreInt: Number.NaN, acc: Number.NaN, judged: -1, total: -1 });
   const chartDurationRef = useRef(0);
   const gameTimerRef = useRef<number | null>(null);
+  const appFrameTickRef = useRef<(() => void) | null>(null);
+  const threeLoopActiveRef = useRef(false);
 
   /**
    * 把 statsRef 的最新数值直写进 HUD DOM（带变更守卫，避免无谓的样式/布局）。
@@ -475,6 +494,7 @@ export function App() {
    * 现改为游玩热路径零 React：判定只写 statsRef，本函数在 HUD rAF（~60fps）
    * 里刷新 DOM；暂停前再补写一次（用于暂停浮层显示最新成绩）。
    */
+  const syncTutorialScoreRef = useRef<(score: number) => void>(() => {});
   const writeHudFromStats = useCallback(() => {
     hudDirtyRef.current = false;
     const s = statsRef.current;
@@ -497,6 +517,7 @@ export function App() {
         const txt = scoreInt.toLocaleString().padStart(8, '0');
         if (scoreEl.textContent !== txt) scoreEl.textContent = txt;
       }
+      syncTutorialScoreRef.current(scoreInt);
     }
     const accEl = accRankRef.current;
     if (accEl) {
@@ -520,7 +541,10 @@ export function App() {
     comboBurstAnimRef.current?.cancel();
     comboBurstAnimRef.current = null;
     lastComboBurstRef.current = 0;
-    if (comboBurstRef.current) comboBurstRef.current.style.display = 'none';
+    if (comboBurstRef.current) {
+      comboBurstRef.current.style.visibility = 'hidden';
+      comboBurstRef.current.style.opacity = '0';
+    }
   }, []);
 
   /**
@@ -540,10 +564,11 @@ export function App() {
     lastComboBurstRef.current = now;
 
     num.textContent = String(value);
-    el.style.display = 'flex';
+    el.style.visibility = 'visible';
     comboBurstAnimRef.current?.cancel();
     if (typeof el.animate !== 'function') {
-      el.style.display = 'none';
+      el.style.visibility = 'hidden';
+      el.style.opacity = '0';
       return;
     }
     const anim = el.animate(
@@ -556,7 +581,10 @@ export function App() {
     comboBurstAnimRef.current = anim;
     anim.onfinish = () => {
       if (comboBurstAnimRef.current === anim) comboBurstAnimRef.current = null;
-      if (comboBurstRef.current === el) el.style.display = 'none';
+      if (comboBurstRef.current === el) {
+        el.style.visibility = 'hidden';
+        el.style.opacity = '0';
+      }
     };
   }, []);
   // Set to true the instant the song finishes (handleSongEnd fires). This
@@ -570,6 +598,8 @@ export function App() {
   const waitingForAudioRef = useRef(false);
   const [waitingForAudio, setWaitingForAudio] = useState(false);
   const [showEndButton, setShowEndButton] = useState(false);
+  const [showFastForwardButton, setShowFastForwardButton] = useState(false);
+  const fastForwardMetaRef = useRef<{ firstNoteTime: number; active: boolean }>({ firstNoteTime: 0, active: false });
   const [clearBannerExiting, setClearBannerExiting] = useState(false);
   const endButtonTimerRef = useRef<number | null>(null);
   const bannerExitTimerRef = useRef<number | null>(null);
@@ -748,14 +778,94 @@ export function App() {
   const maybeStartAudio = useCallback(() => {
     if (firstFrameRef.current && storyboardReadyRef.current) startPendingAudio();
   }, [startPendingAudio]);
+  const startGameRef = useRef<(chart: ChartData, useCustomAudio?: boolean) => void>(() => {});
+  const songEndRef = useRef<() => void>(() => {});
+  const judgeStableRef = useRef<(fb: JudgementFeedback) => void>(() => {});
+  const togglePauseRef = useRef<() => void>(() => {});
+  const pauseRef = useRef<() => void>(() => {});
+  const finishWaitingSongRef = useRef<() => void>(() => {});
+
+  const tutorialSession = useTutorialSession({
+    startGameRef,
+    songEndRef,
+    judgeStableRef,
+    togglePauseRef,
+    pauseRef,
+    finishWaitingSongRef,
+    statsRef,
+    currentChartRef,
+    gameStateRef,
+    pendingAudioStartRef,
+    audioStartFallbackRef,
+    maybeStartAudio,
+    startPendingAudio,
+    setCalibrationReady,
+    clearResult: () => setResultInfo(null),
+    setShowSettings,
+    setGameState,
+  });
+  const {
+    onboardingStep, setOnboardingStep, onboardingStepRef, onboardingShouldEnterTutorialRef,
+    tutorialHandoffOpen, tutorialSceneReady, tutorialSectionIndex,
+    tutorialHits, tutorialScore, setTutorialScore, tutorialRetryOpen, tutorialOutroOpen,
+    tutorialSongEndHoldRef, tutorialOutroStartedRef, setTutorialOutroOpen, tutorialModsDisabled,
+    syncTutorialScore, prepareTutorialRun, isTutorialRun, notifyFirstFrame,
+    handleTutorialHandoffPrepare, handleTutorialHandoffComplete,
+    handleOnboardingStartFullGuide, handleOnboardingIntroComplete, handleOnboardingSkip,
+    handleReplayOnboardingFromSettings, handleSongEndWithTutorial, handleTutorialOutroDone,
+    handleJudgementWithTutorial, handleTutorialRetry, handleTutorialContinue,
+  } = tutorialSession;
+  syncTutorialScoreRef.current = syncTutorialScore;
+
+  const effectiveMods = getEffectiveMods(
+    mods,
+    gameState === 'editor' || isVisualSettingsMode || tutorialModsDisabled,
+    isPlayTestMode,
+  );
+  const autoPlay = isVisualSettingsMode ? visualAutoDemo : effectiveMods.auto;
+
   const handleFirstFrame = useCallback(() => {
     firstFrameRef.current = true;
     maybeStartAudio();
-  }, [maybeStartAudio]);
+    notifyFirstFrame();
+  }, [maybeStartAudio, notifyFirstFrame]);
   const handleStoryboardReady = useCallback(() => {
     storyboardReadyRef.current = true;
     maybeStartAudio();
   }, [maybeStartAudio]);
+
+  const {
+    wizardStep,
+    wizardDts,
+    resetWizard,
+    handleStartWizard,
+    handleWizardNext,
+    handleWizardResetStep2,
+    handleWizardFinish,
+    handleWizardCancel,
+    handleWizardApplyAudio,
+    handleWizardApplyJudge,
+    handleValidHitDelta,
+    handleWizardClearDts,
+  } = useCalibrationWizard({
+    audioOffsetMs,
+    effectVolume,
+    visualAutoDemo,
+    setAudioOffsetMs,
+    setEffectVolume,
+    setVisualAutoDemo,
+    setCurrentChart,
+    setIsVisualSettingsMode,
+    setGameState,
+    setOnboardingStep,
+    setTutorialSceneReady: tutorialSession.setTutorialSceneReady,
+    setTutorialHandoffOpen: tutorialSession.setTutorialHandoffOpen,
+    isVisualSettingsModeRef,
+    onboardingStepRef,
+    onboardingShouldEnterTutorialRef: tutorialSession.onboardingShouldEnterTutorialRef,
+    tutorialHandoffPreparedRef: tutorialSession.tutorialHandoffPreparedRef,
+    clearPendingAudioStart,
+  });
 
   /**
    * 故事板歌曲目录相对资源解析（§3.7 v3 `api.assets`）。
@@ -782,7 +892,20 @@ export function App() {
     return resolveAssetPath(relPath, base);
   }, [songAssetBase, storyUrl]);
 
-  const handleStartGame = useCallback((chartData: ChartData = currentChart, useCustomAudio = hasCustomAudio, songId?: string, scoreKey?: string, diffName?: string, bgMedia?: { image?: string; video?: string }, storyboardUrl?: string, assetBase?: string, assets?: Record<string, string>, origin?: ChartOrigin) => {
+  useEffect(() => installSeamlessFullscreen(platformName), [platformName]);
+
+  const handleStartGame = useCallback((chartData: ChartData = currentChartRef.current, useCustomAudio = hasCustomAudioRef.current, songId?: string, scoreKey?: string, diffName?: string, bgMedia?: { image?: string; video?: string }, storyboardUrl?: string, assetBase?: string, assets?: Record<string, string>, origin?: ChartOrigin) => {
+    requestFullscreenOnGameplayStart(platformName);
+    const tutorialBootstrap = prepareTutorialRun();
+    const startSec = tutorialBootstrap
+      ? beatToSecondsMultiBpm(
+          tutorialBootstrap.startBeat,
+          chartData.metadata.bpm,
+          chartData.metadata.offset || 0,
+          chartData.metadata.bpmlist,
+        )
+      : 0;
+    const leadIn = tutorialBootstrap ? 0 : Math.max(0, 2 - getFirstNoteTime(chartData));
     setIsVisualSettingsMode(false);
     setVisualAutoDemo(false);
     // 记下来源快照：游玩退出后经头像/FAB 进入编辑器时，据此加载同一首谱面与音频。
@@ -795,6 +918,11 @@ export function App() {
     waitingForAudioRef.current = false;
     setWaitingForAudio(false);
     setShowEndButton(false);
+    const firstNoteTime = chartData.notes.length > 0 ? getFirstNoteTime(chartData) : 0;
+    const initialTime = tutorialBootstrap ? startSec - leadIn : -leadIn;
+    const canFastForward = chartData.notes.length > 0 && !isTutorialRun() && (firstNoteTime - initialTime > 5);
+    fastForwardMetaRef.current = { firstNoteTime, active: canFastForward };
+    setShowFastForwardButton(canFastForward);
     setClearBanner(null);
     setClearBannerExiting(false);
     if (endButtonTimerRef.current !== null) {
@@ -834,36 +962,39 @@ export function App() {
         countdownTimerRef.current = null;
       }
       setCountdownVal(null);
-      globalAudio.setPlaybackRate(modsStore.getSnapshot().speed);
+      globalAudio.setPlaybackRate(isTutorialRun() ? 1 : modsStore.getSnapshot().speed);
       globalAudio.setOffset(audioOffsetMs / 1000);
       if (!useCustomAudio) {
         globalAudio.setSynthesizedTrack(
           chartData.metadata.bpm,
-          chartData.metadata.synthScoreId ?? chartData.metadata.title,
+          chartData.metadata.synthScoreId,
         );
       }
 
       // Lead-in is a pure wall-clock delay before the song starts; the audio
       // offset is not part of it (AudioManager applies the offset internally).
-      const firstNoteTime = getFirstNoteTime(chartData);
-      const leadIn = Math.max(0, 2 - firstNoteTime);
       // 时钟不在这里启动：挂起为 pending，等「画布首帧 + 故事板预热完成」再 play()
       // （见 maybeStartAudio）。resetClock 让等待期的 getCurrentTime() 回退到 0；
-      // 画布据此以 gameTime 渲染——下面把 gameTime 置为 -leadIn（预滚动位），于是
-      // 等待期画面停在 lead-in 起点、且完全不做判定（不再闪一帧被judge 的 t=0 帧）。
+      // 画布据此以 gameTime 渲染——下面把 gameTime 置为预滚动位，于是等待期画面
+      // 停在 lead-in 起点、且完全不做判定（不再闪一帧被judge 的 t=0 帧）。
       globalAudio.resetClock();
       firstFrameRef.current = false;
       // 无故事板、或 lite 渲染器（不挂载故事板宿主）→ 没有预热，立即可启动。
       storyboardReadyRef.current = !storyboardUrl || lite;
-      pendingAudioStartRef.current = { startSec: 0, leadIn };
+      pendingAudioStartRef.current = { startSec, leadIn };
       audioStartFallbackRef.current = window.setTimeout(startPendingAudio, 5000);
 
       setCurrentChart(chartData, { reset: true, labelKey: 'editor.historyLoadChart' });
       setHasCustomAudio(useCustomAudio);
-      setStats({
-        score: 0, combo: 0, maxCombo: 0, sPerfectCount: 0, perfectCount: 0, perfectEarly: 0, perfectLate: 0, goodEarly: 0, goodLate: 0,
-        goodCount: 0, missCount: 0, totalNotes: countPlayableNotes(chartData), accuracy: 100, rank: calculateRank(0),
-      });
+      setStats(
+        tutorialBootstrap
+          ? { ...tutorialBootstrap.stats }
+          : {
+              score: 0, combo: 0, maxCombo: 0, sPerfectCount: 0, perfectCount: 0, perfectEarly: 0, perfectLate: 0, goodEarly: 0, goodLate: 0,
+              goodCount: 0, missCount: 0, totalNotes: countPlayableNotes(chartData), accuracy: 100, rank: calculateRank(0),
+            },
+      );
+      setTutorialScore(tutorialBootstrap ? tutorialBootstrap.score : 0);
       resetComboBurst();
       // 丢弃上一局可能尚未 flush 的判定缓冲，避免开局后被追加到新一局的 stats 上。
       judgementQueueRef.current.length = 0;
@@ -874,8 +1005,8 @@ export function App() {
         setCurrentSongInfo(null);
       }
       // 预滚动位（lead-in 起点）：等待期画布以它渲染；音频一旦启动 getCurrentTime()
-      // 也正好从这里（-leadIn）开始 —— 两者无缝衔接，不再闪一帧 t=0 的帧。
-      setGameTime(-leadIn);
+      // 也正好从同一位置开始 —— 两者无缝衔接，不再闪一帧 t=0 的帧。
+      setGameTime(tutorialBootstrap ? startSec - leadIn : -leadIn);
       setPlaySession((s) => s + 1);
       setGameState('playing');
       setTransitionPhase('fade-in');
@@ -885,7 +1016,22 @@ export function App() {
       }, 300);
       })();
     }, 200);
-  }, [currentChart, hasCustomAudio, audioOffsetMs, quality.qualityMode, ensureSkinAssets, resetComboBurst]);
+  }, [audioOffsetMs, quality.qualityMode, ensureSkinAssets, resetComboBurst, setCurrentChart, startPendingAudio, prepareTutorialRun, isTutorialRun, setTutorialScore, platformName]);
+  startGameRef.current = handleStartGame;
+
+  /* Stable SongSelect callbacks: inline arrows here change identity on every
+     App render (notably the songSelectState sync after a card expands), which
+     invalidates SongSelect's useCallback chain and every memoized SongCard. */
+  const handleSongSelectClearResult = useCallback(() => setResultInfo(null), []);
+  const handleSongSelectRetryCustom = useCallback(() => {
+    handleStartGame(currentChartRef.current, hasCustomAudioRef.current);
+  }, [handleStartGame]);
+  const handleSongSelectOpenSettings = useCallback(() => setShowSettings(true), []);
+  const handleCloseSettings = useCallback(() => setShowSettings(false), []);
+  const handleSongSelectSwitchLite = useCallback(() => {
+    exitSeamlessFullscreen();
+    window.location.href = 'lite/index.html';
+  }, []);
 
   /**
    * Start play-test mode from the editor.
@@ -910,6 +1056,8 @@ export function App() {
     // from a previous play-test that ended.
     songEndedRef.current = false;
     setIsSongEnded(false);
+    fastForwardMetaRef.current = { firstNoteTime: 0, active: false };
+    setShowFastForwardButton(false);
     setCountdownVal(null);
     setEditorPreviewPlaying(false);
     // Apply Mods playback speed for playtest without overwriting editorPlaybackRate.
@@ -938,7 +1086,7 @@ export function App() {
       if (!hasCustomAudio) {
         globalAudio.setSynthesizedTrack(
           currentChart.metadata.bpm,
-          currentChart.metadata.synthScoreId ?? currentChart.metadata.title,
+          currentChart.metadata.synthScoreId,
         );
       }
 
@@ -1001,12 +1149,15 @@ export function App() {
     }, 200);
   }, []);
 
-  const handleStartVisualSettings = useCallback(() => {
+  const handleStartVisualSettings = useCallback((deferAudio = false) => {
+    setCalibrationReady(false);
     songEndedRef.current = false;
     setIsSongEnded(false);
     waitingForAudioRef.current = false;
     setWaitingForAudio(false);
     setShowEndButton(false);
+    fastForwardMetaRef.current = { firstNoteTime: 0, active: false };
+    setShowFastForwardButton(false);
     setClearBanner(null);
     setClearBannerExiting(false);
     if (endButtonTimerRef.current !== null) {
@@ -1028,10 +1179,7 @@ export function App() {
     setCountdownVal(null);
     setIsPlayTestMode(false);
     setVisualAutoDemo(false);
-    setWizardStep('idle');
-    setWizardDts([]);
-    wizardSavedRef.current = null;
-    step2SavedRef.current = null;
+    resetWizard();
     setIsVisualSettingsMode(true);
     setBgMedia(undefined);
     setStoryUrl(undefined);
@@ -1054,8 +1202,10 @@ export function App() {
       globalAudio.resetClock();
       firstFrameRef.current = false;
       storyboardReadyRef.current = true;
-      pendingAudioStartRef.current = { startSec: 0, leadIn: 0 };
-      audioStartFallbackRef.current = window.setTimeout(startPendingAudio, 5000);
+      if (!deferAudio) {
+        pendingAudioStartRef.current = { startSec: 0, leadIn: 0 };
+        audioStartFallbackRef.current = window.setTimeout(startPendingAudio, 5000);
+      }
 
       setCurrentChart(visualChart, { reset: true, labelKey: 'editor.historyLoadChart' });
       setHasCustomAudio(false);
@@ -1072,8 +1222,9 @@ export function App() {
       setPlaySession((s) => s + 1);
       setGameState('playing');
       setTransitionPhase('idle');
+      setCalibrationReady(true);
     })();
-  }, [audioOffsetMs, quality.qualityMode, ensureSkinAssets, resetComboBurst]);
+  }, [audioOffsetMs, quality.qualityMode, ensureSkinAssets, resetComboBurst, setCurrentChart, startPendingAudio, resetWizard]);
 
   const handleExitVisualSettings = useCallback(() => {
     clearPendingAudioStart();
@@ -1086,115 +1237,27 @@ export function App() {
       countdownTimerRef.current = null;
     }
     setCountdownVal(null);
-    if (wizardSavedRef.current) {
-      setAnswerSoundEnabled(wizardSavedRef.current.answerSound);
-      setEffectVolume(wizardSavedRef.current.effectVolume);
-      wizardSavedRef.current = null;
-    }
-    step2SavedRef.current = null;
-    setWizardStep('idle');
-    setWizardDts([]);
+    resetWizard(true);
     globalAudio.stop();
     songEndedRef.current = false;
     setIsSongEnded(false);
     setIsVisualSettingsMode(false);
     setVisualAutoDemo(false);
     setGameState('menu');
-    setShowSettings(true);
-  }, [clearPendingAudioStart, setEffectVolume]);
-
-  const handleStartWizard = useCallback(() => {
-    wizardSavedRef.current = {
-      answerSound: isAnswerSoundEnabled(),
-      effectVolume,
-      autoDemo: visualAutoDemo,
-      audioOffsetMs,
-      judgeOffsetMs: getJudgeOffsetMs(),
-    };
-    setAnswerSoundEnabled(true);
-    setEffectVolume(1.0);
-    setVisualAutoDemo(true);
-    setWizardDts([]);
-    setWizardStep('step1');
-  }, [effectVolume, visualAutoDemo, audioOffsetMs, setEffectVolume]);
-
-  const handleWizardNext = useCallback(() => {
-    step2SavedRef.current = {
-      audioOffsetMs,
-      judgeOffsetMs: getJudgeOffsetMs(),
-    };
-    if (Math.abs(audioOffsetMs) <= 100 && wizardSavedRef.current) {
-      setAnswerSoundEnabled(wizardSavedRef.current.answerSound);
+    if (onboardingStepRef.current === 'calibrating') {
+      markOnboardingCompleted();
+      onboardingShouldEnterTutorialRef.current = false;
+      setOnboardingStep('idle');
+    } else {
+      setShowSettings(true);
     }
-    setVisualAutoDemo(false);
-    setWizardDts([]);
-    setWizardStep('step2');
-    const tapChart = createVisualSettingsChart(300, 'tapOnly');
-    setCurrentChart(tapChart, { reset: true, labelKey: 'editor.historyLoadChart' });
-  }, [audioOffsetMs, setCurrentChart]);
+  }, [clearPendingAudioStart, resetWizard]);
 
-  const handleWizardResetStep2 = useCallback(() => {
-    if (step2SavedRef.current) {
-      setAudioOffsetMs(step2SavedRef.current.audioOffsetMs);
-      setJudgeOffsetMs(step2SavedRef.current.judgeOffsetMs);
-    }
-    setWizardDts([]);
-  }, [setAudioOffsetMs]);
-
-  const handleWizardFinish = useCallback(() => {
-    if (wizardSavedRef.current) {
-      setEffectVolume(wizardSavedRef.current.effectVolume);
-      // Step 2 exposes the Answer Sound toggle directly; if still in step 1, restore it too.
-      if (wizardStepRef.current === 'step1') {
-        setAnswerSoundEnabled(wizardSavedRef.current.answerSound);
-      }
-      wizardSavedRef.current = null;
-    }
-    step2SavedRef.current = null;
-    const mixedChart = createVisualSettingsChart(300, 'mixed');
-    setCurrentChart(mixedChart, { reset: true, labelKey: 'editor.historyLoadChart' });
-    setVisualAutoDemo(false);
-    setWizardStep('idle');
-    setWizardDts([]);
-  }, [setEffectVolume, setCurrentChart]);
-
-  const handleWizardCancel = useCallback(() => {
-    if (wizardSavedRef.current) {
-      setAnswerSoundEnabled(wizardSavedRef.current.answerSound);
-      setEffectVolume(wizardSavedRef.current.effectVolume);
-      setVisualAutoDemo(wizardSavedRef.current.autoDemo);
-      setAudioOffsetMs(wizardSavedRef.current.audioOffsetMs);
-      setJudgeOffsetMs(wizardSavedRef.current.judgeOffsetMs);
-      wizardSavedRef.current = null;
-    }
-    step2SavedRef.current = null;
-    if (wizardStepRef.current === 'step2') {
-      const mixedChart = createVisualSettingsChart(300, 'mixed');
-      setCurrentChart(mixedChart, { reset: true, labelKey: 'editor.historyLoadChart' });
-    }
-    setWizardStep('idle');
-    setWizardDts([]);
-  }, [setEffectVolume, setAudioOffsetMs, setCurrentChart]);
-
-  const handleWizardApplyAudio = useCallback((avgDt: number) => {
-    const next = Math.max(-600, Math.min(400, Math.round(audioOffsetMs - avgDt)));
-    setAudioOffsetMs(next);
-    setWizardDts([]);
-  }, [audioOffsetMs, setAudioOffsetMs]);
-
-  const handleWizardApplyJudge = useCallback((avgDt: number) => {
-    setJudgeOffsetMs(getJudgeOffsetMs() + Math.round(avgDt));
-    setWizardDts([]);
-  }, []);
-
-  const handleValidHitDelta = useCallback((dtMs: number) => {
-    if (!isVisualSettingsModeRef.current || wizardStepRef.current !== 'step2') return;
-    setWizardDts((prev) => [...prev.slice(-3), dtMs]);
-  }, []);
-
-  const handleWizardClearDts = useCallback(() => {
-    setWizardDts([]);
-  }, []);
+  const handleOnboardingPreloadCalibration = useCallback(() => {
+    setCalibrationReady(false);
+    handleStartVisualSettings(true);
+    handleStartWizard();
+  }, [handleStartVisualSettings, handleStartWizard]);
 
   const handleReturnToMenu = useCallback(() => {
     // 离开编辑器时留一份内存快照：同来源再次进入可直接恢复旧行为。
@@ -1216,6 +1279,13 @@ export function App() {
       };
     }
     editorActiveRef.current = false;
+    if (onboardingStepRef.current === 'tutorial') {
+      markOnboardingCompleted();
+      tutorialSongEndHoldRef.current = false;
+      tutorialOutroStartedRef.current = false;
+      setTutorialOutroOpen(false);
+      setOnboardingStep('idle');
+    }
     if (transitionTimerRef.current) {
       window.clearTimeout(transitionTimerRef.current);
       transitionTimerRef.current = null;
@@ -1240,7 +1310,7 @@ export function App() {
         transitionTimerRef.current = null;
       }, 300);
     }, 200);
-  }, []);
+  }, [clearPendingAudioStart]);
 
   const {
     handleLaunchChartEditor,
@@ -1338,7 +1408,15 @@ export function App() {
     writeHudFromStats,
     clearPendingAudioStart,
     onValidHitDelta: handleValidHitDelta,
+    songEndHoldRef: tutorialSongEndHoldRef,
+    modsDisabled: tutorialModsDisabled,
   });
+
+  songEndRef.current = handleSongEnd;
+  judgeStableRef.current = handleJudgementStable;
+  togglePauseRef.current = handleTogglePause;
+  pauseRef.current = pauseGame;
+  finishWaitingSongRef.current = finishWaitingSong;
 
   // 账号：具备平台账号能力的构建，每次启动（且用户未手动登出）尝试拉取平台身份
   // 刷新头像与昵称。公开版 getIdentity() 恒返回 null，天然走本地账号分支；失败静默回落。
@@ -1373,13 +1451,15 @@ export function App() {
       .catch(() => {});
   }, []);
 
-  // 网页失焦 / 切到后台时自动暂停游戏。仅当游戏进行中（gameState==='playing'）
-  // 生效：暂停浮层已显示、在菜单、编辑器或曲终阶段都不会触发。pauseGame 本身
-  // 幂等，visibilitychange 与 blur 同时触发时第二次调用直接返回，不会误开恢复倒计时。
+  // 网页失焦 / 切到后台时自动暂停游戏。受「设置-游戏」里的「失焦后暂停」开关控制：
+  // 勾选（默认）时失焦自动暂停；取消勾选后失焦不再触发暂停，游玩继续。仅当游戏进行中
+  // （gameState==='playing'）生效：暂停浮层已显示、在菜单、编辑器或曲终阶段都不会触发。
+  // 开关值在事件触发时实时读取（模块级 store），取消/勾选即时生效，无需 App 重渲染。
+  // pauseGame 本身幂等，visibilitychange 与 blur 同时触发时第二次调用直接返回。
   // 注意这里刻意**只暂停不恢复**——回到前台需玩家手动点"继续"（与常规游戏手感一致）。
   useEffect(() => {
-    const onVisibility = () => { if (document.hidden && !isVisualSettingsModeRef.current) pauseGame(); };
-    const onBlur = () => { if (!isVisualSettingsModeRef.current) pauseGame(); };
+    const onVisibility = () => { if (document.hidden && isFocusPauseEnabled() && !isVisualSettingsModeRef.current) pauseGame(); };
+    const onBlur = () => { if (isFocusPauseEnabled() && !isVisualSettingsModeRef.current) pauseGame(); };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('blur', onBlur);
     return () => {
@@ -1425,95 +1505,16 @@ export function App() {
     editorDslRef,
   });
 
-  // 编辑器放置工具快捷键：q=tap, w=touch, e=slide, r=select(移动)
-  useEffect(() => {
-    if (gameState !== 'editor') return;
-    let lastRTime = 0;
-    const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement | null;
-      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
-
-      // Ctrl 临时多选：按住 Control 时进入多选，松开恢复。
-      // 无条件 set 以规避 effect 闭包中 ctrlHeld 的过期值（React 对相同值会跳过重渲染）。
-      if (e.key === 'Control') {
-        setCtrlHeld(true);
-        return;
-      }
-
-      // 撤销 / 重做：只作用于谱面修改历史（输入框内保留浏览器原生文本撤销）。
-      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-        const k = e.key.toLowerCase();
-        if (k === 'z') {
-          e.preventDefault();
-          if (e.shiftKey) chartHistoryStore.redo();
-          else chartHistoryStore.undo();
-          return;
-        }
-        if (k === 'y') {
-          e.preventDefault();
-          chartHistoryStore.redo();
-          return;
-        }
-      }
-
-      let next: EditorTool | null = null;
-      switch (e.key.toLowerCase()) {
-        case 'q': next = 'place-tap'; break;
-        case 'w': next = 'place-touch'; break;
-        case 'e': next = 'place-slide'; break;
-        case 'r': {
-          // 双击 R 切换多选 / 单选模式。单击 R 仍切到 select 工具。
-          const now = performance.now();
-          if (now - lastRTime < 300) {
-            // 双击：切换多选模式。
-            lastRTime = 0;
-            setIsMultiSelect((v) => !v);
-            setEditorTool('select');
-            e.preventDefault();
-            return;
-          }
-          lastRTime = now;
-          // 单击 R 从放置工具切回 select → 退出多选（双击 R 才保留多选）。
-          if (editorToolRef.current !== 'select') setIsMultiSelect(false);
-          next = 'select';
-          break;
-        }
-        default: return;
-      }
-      e.preventDefault();
-      setEditorTool(next);
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === 'Control') {
-        setCtrlHeld(false);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('keyup', onKeyUp);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      window.removeEventListener('keyup', onKeyUp);
-    };
-  }, [gameState]);
-
-  // 不满足批量编辑条件时，框选方式重置为“正常”（默认）。
-  // 批量编辑条件：多选模式下选中 ≥1；或非多选模式下选中 ≥2（回到单选不清除已选）。
-  useEffect(() => {
-    const batchActive = effectiveMultiSelect
-      ? selectedNoteIds.length >= 1
-      : selectedNoteIds.length >= 2;
-    if (!batchActive) setMarqueeMode('normal');
-  }, [effectiveMultiSelect, selectedNoteIds]);
-
   const answerSoundRef = useRef(new AnswerSoundScheduler());
   const useAnswerSoundFlag = useAnswerSound();
 
   useEffect(() => {
+    if (!useAnswerSoundFlag) return;
     const curAudioTime = globalAudio.isRunning()
       ? globalAudio.toAudioTime(globalAudio.getCurrentTime())
       : undefined;
     answerSoundRef.current.setChart(currentChart, curAudioTime);
-  }, [currentChart, playSession]);
+  }, [currentChart, playSession, useAnswerSoundFlag]);
 
   useEffect(() => {
     if (gameState === 'playing' || (gameState === 'editor' && editorPreviewPlaying)) {
@@ -1541,8 +1542,9 @@ export function App() {
       // 兼容模式校准：每 5000ms 检测一次谱面墙钟与音频真实位置的偏差。
       // 节流到 5s 保持音频完整性——只有持续落后才重建 buffer，避免频繁 seek 噪声。
       let lastCompatCheck = 0;
+      let lastEditorAudioDebug = 0;
 
-      const tick = () => {
+      const runAppFrame = () => {
         if (isAnswerSoundEnabled() && globalAudio.isRunning()) {
           const audioTime = globalAudio.toAudioTime(globalAudio.getCurrentTime());
           answerSoundRef.current.update(
@@ -1557,15 +1559,20 @@ export function App() {
         const nowMs = performance.now();
         // 帧率上限（设置-图形）：超出的帧直接跳过，但 rAF 链继续。
         if (!hudGateRef.current(nowMs, quality.maxFps)) {
-          gameTimerRef.current = requestAnimationFrame(tick);
           return;
         }
-        const doHud = nowMs - lastHud >= PROGRESS_REFRESH_MS;
+        const inEditorPreview = gameState === 'editor';
+        const hudInterval =
+          inEditorPreview || onboardingStepRef.current === 'tutorial'
+            ? PROGRESS_REFRESH_MS
+            : GAMEPLAY_PROGRESS_REFRESH_MS;
+        const doHud = nowMs - lastHud >= hudInterval;
         if (doHud) lastHud = nowMs;
 
-        // 兼容模式校准（仅 playing 且开启时）：音频时钟停滞时，把音频 buffer
+        // 兼容模式校准（游玩 + 编辑器预览）：音频时钟停滞时，把音频 buffer
         // 跳到谱面当前点（音频跟随谱面，谱面绝不跳）。
-        if (compatMode && gameState === 'playing' && nowMs - lastCompatCheck >= 5000) {
+        const calibrating = gameState === 'playing' || (inEditorPreview && editorPreviewPlaying);
+        if (compatMode && calibrating && nowMs - lastCompatCheck >= 5000) {
           lastCompatCheck = nowMs;
           const chartTime = globalAudio.getCurrentTime();
           const audioActual = globalAudio.getRawAudioTime();
@@ -1575,12 +1582,32 @@ export function App() {
           }
         }
 
-        const inEditorPreview = gameState === 'editor';
-
         if (doHud) {
           const t = globalAudio.getCurrentTime();
-          if (inEditorPreview) {
-            // 编辑器预览：时间经 store 下发，只有订阅它的微型组件重渲染 ——
+          if (inEditorPreview && isInputDebugEnabled() && nowMs - lastEditorAudioDebug >= 500) {
+            lastEditorAudioDebug = nowMs;
+            const mdDbg = currentChartRef.current.metadata;
+            logInputDebug('editor-av-state', {
+              t,
+              rawAudioTime: globalAudio.getRawAudioTime(),
+              isRunning: globalAudio.isRunning(),
+              audioCtxState: globalAudio.getAudioContextState(),
+              compatMode: globalAudio.isCompatMode(),
+              rate: globalAudio.getPlaybackRate(),
+              bufferDuration: globalAudio.getBgmBuffer()?.duration ?? null,
+              playheadBeat: secondsToBeatMultiBpm(t, mdDbg.bpm, mdDbg.offset || 0, mdDbg.bpmlist),
+              editorPreviewPlaying,
+              hidden: typeof document !== 'undefined' ? document.hidden : false,
+            });
+          }
+          if (fastForwardMetaRef.current.active) {
+            if (songEndedRef.current || fastForwardMetaRef.current.firstNoteTime - t <= 2) {
+              fastForwardMetaRef.current.active = false;
+              setShowFastForwardButton(false);
+            }
+          }
+          if (inEditorPreview || onboardingStepRef.current === 'tutorial') {
+            // 编辑器预览与新手教程：时间经 store 下发，只有订阅它的微型组件重渲染 ——
             // 不再 setGameTime，从而消除「整个 App 每 30fps 全树重渲染」。
             const md = currentChartRef.current.metadata;
             playheadStore.set({
@@ -1593,17 +1620,28 @@ export function App() {
         /* combo/分数/ACC 只在判定 flush 时写入；这里只处理开局/重置的首帧补写。
          * 进度条仍需按 60Hz 独立推进。 */
         if (hudDirtyRef.current) writeHudFromStats();
-
-        gameTimerRef.current = requestAnimationFrame(tick);
       };
-      gameTimerRef.current = requestAnimationFrame(tick);
+      appFrameTickRef.current = runAppFrame;
+      const fallbackTick = () => {
+        if (threeLoopActiveRef.current) {
+          gameTimerRef.current = null;
+          return;
+        }
+        runAppFrame();
+        gameTimerRef.current = requestAnimationFrame(fallbackTick);
+      };
+      if (!threeLoopActiveRef.current) {
+        gameTimerRef.current = requestAnimationFrame(fallbackTick);
+      }
     } else {
+      appFrameTickRef.current = null;
       if (gameTimerRef.current) cancelAnimationFrame(gameTimerRef.current);
     }
     return () => {
+      appFrameTickRef.current = null;
       if (gameTimerRef.current) cancelAnimationFrame(gameTimerRef.current);
     };
-  }, [gameState, editorPreviewPlaying, quality, compatMode, useAnswerSoundFlag]);
+  }, [gameState, editorPreviewPlaying, quality, compatMode, useAnswerSoundFlag, writeHudFromStats]);
 
 
 
@@ -1617,6 +1655,7 @@ export function App() {
   useEffect(() => {
     const inRun = gameState === 'playing' || gameState === 'paused';
     setActiveJudgeMode(inRun ? effectiveMods.judge : 'standard');
+    globalAudio.setEditorSilentTail(gameState === 'editor');
     if (gameState === 'editor') {
       globalAudio.setPlaybackRate(editorPlaybackRateRef.current);
     }
@@ -1643,25 +1682,34 @@ export function App() {
   //    直接消费 custom*，无需再把档位名映射成各项开关。
   const isLiteRenderer = quality.qualityMode === 'lite';
   // Lazy mount: the renderer is only pulled in when entering the editor or a chart
-  // — never on a cold start at the menu. Once it has been warmed (played/edited at
-  // least once) it stays mounted so the menu's blurred backdrop still shows the
-  // scene behind. 'lite' never loads three (uses GameCanvas2D instead).
+  // — never on a cold start at the menu. Once warmed it stays mounted so SongSelect
+  // can sample the frozen last frame as a low-resolution menu backdrop. 'lite' never
+  // loads three (uses GameCanvas2D instead).
   const show3D = !isLiteRenderer && (gameState !== 'menu' || rendererWarmed.d3);
   const show2D = isLiteRenderer && (gameState !== 'menu' || rendererWarmed.d2);
-  // Whether the perspective viewport is the active surface: in the editor the
-  // top-down 2D canvas (Editor2DCanvas) takes over when viewMode === '2d' and
+  // Whether the perspective viewport is the active surface. In the menu the warmed
+  // canvas only provides a static backdrop source; freeze its rAF loop so we never
+  // pay for a live renderer behind the song-select UI.
+  // In the editor the top-down 2D canvas takes over when viewMode === '2d' and
   // 3D preview is off.
-  const viewportActive = !(gameState === 'editor' && editorViewMode === '2d' && !editorPreview3D);
+  const viewportActive = gameState !== 'menu' &&
+    !(gameState === 'editor' && editorViewMode === '2d' && !editorPreview3D);
 
-
+  const activeTutorialSection = TUTORIAL_SECTIONS[tutorialSectionIndex];
+  const activeTutorialHitCount = activeTutorialSection.task?.kind === 'hit'
+    ? tutorialHits[activeTutorialSection.task.noteType]
+    : 0;
 
   return (
     <div className="relative w-full app-viewport overflow-hidden bg-[#0a0d12] select-none text-white font-rajdhani">
       <GameStageViewports
         quality={quality}
+        appFrameTickRef={appFrameTickRef}
+        threeLoopActiveRef={threeLoopActiveRef}
         show3D={show3D}
         show2D={show2D}
         viewportActive={viewportActive}
+        isVisualSettingsMode={isVisualSettingsMode}
         gameState={gameState}
         editorViewMode={editorViewMode}
         editorPreview3D={editorPreview3D}
@@ -1670,7 +1718,9 @@ export function App() {
         editorChart={stageChart}
         currentChartRef={currentChartRef}
         bgMedia={bgMedia}
+        hasCustomAudio={hasCustomAudio}
         disableExtraContent={disableExtraContent}
+        songId={currentSongInfo?.songId}
         ambientBgRef={ambientBgRef}
         storyBgRef={storyBgRef}
         storyOverlayRef={storyOverlayRef}
@@ -1709,8 +1759,8 @@ export function App() {
         defaultSkinOuterColor={defaultSkinOuterColor}
         defaultSkinOuterAlpha={defaultSkinOuterAlpha}
         defaultSkinJudgeWidth={defaultSkinJudgeWidth}
-        onJudgement={handleJudgementStable}
-        onSongEnd={handleSongEnd}
+        onJudgement={handleJudgementWithTutorial}
+        onSongEnd={handleSongEndWithTutorial}
         onFirstFrame={handleFirstFrame}
         onRegisterJudgeSink={registerJudgeSink}
         onSelectEditorNote={handleSelectEditorNote}
@@ -1738,8 +1788,8 @@ export function App() {
         }}
       >
 
-      {/* Visual Chart Editor Overlay when in Editor Mode */}
-      {gameState === 'editor' && (
+      {/* Visual Chart Editor Overlay when in Editor Mode（no-ugc 构建不挂载编辑器） */}
+      {!NO_UGC && gameState === 'editor' && (
         <Suspense fallback={null}>
         <VisualChartEditor
           chart={currentChart}
@@ -1822,7 +1872,8 @@ export function App() {
       )}
 
       {/* Visual Settings Sidebar */}
-      {gameState === 'playing' && isVisualSettingsMode && (
+      {gameState === 'playing' && isVisualSettingsMode
+        && onboardingStep !== 'calibrating' && onboardingStep !== 'intro' && (
         <Suspense fallback={null}>
           <VisualSettingsSidebar
             onExit={handleExitVisualSettings}
@@ -1844,8 +1895,8 @@ export function App() {
             setEffectVolume={setEffectVolume}
             compatMode={compatMode}
             setCompatMode={setCompatMode}
-            selectedSkinId={selectedSkinId}
-            setSelectedSkinId={setSelectedSkinId}
+            enabledSkinIds={enabledSkinIds}
+            setEnabledSkinIds={setEnabledSkinIds}
             defaultSkinInnerEnabled={defaultSkinInnerEnabled}
             setDefaultSkinInnerEnabled={setDefaultSkinInnerEnabled}
             defaultSkinOuterEnabled={defaultSkinOuterEnabled}
@@ -1872,14 +1923,20 @@ export function App() {
         </Suspense>
       )}
 
-      {/* Normal Gameplay In-Game HUD */}
-      {(gameState === 'playing' || gameState === 'paused') && (
+      {/* Normal Gameplay In-Game HUD: mounted only after calibration/black handoff. */}
+      {(gameState === 'playing' || gameState === 'paused')
+        && !tutorialHandoffOpen
+        && onboardingStep !== 'intro'
+        && onboardingStep !== 'calibrating' && (
         <GameplayHud
           gameState={gameState}
           transitionPhase={transitionPhase}
           isLiteRenderer={isLiteRenderer}
           isPlayTestMode={isPlayTestMode}
           isVisualSettingsMode={isVisualSettingsMode}
+          tutorialMode={onboardingStep === 'tutorial'}
+          tutorialRetryOpen={tutorialRetryOpen}
+          tutorialCanRetry={onboardingStep === 'tutorial' ? activeTutorialSection.checkpoint : true}
           isSongEnded={isSongEnded}
           countdownVal={countdownVal}
           playSession={playSession}
@@ -1894,9 +1951,31 @@ export function App() {
           scoreRef={scoreRef}
           accRankRef={accRankRef}
           progressRef={progressRef}
-          onTogglePause={handleTogglePause}
+          onTogglePause={() => {
+            if (gameState === 'paused') requestFullscreenOnGameplayStart(platformName);
+            handleTogglePause();
+          }}
           onExit={isPlayTestMode ? handleExitPlayTest : handleReturnToMenu}
-          onRetry={() => (isPlayTestMode ? handleStartPlayTest(false, true) : handleStartGame(currentChart, hasCustomAudio, currentSongInfo?.songId, currentSongInfo?.scoreKey, currentSongInfo?.diffName, bgMedia, storyUrl))}
+          onRetry={() => {
+            if (onboardingStep === 'tutorial') {
+              handleTutorialRetry();
+              return;
+            }
+            if (isPlayTestMode) handleStartPlayTest(false, true);
+            else handleStartGame(currentChart, hasCustomAudio, currentSongInfo?.songId, currentSongInfo?.scoreKey, currentSongInfo?.diffName, bgMedia, storyUrl);
+          }}
+        />
+      )}
+
+      {onboardingStep === 'tutorial' && !tutorialOutroOpen && (gameState === 'playing' || gameState === 'paused') && (
+        <GameplayCoach
+          key={playSession}
+          section={activeTutorialSection}
+          hitCount={activeTutorialHitCount}
+          score={tutorialScore}
+          pausedForRetry={tutorialRetryOpen}
+          onRetry={handleTutorialRetry}
+          onContinue={handleTutorialContinue}
         />
       )}
 
@@ -1910,22 +1989,74 @@ export function App() {
           <SongSelect
             initialState={songSelectState ?? undefined}
             result={resultInfo}
-            onClearResult={() => setResultInfo(null)}
-            onRetryCustom={() => handleStartGame(currentChart, hasCustomAudio)}
-            onOpenSettings={() => setShowSettings(true)}
+            onClearResult={handleSongSelectClearResult}
+            onRetryCustom={handleSongSelectRetryCustom}
+            onOpenSettings={handleSongSelectOpenSettings}
             onOpenEditor={handleOpenVisualEditor}
             onLaunchChartEditor={handleLaunchChartEditor}
-            onSwitchLite={() => { window.location.href = 'lite/index.html'; }}
-            onStartGame={(chart, hasAudio, songId, scoreKey, diffName, bgMedia, storyboardUrl, assetBase, songAssets, origin) => handleStartGame(chart, hasAudio, songId, scoreKey, diffName, bgMedia, storyboardUrl, assetBase, songAssets, origin)}
+            onSwitchLite={handleSongSelectSwitchLite}
+            onStartGame={handleStartGame}
             onStateChange={handleSongSelectStateChange}
           />
         </div>
       )}
 
       <Suspense fallback={null}>
+      {onboardingStep === 'welcome' && gameState === 'menu' && (
+        <OnboardingModal
+          onStartFullGuide={handleOnboardingStartFullGuide}
+          onSkip={handleOnboardingSkip}
+        />
+      )}
+
+      {onboardingStep === 'intro' && (
+        <IntroCinematic
+          onComplete={handleOnboardingIntroComplete}
+          onPreloadCalibration={handleOnboardingPreloadCalibration}
+          ready={calibrationReady}
+        />
+      )}
+
+      {tutorialHandoffOpen && (
+        <TutorialHandoff
+          ready={tutorialSceneReady}
+          onPrepare={handleTutorialHandoffPrepare}
+          onComplete={handleTutorialHandoffComplete}
+        />
+      )}
+
+      {onboardingStep === 'calibrating' && gameState === 'playing' && wizardStep !== 'idle' && (
+        <CalibrationFlow
+          step={wizardStep}
+          audioOffsetMs={audioOffsetMs}
+          setAudioOffsetMs={setAudioOffsetMs}
+          speedMultiplier={speedMultiplier}
+          setSpeedMultiplier={setSpeedMultiplier}
+          hits={wizardDts}
+          onNext={handleWizardNext}
+          onFinish={handleWizardFinish}
+          onCancel={handleExitVisualSettings}
+          onResetHits={handleWizardResetStep2}
+          onClearSamples={handleWizardClearDts}
+          onApplyAudio={handleWizardApplyAudio}
+          onApplyJudge={handleWizardApplyJudge}
+          onSkipStep={handleWizardFinish}
+          variant="tutorial"
+        />
+      )}
+
+      {tutorialOutroOpen && (
+        <TutorialOutro
+          stats={statsRef.current}
+          onDone={handleTutorialOutroDone}
+        />
+      )}
+
+      {showSettings && (
       <SettingsModal
         isOpen={showSettings}
-        onClose={() => setShowSettings(false)}
+        onClose={handleCloseSettings}
+        onReplayOnboarding={handleReplayOnboardingFromSettings}
         speedMultiplier={speedMultiplier}
         setSpeedMultiplier={setSpeedMultiplier}
         audioOffsetMs={audioOffsetMs}
@@ -1946,8 +2077,8 @@ export function App() {
         setFullSynthAudio={setFullSynthAudio}
         disableExtraContent={disableExtraContent}
         setDisableExtraContent={setDisableExtraContent}
-        selectedSkinId={selectedSkinId}
-        setSelectedSkinId={setSelectedSkinId}
+        enabledSkinIds={enabledSkinIds}
+        setEnabledSkinIds={setEnabledSkinIds}
         defaultSkinInnerEnabled={defaultSkinInnerEnabled}
         setDefaultSkinInnerEnabled={setDefaultSkinInnerEnabled}
         defaultSkinOuterEnabled={defaultSkinOuterEnabled}
@@ -1962,6 +2093,7 @@ export function App() {
         setDefaultSkinJudgeWidth={setDefaultSkinJudgeWidth}
         onOpenVisualSettings={handleStartVisualSettings}
       />
+      )}
       </Suspense>
       <ClearBannerOverlay
         clearBanner={clearBanner}
@@ -1971,6 +2103,30 @@ export function App() {
 
       {showEndButton && gameState === 'playing' && (
         <WaitingEndButton bgScheme={currentChart.metadata.bgScheme} onFinish={finishWaitingSong} />
+      )}
+      {showFastForwardButton && !showEndButton && gameState === 'playing' && (
+        <FastForwardButton
+          bgScheme={currentChart.metadata.bgScheme}
+          onFastForward={() => {
+            const meta = fastForwardMetaRef.current;
+            if (!meta.active) return;
+            const targetTime = meta.firstNoteTime - 2;
+            meta.active = false;
+            setShowFastForwardButton(false);
+            if (pendingAudioStartRef.current) {
+              pendingAudioStartRef.current = { startSec: targetTime, leadIn: 0 };
+              setGameTime(targetTime);
+            } else {
+              globalAudio.seek(targetTime);
+            }
+            const md = currentChartRef.current.metadata;
+            playheadStore.set({
+              timeSec: targetTime,
+              beat: secondsToBeatMultiBpm(targetTime, md.bpm, md.offset || 0, md.bpmlist),
+            });
+            setProgressScale(progressRef.current, targetTime / (chartDurationRef.current || 1), true);
+          }}
+        />
       )}
 
       {/* 横竖屏提示：竖屏游玩时建议横屏，切横屏自动消失，可手动关闭 */}
@@ -1984,6 +2140,7 @@ export function App() {
           onChoose={chooseEditorDialog}
         />
       )}
+      <GlobalConfirmHost />
 
       {/* 轻量 Toast（谱面保存反馈等） */}
       {appToast && (

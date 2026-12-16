@@ -2,7 +2,8 @@
  * 每 1x 秒对应的世界单位数（note 滚动速度缩放因子）。
  * 原定义在 GameCanvas.tsx，现集中到纯逻辑层供判定/z 推导复用。
  */
-export const WORLD_UNITS_PER_SECOND = 36;
+import { WORLD_UNITS_PER_SECOND } from '../shared/gameplaySpec';
+export { WORLD_UNITS_PER_SECOND };
 
 /**
  * 命中瞬间音符的 z 坐标：noteZ = JUDGE_Z + (dtMs/1000) * 36 * speed + 0.05。

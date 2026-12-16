@@ -1,19 +1,21 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { BeatmapsManifest, BeatmapItem, AlbumItem, SongItem, DifficultyEntry, EditorLaunchInfo, ChartOrigin } from '../types/beatmap';
 import { SongCard } from './SongCard';
+import type { BuiltinDynamicCoverId } from './BuiltinDynamicCover';
 import { waitForTextSafety } from './SafeTextInput';
 import FloatingActionBar, { ClipboardItem } from './FloatingActionBar';
 import { AccountMenu } from './AccountMenu';
 import { ModsMenu } from './ModsMenu';
 import { ChartData, GameStats } from '../types/game';
 import type { ClearBadge } from '../utils/scoreStore';
-import type { ModsState } from '../modsStore';
+import type { ModsState } from '../stores/modsStore';
 import { getScoreKey } from '../utils/scoreStore';
 import {
   assembleManifest,
   assembleLocalManifest,
   assembleOnlineManifest,
   hasOnlineManifestCache,
+  invalidateLocalManifestCache,
   invalidateManifestCache,
   loadChartForDifficulty,
   getFallbackChart,
@@ -30,6 +32,7 @@ import {
   createAlbum,
   addSong,
   addSongToRoot,
+  addItemsToLibrary,
   updateAlbum,
   updateSong,
   updateSongById,
@@ -41,18 +44,29 @@ import {
   moveAlbum,
   downloadSongToLibrary,
   findSongById,
+  getAlbumById,
   getSongParentAlbumId,
 } from '../data/libraryStore';
 import { storeFile, generateId } from '../data/idb';
 import { importZip, importLooseFiles, parseChartMeta, resolveDifficulty } from '../data/zipImport';
-import { specFromSong, downloadSongZip } from '../data/zipExport';
+import { isLc1File, isLc1Text, isLms1File, lc1TextToJson, normalizeLms1File } from '../utils/formatImport';
+import { specFromSong, downloadSongZip, specFromAlbum, downloadAlbumZip } from '../data/zipExport';
 import { onServersChanged } from '../data/onlineServers';
 import { globalAudio } from '../audio/AudioManager';
 import { useI18n } from '../i18n';
+import { idleStage, useSongPreview } from '../hooks/useSongPreview';
 import { ArrowLeft, Home, ClipboardPaste, Loader2, X } from 'lucide-react';
 
 /** Default accent color used when a beatmap item defines none. */
 const DEFAULT_ACCENT = '#0ea5e9';
+
+/** 通用构建开关：移除歌曲创建/修改入口（右下角浮动操作栏）。公开源码不含平台名。 */
+const NO_UGC = import.meta.env.VITE_NO_UGC === 'true';
+
+/** Visible fade delay for the full-screen backdrop. The new image commit is
+ *  deferred by the same amount so background decode/blur stays off the click's
+ *  first-frame path. */
+const BG_FADE_DELAY_MS = 500;
 
 /** Dimmed accent-color gradient used as the backdrop when a card has no cover. */
 function dimAccentGradient(hex: string): string {
@@ -64,6 +78,7 @@ function dimAccentGradient(hex: string): string {
   const b = num & 255;
   return `linear-gradient(160deg, rgba(${r}, ${g}, ${b}, 0.45) 0%, rgba(10, 13, 18, 0.92) 100%)`;
 }
+
 
 /** Glowing dot used to separate the 内置 · 在线 · 本地 source segments. */
 function SegmentDivider() {
@@ -84,59 +99,12 @@ export interface ResultInfo {
   songId: string | null;
   diffName: string | null;
   meta: { title: string; artist: string; difficulty: string; bpm: number };
+  /** 自定义/脱离目录的结算卡仍需指定内置动态封面时使用。 */
+  dynamicCoverId?: BuiltinDynamicCoverId | null;
   /** 是否因 GOAL 未达成等原因中途结束（未打完谱面即结算）。 */
   aborted?: boolean;
   /** 本局生效的 Mod 快照。 */
   mods?: ModsState;
-}
-
-/* ============================ 开始加载状态模型 ============================
- * 开始一首谱面需要两份资源：音频（按曲共享、跨难度不变）与谱面（按难度）。
- * 展开卡片即后台预载（音频 → 谱面顺序）；点击开始若预载未完则等待并展示真实进度。
- * 所有加载方（预览预载与开始补载）都把事件写入同一份 loadStateRef"地面真相"，
- * 按钮文案由 loadStageLabel 纯函数推导 —— 状态只有一份，展示不会各说各话。
- * 关键点：音频"就绪"必须可验证（AudioManager.getActiveURL() === 本曲 URL），
- * 缓存命中时 loadAudioURL 不发任何进度事件，所以不能依赖事件流推断就绪。 */
-type StagePhase = 'idle' | 'download' | 'decode' | 'ready';
-interface StageState {
-  phase: StagePhase;
-  /** 已接收 / 总字节（仅 download 阶段有意义；total 0 = 服务器未返回 Content-Length）。 */
-  loaded: number;
-  total: number;
-}
-interface LoadState {
-  songId: string;
-  audio: StageState;
-  chart: StageState;
-}
-const idleStage = (): StageState => ({ phase: 'idle', loaded: 0, total: 0 });
-
-/** 由加载状态推导按钮文案；全部就绪返回 null（无需任何加载展示）。
- *  展示优先级 = 加载管线顺序：音频下载 → 解码 → 谱面下载 → 全部就绪。 */
-function loadStageLabel(st: LoadState, t: (key: string) => string): string | null {
-  const pctOf = (s: StageState): string =>
-    s.total > 0 ? `${Math.min(100, Math.round((s.loaded / s.total) * 100))}%` : '';
-  if (st.audio.phase === 'download') {
-    const pct = pctOf(st.audio);
-    return pct ? `${t('songcard.loadingAudio')} ${pct}` : t('songcard.loadingAudio');
-  }
-  if (st.audio.phase === 'decode') return t('songcard.decoding');
-  if (st.audio.phase === 'ready') {
-    if (st.chart.phase === 'download') {
-      const pct = pctOf(st.chart);
-      return pct ? `${t('songcard.loadingChart')} ${pct}` : t('songcard.loadingChart');
-    }
-    if (st.chart.phase === 'ready') return null;
-    // 音频已就绪、谱面尚未开跑（预览仍在音频阶段，或谱面将由开始流程现场加载）。
-    return `${t('songcard.loadingAudio')} 100%`;
-  }
-  // 音频 idle：合成器曲目（无音频文件），展示由谱面驱动。
-  if (st.chart.phase === 'download') {
-    const pct = pctOf(st.chart);
-    return pct ? `${t('songcard.loadingChart')} ${pct}` : t('songcard.loadingChart');
-  }
-  if (st.chart.phase === 'ready') return null;
-  return t('songcard.loading');
 }
 
 interface SongSelectProps {
@@ -171,7 +139,7 @@ export interface SongSelectNavState {
   selectedDifficulties: Record<string, number>;
 }
 
-export const SongSelect: React.FC<SongSelectProps> = ({
+export const SongSelect: React.FC<SongSelectProps> = React.memo(({
   initialState,
   result = null,
   onClearResult,
@@ -226,61 +194,6 @@ export const SongSelect: React.FC<SongSelectProps> = ({
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToastMsg(null), 2600);
   }, []);
-  const [loadingSongId, setLoadingSongId] = useState<string | null>(null);
-  // 加载阶段文案（「谱面 42%」/「音频 87%」/「解码中」）。与 loadingSongId 同生命周期。
-  const [startPhase, setStartPhase] = useState<string | null>(null);
-  /* 开局会话令牌：每次点击开始自增。异步加载期间玩家又点了别的歌时，旧会话在各
-   * await 之后检查令牌并静默退出（不回调 onStartGame、不复位闸门），保证
-   * "最后点击的那首"才是真正进入的谱面。 */
-  const startSessionRef = useRef(0);
-  const isStartingGameRef = useRef(false);
-  /* 当前正在"开始"的那首曲目。isStartingGameRef 成功开局后不会复位（它还要阻止
-   * 预览的清理逻辑停掉游戏音频），所以仅凭它做闸门的话，玩过一局之后再浏览卡片，
-   * 后台预载的进度回调会持续写状态、引起无谓重渲染。加上这个 id 精确限定。 */
-  const startingSongIdRef = useRef<string | null>(null);
-  /* 统一的加载阶段上报：不论下载是"展开卡片时的预览预载"发起的，还是"点击开始"
-   * 发起的，都走这里 —— 玩家按下开始后若预载仍在进行，就能立刻看到真实阶段与
-   * 百分比，而不是干等一个笼统的「加载中」。
-   * 只在"这一首正在开始"时写入状态。百分比只在整数变化时更新（字节回调上百次）。 */
-  /* 开始加载的"地面真相"（模型见文件顶部 LoadState）：预览预载与开始补载都写这里，
-   * 且无论是否处于"开始"闸门 —— 只有这样，点击开始时才能立刻把按钮对齐到真实阶段
-   * （缓存命中不发事件、解码是单次事件不再重发，这些坑都靠"状态常驻"绕开）。 */
-  const loadStateRef = useRef<LoadState>({ songId: '', audio: idleStage(), chart: idleStage() });
-  /* 唯一的 UI 写入口：把地面真相推导成文案并同步到按钮。仅在"这一首正在开始"时生效。 */
-  const syncStartPhase = useCallback((): void => {
-    if (!isStartingGameRef.current) return;
-    const startingId = startingSongIdRef.current;
-    if (!startingId || startingId !== loadStateRef.current.songId) return;
-    setStartPhase(loadStageLabel(loadStateRef.current, t));
-  }, [t]);
-  /* 各加载方的统一上报口。非当前歌曲的迟到事件直接忽略（如切卡后旧下载的进度回调）。 */
-  const reportPhase = useCallback(
-    (
-      songId: string,
-      kind: 'audio' | 'chart',
-      phase: StagePhase,
-      loaded?: number,
-      total?: number,
-    ): void => {
-      const st = loadStateRef.current;
-      if (st.songId !== songId) return;
-      st[kind] = {
-        phase,
-        loaded: phase === 'download' ? loaded ?? 0 : 0,
-        total: phase === 'download' ? total ?? 0 : 0,
-      };
-      syncStartPhase();
-    },
-    [syncStartPhase],
-  );
-  // In-flight preview preload (audio + chart) per expanded song. The Start
-  // button stays enabled during preload; if the player hits Start before it
-  // finishes, handleStartGame awaits this promise (showing the loading state)
-  // to avoid racing the audio buffer swap.
-  const previewLoadRef = useRef<{ songId: string; promise: Promise<void> } | null>(null);
-  /* 预览预载已完成的谱面（含所属难度）。点击开始时若难度未变则直接复用，避免
-   * 重复 fetch 同一份谱面文件（原先在 await 预览后还会无条件再 loadChartForDifficulty 一次）。 */
-  const previewChartRef = useRef<{ songId: string; diffIdx: number; chart: ChartData } | null>(null);
   // Album transition animation state
   const [albumAnimPhase, setAlbumAnimPhase] = useState<'idle' | 'exit' | 'enter-start' | 'enter'>('idle');
   const [albumAnimDir, setAlbumAnimDir] = useState<'in' | 'out'>('in'); // 'in' = going into album, 'out' = going back
@@ -320,7 +233,6 @@ export const SongSelect: React.FC<SongSelectProps> = ({
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
-  const audioInitializedRef = useRef(false);
   // When set (briefly) after leaving result mode, sibling cards animate in.
   const [justExitedResult, setJustExitedResult] = useState(false);
   // Blurred cover background shown behind the carousel while a card is expanded.
@@ -342,7 +254,10 @@ export const SongSelect: React.FC<SongSelectProps> = ({
   }, [viewDepth, currentAlbumId, albumStack, expandedId, selectedDifficulties, onStateChange]);
 
   useEffect(() => {
-    notifyStateChange();
+    // Defer the App state sync to a later task so the expanded card gets its
+    // first painted frame before another full App/SongSelect render cycle.
+    const timer = window.setTimeout(notifyStateChange, 0);
+    return () => window.clearTimeout(timer);
   }, [notifyStateChange]);
 
   // Load manifest on mount — two phases, never blocking game entry:
@@ -389,8 +304,9 @@ export const SongSelect: React.FC<SongSelectProps> = ({
   // Refresh the manifest whenever the local library or the active online
   // server changes (FileManager edits, downloads, server switch, ...).
   useEffect(() => {
-    const reload = async () => {
-      invalidateManifestCache();
+    const reload = async (invalidateAll: boolean) => {
+      if (invalidateAll) invalidateManifestCache();
+      else invalidateLocalManifestCache();
       try {
         const m = await assembleManifest();
         setManifest(m);
@@ -398,8 +314,8 @@ export const SongSelect: React.FC<SongSelectProps> = ({
         console.error('刷新谱面清单失败', e);
       }
     };
-    const unsubLib = onLibraryChanged(reload);
-    const unsubSrv = onServersChanged(reload);
+    const unsubLib = onLibraryChanged(() => { void reload(false); });
+    const unsubSrv = onServersChanged(() => { void reload(true); });
     return () => {
       unsubLib();
       unsubSrv();
@@ -415,17 +331,27 @@ export const SongSelect: React.FC<SongSelectProps> = ({
     return manifest.items;
   }, [manifest, viewDepth, currentAlbumId]);
 
+  const selectedDifficultiesRef = useRef(selectedDifficulties);
+  useEffect(() => { selectedDifficultiesRef.current = selectedDifficulties; }, [selectedDifficulties]);
+
+  const {
+    loadingSongId, setLoadingSongId,
+    startPhase, setStartPhase,
+    startSessionRef, isStartingGameRef, startingSongIdRef,
+    loadStateRef, previewLoadRef, previewChartRef,
+    restorePreviewVolume, syncStartPhase, reportPhase,
+    resetStartSession,
+  } = useSongPreview({ expandedId, manifest, getCurrentItems, selectedDifficultiesRef, t });
+
   // Exit result mode: clear the result, then briefly flag the siblings so they
   // slide/fade back into view on the song-select carousel.
   const exitResultMode = useCallback(() => {
-    // 一局真正结束：复位"开始"闸门，使下一首歌的加载流程与首首一致
-    // （否则 isStartingGameRef 会残留为 true，跨歌曲持久化造成状态错乱）。
-    isStartingGameRef.current = false;
-    startingSongIdRef.current = null;
+    // 一局真正结束：复位"开始"闸门，使下一首歌的加载流程与首首一致。
+    resetStartSession();
     setJustExitedResult(true);
     window.setTimeout(() => setJustExitedResult(false), 600);
     onClearResult?.();
-  }, [onClearResult]);
+  }, [onClearResult, resetStartSession]);
 
   const handleExpand = useCallback((id: string) => {
     // 创建/修改信息时禁止切换或关闭卡片。
@@ -493,134 +419,13 @@ export const SongSelect: React.FC<SongSelectProps> = ({
     setSelectedDifficulties((prev) => ({ ...prev, [song.id]: idx }));
   }, []);
 
-  // Use refs for values that are needed inside async effects but shouldn't
-  // trigger re-runs of the effect when they change.
-  const selectedDifficultiesRef = useRef(selectedDifficulties);
-  useEffect(() => { selectedDifficultiesRef.current = selectedDifficulties; }, [selectedDifficulties]);
-
   const getDiffIdx = useCallback((songId: string, total: number): number => {
     const stored = selectedDifficulties[songId];
     return stored !== undefined && stored < total ? stored : 0;
   }, [selectedDifficulties]);
 
-  // Load audio when a song card is first expanded.
-  // Does NOT re-run on difficulty changes — audio stays the same across difficulties.
-  useEffect(() => {
-    if (!expandedId || !manifest) return;
-    const items = getCurrentItems();
-    const song = items.find((i) => i.type === 'song' && i.id === expandedId) as SongItem | undefined;
-    if (!song) return;
-    if (song.difficulties.length === 0) return;
-
-    let cancelled = false;
-    // 切走卡片（expandedId 变化）时中止本曲仍在途的下载，不浪费带宽/CPU。
-    const abort = new AbortController();
-    // NOTE: do NOT set loadingSongId here — the Start button should be
-    // immediately usable. handleStartGame awaits previewLoadRef if needed.
-    // 新的一首：重置地面真相，本曲的所有加载事件都归到它名下（旧歌的迟到回调
-    // 会因 songId 不符被 reportPhase 丢弃）。
-    loadStateRef.current = { songId: song.id, audio: idleStage(), chart: idleStage() };
-
-    const loadPromise = (async () => {
-      try {
-        // Initialize audio context on first interaction (browsers require user gesture)
-        if (!audioInitializedRef.current) {
-          await globalAudio.resume();
-          audioInitializedRef.current = true;
-        }
-
-        // Load audio (only once per song — same audio across all difficulties)
-        if (song.audio) {
-          try {
-            // 必须异步解析：idb:// 首次加载时缓存尚未预热（清单预热只覆盖已存在引用）。
-            const audioSrc = await resolveRefForUse(song.audio);
-            if (!audioSrc) throw new Error(`音频引用无法解析: ${song.audio.slice(0, 24)}`);
-            await globalAudio.loadAudioURL(audioSrc, true, (p) => {
-              if (p.phase === 'decode') reportPhase(song.id, 'audio', 'decode');
-              else reportPhase(song.id, 'audio', 'download', p.loaded, p.total);
-            }, abort.signal);
-            if (!cancelled) reportPhase(song.id, 'audio', 'ready');
-          } catch (e) {
-            if (!cancelled) console.warn('Failed to load preview audio:', e);
-          }
-        } else {
-          // No audio for this song — switch to real-time NeonSynth (chiptune by default,
-          // or full soundbank if enabled in settings) with 0ms load delay.
-          const diffIdx = selectedDifficultiesRef.current[song.id] ?? 0;
-          const chartFile = song.difficulties[diffIdx]?.chartFile;
-          const embeddedId = chartFile?.startsWith('embedded://')
-            ? chartFile.slice('embedded://'.length)
-            : undefined;
-          globalAudio.setSynthesizedTrack(song.bpm || 140, embeddedId ?? song.title);
-          if (!cancelled) reportPhase(song.id, 'audio', 'ready');
-        }
-
-        // Preload chart for current difficulty。同曲同难度已预载过（反复切卡回来）
-        // 则直接复用，不重复下载。
-        const diffIdx = selectedDifficultiesRef.current[song.id] ?? 0;
-        const cachedChart = previewChartRef.current;
-        if (cachedChart && cachedChart.songId === song.id && cachedChart.diffIdx === diffIdx) {
-          if (!cancelled) reportPhase(song.id, 'chart', 'ready');
-        } else {
-          const chart = await loadChartForDifficulty(
-            song,
-            diffIdx,
-            (loaded, total) => reportPhase(song.id, 'chart', 'download', loaded, total),
-            abort.signal,
-          );
-          // 已切走：不覆盖新歌的预载结果，也不写状态。
-          if (!cancelled) {
-            reportPhase(song.id, 'chart', 'ready');
-            previewChartRef.current = { songId: song.id, diffIdx, chart };
-          }
-        }
-
-        if (!cancelled && !isStartingGameRef.current) {
-          // Preview play at low volume from ~10% in
-          const buffer = globalAudio.getActiveBuffer?.();
-          if (song.audio && buffer && buffer.duration > 0) {
-            const previewStart = Math.min(5, buffer.duration * 0.1);
-            const prevVol = globalAudio.getMusicVolume();
-            globalAudio.setMusicVolume(prevVol * 0.5);
-            globalAudio.play(previewStart);
-            setTimeout(() => {
-              globalAudio.setMusicVolume(prevVol);
-            }, 300);
-          } else if (!song.audio && globalAudio.hasNeonSynthScore?.()) {
-            const synthDur = globalAudio.getNeonSynthDuration?.() ?? 0;
-            const previewStart = synthDur > 0 ? Math.min(16, synthDur * 0.12) : 0;
-            const prevVol = globalAudio.getMusicVolume();
-            globalAudio.setMusicVolume(prevVol * 0.5);
-            globalAudio.play(previewStart);
-            setTimeout(() => {
-              globalAudio.setMusicVolume(prevVol);
-            }, 300);
-          }
-        }
-      } catch (e) {
-        console.error('Error loading song:', e);
-      }
-    })();
-
-    previewLoadRef.current = { songId: song.id, promise: loadPromise };
-
-    return () => {
-      cancelled = true;
-      abort.abort();
-      if (previewLoadRef.current?.songId === song.id) {
-        previewLoadRef.current = null;
-      }
-      if (!isStartingGameRef.current) {
-        globalAudio.stop();
-      }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expandedId, manifest]);
-
-  // Dim, blurred cover background. Fades in when a card is expanded (any album
-  // or song) and cross-dissolves when switching cards. When a card has no cover
-  // we fall back to its (dimmed) accent color. All transitions are delayed 0.5s
-  // via CSS transition-delay on the layers below.
+  // 模糊背景改为"低分辨率烘焙 + 平滑放大"：
+  // 最早的全屏模糊方案：A/B 封面层保持原图，最后叠一层统一 backdrop blur。
   const activeBgCoverItemId = result ? result.songId : expandedId;
   const targetBg = (() => {
     if (!activeBgCoverItemId) return '';
@@ -631,12 +436,14 @@ export const SongSelect: React.FC<SongSelectProps> = ({
   })();
 
   useEffect(() => {
-    if (!targetBg) return; // collapsed: keep last layer so it can fade out
-    const next: 'a' | 'b' = activeBgLayerRef.current === 'a' ? 'b' : 'a';
-    setBgLayers((prev) => ({ ...prev, [next]: targetBg }));
-    activeBgLayerRef.current = next;
-    setActiveBgLayer(next);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (!targetBg) return;
+    const timer = window.setTimeout(() => {
+      const next: 'a' | 'b' = activeBgLayerRef.current === 'a' ? 'b' : 'a';
+      setBgLayers((prev) => ({ ...prev, [next]: targetBg }));
+      activeBgLayerRef.current = next;
+      setActiveBgLayer(next);
+    }, BG_FADE_DELAY_MS);
+    return () => window.clearTimeout(timer);
   }, [targetBg]);
 
   const handleStartGame = useCallback(async (song: SongItem, diffIdx: number) => {
@@ -727,6 +534,7 @@ export const SongSelect: React.FC<SongSelectProps> = ({
       }
 
       // Stop preview
+      restorePreviewVolume();
       globalAudio.stop();
 
       // 音频：确认活动缓冲确为本曲；不是（预览失败 / 从未预载）则现场加载。
@@ -759,7 +567,7 @@ export const SongSelect: React.FC<SongSelectProps> = ({
     }
     // syncStartPhase / reportPhase 均以 t 为依赖（useCallback 链），切换语言时
     // 身份会更新，放入依赖是安全的。
-  }, [onStartGame, syncStartPhase, reportPhase, showToast, t]);
+  }, [onStartGame, currentAlbumId, syncStartPhase, reportPhase, restorePreviewVolume, showToast, t]);
 
   // Click outside to collapse (in result mode: exit result, keep card expanded)
   const handleContainerClick = useCallback((e: React.MouseEvent) => {
@@ -807,19 +615,20 @@ export const SongSelect: React.FC<SongSelectProps> = ({
               t,
             })
           : await importLooseFiles(files, { targetAlbumId: currentAlbumId, t });
-        if (currentAlbumId) {
-          for (const s of res.songs ?? []) await addSong(currentAlbumId, s);
-        } else {
-          await createAlbum(res.album);
-        }
+        await addItemsToLibrary(currentAlbumId, res.items);
         const warns = res.warnings?.length ? ' ' + t('fab.importWarnings', { detail: res.warnings.join('；') }) : '';
-        showToast(t('fab.imported', { count: String(res.songCount) }) + warns);
+        const summary =
+          res.songCount === 0 && res.albumCount > 0
+            ? t('fab.importedAlbums', { count: String(res.albumCount) })
+            : t('fab.imported', { count: String(res.songCount) });
+        showToast(summary + warns);
       } else if (expandedItem) {
         const it = expandedItem;
         const file = files[0];
         if (kind === 'audio' && it.type === 'song') {
           // 按 id 整树定位（含库根独立曲目，其无父专辑 id）。
-          const ref = await storeFile(file);
+          const storedAudio = isLms1File(file) ? normalizeLms1File(file) : file;
+          const ref = await storeFile(storedAudio);
           await updateSongById(it.id, { audio: ref });
         } else if (kind === 'cover') {
           const ref = await storeFile(file);
@@ -830,9 +639,14 @@ export const SongSelect: React.FC<SongSelectProps> = ({
             await updateAlbum(it.id, { cover: ref });
           }
         } else if (kind === 'chart' && it.type === 'song') {
-          const text = await file.text();
-          const meta = parseChartMeta(text);
-          const ref = await storeFile(file);
+          const rawText = await file.text();
+          const isLc1 = isLc1File(file) || isLc1Text(rawText);
+          const storedText = isLc1 ? lc1TextToJson(rawText) : rawText;
+          const meta = parseChartMeta(storedText);
+          const storedChart = isLc1
+            ? new File([storedText], file.name.replace(/\.lc1$/i, '.json'), { type: 'application/json' })
+            : file;
+          const ref = await storeFile(storedChart);
           const d = resolveDifficulty(meta?.difficulty);
           // 按 id 整树定位（含库根独立曲目），不再依赖父专辑 id。
           await addDifficultyToSong(it.id, { name: d.name, level: d.level, chartFile: ref, noteCount: meta?.noteCount });
@@ -953,6 +767,7 @@ export const SongSelect: React.FC<SongSelectProps> = ({
 
   // 编辑谱面：加载当前选中难度进入编辑器；若歌曲无难度则现场新建一个再进入。
   const handleEditChart = () => {
+    if (NO_UGC) return;
     const it = expandedItem;
     if (!it || it.type !== 'song') return;
     const idx =
@@ -980,6 +795,7 @@ export const SongSelect: React.FC<SongSelectProps> = ({
 
   // 新建谱面：重用卡片信息，并以内置 Neon Cyberspace 的 note 序列作为模板。
   const handleNewChart = () => {
+    if (NO_UGC) return;
     const it = expandedItem;
     if (!it || it.type !== 'song') return;
     onLaunchChartEditor({
@@ -1007,7 +823,9 @@ export const SongSelect: React.FC<SongSelectProps> = ({
     const wasCreating = creatingDraftId === it.id;
     try {
       const [audioRef, coverRef] = await Promise.all([
-        draft.audioFile ? storeFile(draft.audioFile) : Promise.resolve(undefined),
+        draft.audioFile
+          ? storeFile(isLms1File(draft.audioFile) ? normalizeLms1File(draft.audioFile) : draft.audioFile)
+          : Promise.resolve(undefined),
         draft.coverFile ? storeFile(draft.coverFile) : Promise.resolve(undefined),
       ]);
       if (draft.coverPreviewUrl) URL.revokeObjectURL(draft.coverPreviewUrl);
@@ -1035,7 +853,7 @@ export const SongSelect: React.FC<SongSelectProps> = ({
         if (albumId) await updateSong(albumId, it.id, patch);
         else await updateSongById(it.id, patch);
 
-        if (draft.openInEditorAfterSave) {
+        if (!NO_UGC && draft.openInEditorAfterSave) {
           const nextAudio = audioRef ?? it.audio;
           const nextCover = coverRef ?? it.cover;
           setCreatingDraftId(null);
@@ -1089,30 +907,41 @@ export const SongSelect: React.FC<SongSelectProps> = ({
   };
 
   /**
-   * 卡片「导出 zip」：把整首本地歌曲打包下载。
+   * 卡片「导出 zip」：把整首本地歌曲或整张本地专辑打包下载。
    *
-   * 仅本地库歌曲可导出 —— 在线曲目的资源在远端服务器，把URL 打进包里毫无意义
-   * （导入侧也读不到）。所以这里对非local 来源直接提示而不产出无用的包。
-   * 编辑态里的内联改动（标题/难度列表）先落库再导出，保证包与库一致。
+   * 仅本地库节点可导出 —— 在线曲目的资源在远端服务器，把 URL 打进包里毫无意义
+   * （导入侧也读不到）。
    */
   const [exportingZipId, setExportingZipId] = useState<string | null>(null);
   const handleExportZip = async (item: BeatmapItem) => {
-    if (item.type !== 'song' || exportingZipId) return;
+    if (exportingZipId) return;
     if (item.source !== 'local') {
       showToast(t('songcard.exportZipLocalOnly'));
       return;
     }
     setExportingZipId(item.id);
     try {
-      const song = await findSongById(item.id);
-      if (!song) throw new Error(t('songcard.exportZipFailed'));
-      const spec = await specFromSong(song);
-      const built = await downloadSongZip(spec, spec.dir);
-      showToast(
-        built.skipped.length
-          ? t('songcard.exportZipPartial', { name: spec.dir })
-          : t('songcard.exportZipDone', { name: spec.dir, n: built.fileCount }),
-      );
+      if (item.type === 'song') {
+        const song = await findSongById(item.id);
+        if (!song) throw new Error(t('songcard.exportZipFailed'));
+        const spec = await specFromSong(song);
+        const built = await downloadSongZip(spec, spec.dir);
+        showToast(
+          built.skipped.length
+            ? t('songcard.exportZipPartial', { name: spec.dir })
+            : t('songcard.exportZipDone', { name: spec.dir, n: built.fileCount }),
+        );
+      } else {
+        const album = await getAlbumById(item.id);
+        if (!album) throw new Error(t('songcard.exportZipFailed'));
+        const spec = await specFromAlbum(album);
+        const built = await downloadAlbumZip(spec, spec.dir);
+        showToast(
+          built.skipped.length
+            ? t('songcard.exportZipPartial', { name: spec.dir })
+            : t('songcard.exportZipDone', { name: spec.dir, n: built.fileCount }),
+        );
+      }
     } catch (err) {
       showToast(t('songcard.exportZipFailed'));
       console.error('导出 zip 失败', err);
@@ -1122,12 +951,11 @@ export const SongSelect: React.FC<SongSelectProps> = ({
   };
 
   /**
-   * 右下角「管理」菜单里的「导出 zip」回调（仅本地库歌曲才有该入口）。
-   * 在线曲目不提供：资源在远端服务器，打出来的包是空的。
+   * 右下角「管理」菜单里的「导出 zip」回调（本地歌曲与本地专辑均提供）。
    */
   const fabExportZip = (() => {
     const it = expandedItem;
-    if (!it || it.type !== 'song' || it.source !== 'local') return undefined;
+    if (!it || it.source !== 'local') return undefined;
     return () => handleExportZip(it);
   })();
 
@@ -1210,7 +1038,7 @@ export const SongSelect: React.FC<SongSelectProps> = ({
   } else if (currentAllowsEdit) {
     fabMode = 'add';
   }
-  const fabVisible = fabMode !== 'none' && !result;
+  const fabVisible = !NO_UGC && fabMode !== 'none' && !result;
 
   // 剪贴板内容标题，用于在左侧"粘贴"按钮上显示是什么（跨整个 manifest 查找，不受当前视图限制）。
   const clipboardItem: BeatmapItem | null = (() => {
@@ -1234,31 +1062,19 @@ export const SongSelect: React.FC<SongSelectProps> = ({
       onClick={handleContainerClick}
       className="absolute inset-0 z-20"
     >
-      {/* 压暗 + 背景模糊层：单独提成一层，不再挂在容器自身上。
-          带 backdrop-filter 的元素会成为其后代的 backdrop root —— 容器自己带
-          模糊时，左下头像、右下管理菜单以及所有玻璃面板只能采到本层内部的内容，
-          采不到容器之外的页面背景，表现就是"模糊没渲染出来、几乎透明"（安卓
-          WebView 上尤其明显）。改为兄弟层之后，面板的 backdrop 才是真正的页面
-          背景，磨砂玻璃才成立。 */}
-      <div
-        aria-hidden
-        className="absolute inset-0 z-0 bg-black/45 backdrop-blur-md pointer-events-none"
-      />
-      {/* Dim + blurred cover background — fades in when a card is expanded, and
-          cross-dissolves when switching cards. All transitions delayed 0.5s. */}
+      <div aria-hidden className="absolute inset-0 z-0 bg-black/45 pointer-events-none" />
       <div
         aria-hidden
         className="absolute inset-0 z-0 overflow-hidden pointer-events-none"
-        style={{ opacity: activeBgCoverItemId ? 1 : 0, transition: 'opacity 600ms ease 0.5s' }}
+        style={{ opacity: activeBgCoverItemId ? 1 : 0, transition: `opacity 600ms ease ${BG_FADE_DELAY_MS}ms` }}
       >
         <div
           className="absolute inset-0 bg-cover bg-center"
           style={{
             backgroundImage: bgLayers.a,
             opacity: activeBgLayer === 'a' ? 1 : 0,
-            filter: 'blur(48px)',
             transform: 'scale(1.25)',
-            transition: 'opacity 600ms ease 0.5s',
+            transition: 'opacity 600ms ease',
           }}
         />
         <div
@@ -1266,13 +1082,13 @@ export const SongSelect: React.FC<SongSelectProps> = ({
           style={{
             backgroundImage: bgLayers.b,
             opacity: activeBgLayer === 'b' ? 1 : 0,
-            filter: 'blur(48px)',
             transform: 'scale(1.25)',
-            transition: 'opacity 600ms ease 0.5s',
+            transition: 'opacity 600ms ease',
           }}
         />
         <div className="absolute inset-0 bg-black/70" />
       </div>
+      <div aria-hidden className="absolute inset-0 z-0 backdrop-blur-[48px] pointer-events-none" />
 
       {/* 全屏层：卡片轮播横向铺满整屏（滚动连续），上下栏另行固定在 2:1 安全区 */}
       <div className="absolute inset-0 flex flex-col">
@@ -1444,7 +1260,8 @@ export const SongSelect: React.FC<SongSelectProps> = ({
             // an extra translateY+scale cardFadeIn on top would duplicate the
             // easing curve and cause the old iPhone-SE "overshoot out of
             // viewport" bug.
-            const shouldCenterOnExpanded = (justExitedResult || editId === item.id) && isExpanded;
+            const isEditing = editId === item.id;
+            const shouldCenterOnExpanded = (justExitedResult || isEditing) && isExpanded;
 
             const isDimmedSibling = !!editId && editId !== item.id;
             const cardClass = [
@@ -1454,13 +1271,13 @@ export const SongSelect: React.FC<SongSelectProps> = ({
 
             const card = (
               <SongCard
-                key={`${item.id}-${i}`}
+                key={`${item.source ?? 'local'}-${item.id}`}
                 item={item}
                 isExpanded={isExpanded}
                 isLoading={isLoading}
                 loadingLabel={isLoading ? startPhase : null}
                 currentDifficultyIdx={diffIdx}
-                onExpand={() => handleExpand(item.id)}
+                onExpand={handleExpand}
                 onCollapse={handleCollapse}
                 onEnterAlbum={item.type === 'album' ? handleEnterAlbum : undefined}
                 onStartGame={item.type === 'song' && isCustomResultCard ? () => onRetryCustom?.() : (item.type === 'song' ? handleStartGame : undefined)}
@@ -1470,14 +1287,14 @@ export const SongSelect: React.FC<SongSelectProps> = ({
                 onExitResult={hasResultPayload ? exitResultMode : undefined}
                 className={cardClass}
                 centerWhenExpanded={shouldCenterOnExpanded}
-                editMode={editId === item.id}
-                editValues={editId === item.id && editDraft ? editDraft : undefined}
-                onEditFieldChange={handleEditFieldChange}
-                onEditPickAudio={handleEditPickAudio}
-                onEditPickCover={handleEditPickCover}
-                onEditToggleMakeChart={handleEditToggleMakeChart}
-                onDeleteDifficulty={handleDeleteDifficulty}
-                onSave={handleSave}
+                editMode={isEditing}
+                editValues={isEditing && editDraft ? editDraft : undefined}
+                onEditFieldChange={isEditing ? handleEditFieldChange : undefined}
+                onEditPickAudio={isEditing ? handleEditPickAudio : undefined}
+                onEditPickCover={isEditing ? handleEditPickCover : undefined}
+                onEditToggleMakeChart={isEditing ? handleEditToggleMakeChart : undefined}
+                onDeleteDifficulty={isEditing ? handleDeleteDifficulty : undefined}
+                onSave={isEditing ? handleSave : undefined}
               />
             );
             if (showDivider) {
@@ -1570,4 +1387,4 @@ export const SongSelect: React.FC<SongSelectProps> = ({
       </div>{/* /UI 框 */}
     </div>
   );
-};
+});

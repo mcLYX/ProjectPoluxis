@@ -2,7 +2,9 @@
     audio.stop();
     audio.onBgmEnded = null;
     game.waitingForAudio = false;
+    game.fastForwardActive = false;
     if (endSongBtn) removeClass(endSongBtn, 'active');
+    if (fastForwardBtn) removeClass(fastForwardBtn, 'active');
     game.state = STATE.MENU;
     removeClass(menuScreen, 'hidden');
     addClass(resultScreen, 'hidden');
@@ -11,6 +13,9 @@
   }
   function startGame() {
     if (!selectedKey) return;
+
+    /* 仍在点击/按键手势栈内：若玩家此前主动退过全屏，这里重新拉回。 */
+    requestFullscreenOnGameplayStart(window.__LITE_PLATFORM__ || 'web');
 
     var session = ++startSession;
     function stale() { return session !== startSession; }
@@ -62,6 +67,8 @@
     resetGame(chart);
     audio.onBgmEnded = null;
     if (endSongBtn) removeClass(endSongBtn, 'active');
+    if (fastForwardBtn) removeClass(fastForwardBtn, 'active');
+    game.fastForwardActive = false;
     /* 背景媒体：歌曲目录约定文件 bg.jpg（songItem.bgImage 为索引相对路径，按服务器根
      * 重写）。优先级 视频 > 图片，但 Lite 仅支持图片 → 有视频也回落图片（若同时提供）。
      * 必须在 resetGame 之后设置（resetGame 会清空媒体层）。
@@ -94,6 +101,9 @@
      * offset is not part of it (LiteAudio applies the offset internally). */
     var firstNoteTime = getFirstNoteTime(chart);
     var leadIn = Math.max(0, 2 - firstNoteTime);
+    game.firstNoteTime = firstNoteTime;
+    var canFastForward = !!(chart.notes && chart.notes.length > 0 && firstNoteTime > 5);
+    game.fastForwardActive = canFastForward;
 
     var startPlaying = function () {
       /* Single choke point that guarantees the busy button is always handed back:
@@ -108,6 +118,10 @@
       addClass(pauseScreen, 'hidden');
       addClass(resultScreen, 'hidden');
       setHudActive(true);
+      if (fastForwardBtn) {
+        if (game.fastForwardActive) addClass(fastForwardBtn, 'active');
+        else removeClass(fastForwardBtn, 'active');
+      }
       document.getElementById('hud-chart-info').innerHTML =
         '<div class="ci-title">' + chart.metadata.title + '</div>' +
         '<div>' + diffName + ' · BPM ' + chart.metadata.bpm + '</div>';
@@ -190,16 +204,16 @@
   }
   function resumeGame() {
     if (game.state !== STATE.PAUSED) return;
+    requestFullscreenOnGameplayStart(window.__LITE_PLATFORM__ || 'web');
     /* pauseTime came from getCurrentTime() and play() takes the same
      * chart-time coordinate, so it round-trips as-is. */
     audio.play(audio.pauseTime);
     game.state = STATE.PLAYING;
     addClass(pauseScreen, 'hidden');
   }
-  /** Lite 是否有真实音频文件（合成器不算，谱面结束即结算）。 */
+  /** Lite 是否有可等待播完的有限长 BGM（真实音频文件或非循环合成乐谱）。 */
   function hasRealAudio() {
-    if (audio.useHtml5) return !!audio.htmlAudioEl;
-    return !!(audio.hasUploadedAudio && audio.bgmBuffer && !audio.forceSynth);
+    return audio.hasFiniteBgm();
   }
 
   /** 等待音频状态下手动结束 / 音频自然播完：立即停音频并展示结果。 */
@@ -208,6 +222,8 @@
     g.waitingForAudio = false;
     audio.onBgmEnded = null;
     if (endSongBtn) removeClass(endSongBtn, 'active');
+    if (fastForwardBtn) removeClass(fastForwardBtn, 'active');
+    game.fastForwardActive = false;
     audio.stop();
     showResult(g);
   }
@@ -215,6 +231,8 @@
   /** 谱面结束入口：有真实音频且仍在播 → 留在游玩画面显示“结束”。 */
   function endSong(g) {
     g.waitingForAudio = false;
+    g.fastForwardActive = false;
+    if (fastForwardBtn) removeClass(fastForwardBtn, 'active');
     if (hasRealAudio() && audio.isPlaying) {
       g.waitingForAudio = true;
       audio.onBgmEnded = function () { finishWaitingSong(g); };
@@ -228,6 +246,8 @@
     g.waitingForAudio = false;
     audio.onBgmEnded = null;
     if (endSongBtn) removeClass(endSongBtn, 'active');
+    if (fastForwardBtn) removeClass(fastForwardBtn, 'active');
+    game.fastForwardActive = false;
     g.state = STATE.RESULT;
     audio.stop();
     setHudActive(false);
@@ -291,6 +311,18 @@
 
   if (endSongBtn) {
     endSongBtn.onclick = function () { finishWaitingSong(game); };
+  }
+  if (fastForwardBtn) {
+    fastForwardBtn.onclick = function () {
+      if (!game.fastForwardActive || game.state !== STATE.PLAYING) return;
+      var targetTime = game.firstNoteTime - 2;
+      game.fastForwardActive = false;
+      removeClass(fastForwardBtn, 'active');
+      audio.seek(targetTime);
+      game.curTime = targetTime;
+      manualClock.time = targetTime;
+      manualClock.lastStamp = now();
+    };
   }
 
   /* Accent palette for menu cards that declare no accentColor of their own.

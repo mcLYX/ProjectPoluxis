@@ -9,7 +9,8 @@ import type { ChartData, GameStats, JudgementFeedback } from '../types/game';
 import { setProgressScale } from '../utils/appHelpers';
 import { calcBadgeFromStats, getAllHighScores, getHighScore, submitScore } from '../utils/scoreStore';
 import { calculateRank } from '../utils/scoring';
-import { getEffectiveMods, isGoalFailed, isModsRanked, modsStore } from '../modsStore';
+import { getEffectiveMods, isGoalFailed, isModsRanked, modsStore } from '../stores/modsStore';
+import { TUTORIAL_DEFINITION } from '../tutorial/tutorialDefinition';
 
 export interface UseGameplaySessionParams {
   gameState: 'menu' | 'playing' | 'paused' | 'editor';
@@ -52,6 +53,10 @@ export interface UseGameplaySessionParams {
   writeHudFromStats: () => void;
   clearPendingAudioStart: () => void;
   onValidHitDelta?: (dtMs: number) => void;
+  /** 教程结束语播放期间保持等待，不立刻生成结算。 */
+  songEndHoldRef?: React.RefObject<boolean>;
+  /** 教程模式：目标/结算/计分显示都按默认 Mods 处理。 */
+  modsDisabled?: boolean;
 }
 
 export function useGameplaySession(p: UseGameplaySessionParams) {
@@ -95,6 +100,8 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
     writeHudFromStats,
     clearPendingAudioStart,
     onValidHitDelta,
+    songEndHoldRef,
+    modsDisabled = false,
   } = p;
 
   const applyJudgement = useCallback((fb: JudgementFeedback) => {
@@ -157,7 +164,7 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
   const goalFailEndRef = useRef<(() => void) | null>(null);
 
   const checkGoalFailure = useCallback(() => {
-    if (isPlayTestMode || isVisualSettingsMode || songEndedRef.current || gameStateRef.current !== 'playing') return;
+    if (modsDisabled || isPlayTestMode || isVisualSettingsMode || songEndedRef.current || gameStateRef.current !== 'playing') return;
     const effective = getEffectiveMods(modsStore.getSnapshot(), false, isPlayTestMode);
     if (effective.goal === 'none') return;
     const targetHi =
@@ -167,7 +174,7 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
     if (isGoalFailed(effective.goal, statsRef.current, targetHi)) {
       goalFailEndRef.current?.();
     }
-  }, [isPlayTestMode, isVisualSettingsMode, songEndedRef, gameStateRef, currentSongInfo, statsRef]);
+  }, [modsDisabled, isPlayTestMode, isVisualSettingsMode, songEndedRef, gameStateRef, currentSongInfo, statsRef]);
 
   const flushJudgements = useCallback(() => {
     judgementFlushScheduledRef.current = false;
@@ -187,23 +194,29 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
     flushJudgements();
     if (gameState !== 'editor') {
 
+      const holdForOutro = !immediate && songEndHoldRef?.current === true;
+      const hasWaitableAudio =
+        (hasCustomAudioRef.current && !!globalAudio.getActiveBuffer())
+        || globalAudio.hasFiniteSynthBgm();
       const shouldWaitForAudio = !immediate
         && !isPlayTestMode
-        && hasCustomAudioRef.current
-        && !!globalAudio.getActiveBuffer()
-        && globalAudio.isRunning();
+        && (holdForOutro || (hasWaitableAudio && globalAudio.isRunning()));
       if (shouldWaitForAudio) {
         waitingForAudioRef.current = true;
         setWaitingForAudio(true);
-        const badge = calcBadgeFromStats(statsRef.current);
-        if (badge) {
-          setClearBanner(badge);
-          endButtonTimerRef.current = window.setTimeout(() => {
-            endButtonTimerRef.current = null;
-            if (waitingForAudioRef.current) setShowEndButton(true);
-          }, 650);
+        if (!holdForOutro) {
+          const badge = calcBadgeFromStats(statsRef.current);
+          if (badge) {
+            setClearBanner(badge);
+            endButtonTimerRef.current = window.setTimeout(() => {
+              endButtonTimerRef.current = null;
+              if (waitingForAudioRef.current) setShowEndButton(true);
+            }, 650);
+          } else {
+            setShowEndButton(true);
+          }
         } else {
-          setShowEndButton(true);
+          setShowEndButton(false);
         }
         return;
       }
@@ -222,7 +235,7 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
         const judgedTotal = s.sPerfectCount + s.perfectCount + s.goodCount + s.missCount;
         const isIncomplete = s.totalNotes > 0 && judgedTotal < s.totalNotes;
         const badge = calcBadgeFromStats(s);
-        const runMods = getEffectiveMods(modsStore.getSnapshot(), false, isPlayTestMode);
+        const runMods = getEffectiveMods(modsStore.getSnapshot(), modsDisabled, isPlayTestMode);
         const ranked = isModsRanked(runMods);
         let isNewScore = false;
         let isNewB = false;
@@ -255,6 +268,9 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
           bpm: currentChart.metadata.bpm,
         };
 
+        const isTutorialResult =
+          currentChart.metadata.title === TUTORIAL_DEFINITION.song.title
+          && currentChart.metadata.synthScoreId === TUTORIAL_DEFINITION.song.synthScoreId;
         const info: ResultInfo = {
           stats: statsRef.current,
           badge,
@@ -263,6 +279,7 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
           songId: currentSongInfo?.songId ?? null,
           diffName: currentSongInfo?.diffName ?? null,
           meta,
+          dynamicCoverId: isTutorialResult ? 'tutorial' : null,
           aborted: isIncomplete || undefined,
           mods: runMods,
         };
@@ -292,11 +309,12 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
         }
       }
     }
-  }, [gameState, isPlayTestMode, currentSongInfo, currentChart, flushJudgements, clearPendingAudioStart, songEndedRef, setIsSongEnded, hasCustomAudioRef, waitingForAudioRef, setWaitingForAudio, statsRef, setClearBanner, endButtonTimerRef, setShowEndButton, setIsPlayTestMode, setGameState, gameStateRef, setResultInfo, setTransitionPhase, transitionTimerRef]);
+  }, [gameState, isPlayTestMode, modsDisabled, currentSongInfo, currentChart, flushJudgements, clearPendingAudioStart, songEndedRef, setIsSongEnded, hasCustomAudioRef, waitingForAudioRef, songEndHoldRef, setWaitingForAudio, statsRef, setClearBanner, endButtonTimerRef, setShowEndButton, setIsPlayTestMode, setGameState, gameStateRef, setResultInfo, setTransitionPhase, transitionTimerRef]);
   goalFailEndRef.current = () => handleSongEnd(true);
 
   const finishWaitingSong = useCallback(() => {
     if (!waitingForAudioRef.current) return;
+    if (songEndHoldRef?.current === true) return;
     waitingForAudioRef.current = false;
     setWaitingForAudio(false);
     setShowEndButton(false);
@@ -319,7 +337,7 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
     }
     setClearBanner(null);
     handleSongEnd(true);
-  }, [handleSongEnd, waitingForAudioRef, setWaitingForAudio, setShowEndButton, endButtonTimerRef, statsRef, setClearBannerExiting, bannerExitTimerRef, setClearBanner]);
+  }, [handleSongEnd, waitingForAudioRef, songEndHoldRef, setWaitingForAudio, setShowEndButton, endButtonTimerRef, statsRef, setClearBannerExiting, bannerExitTimerRef, setClearBanner]);
 
   finishWaitingRef.current = finishWaitingSong;
 

@@ -16,6 +16,8 @@ export const DefaultCoverArt: React.FC<DefaultCoverArtProps> = ({ variant, accen
   const rawId = useId();
   const uid = rawId.replace(/:/g, '');
 
+  const idBase = `${uid}-base`;
+  const idTopShade = `${uid}-top-shade`;
   const idGlow = `${uid}-glow`;
   const idGridFade = `${uid}-grid-fade`;
   const idFaceTop = `${uid}-face-top`;
@@ -24,6 +26,7 @@ export const DefaultCoverArt: React.FC<DefaultCoverArtProps> = ({ variant, accen
   const idFaceFront = `${uid}-face-front`;
   const idDisc = `${uid}-disc`;
   const idShadow = `${uid}-shadow`;
+  const idSpec = `${uid}-spec`;
 
   return (
     <svg
@@ -33,12 +36,36 @@ export const DefaultCoverArt: React.FC<DefaultCoverArtProps> = ({ variant, accen
       aria-hidden="true"
     >
       <defs>
+        {/* 与动态封面一致的深色底：顶部更暗，底部保留一点强调色环境光 */}
+        <linearGradient id={idBase} x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stopColor="#01040a" />
+          <stop offset="46%" stopColor="#020812" />
+          <stop offset="78%" stopColor="#04111b" />
+          <stop offset="100%" stopColor="#071822" />
+        </linearGradient>
+
+        {/* 顶部压暗层，让图标从暗场中浮出 */}
+        <linearGradient id={idTopShade} x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stopColor="#000000" stopOpacity="0.72" />
+          <stop offset="38%" stopColor="#000000" stopOpacity="0.28" />
+          <stop offset="70%" stopColor="#000000" stopOpacity="0" />
+        </linearGradient>
+
         {/* 中心强调色环境光晕 */}
-        <radialGradient id={idGlow} cx="50%" cy="46%" r="54%">
-          <stop offset="0%" stopColor={accent} stopOpacity="0.34" />
-          <stop offset="48%" stopColor={accent} stopOpacity="0.12" />
+        <radialGradient id={idGlow} cx="50%" cy="52%" r="52%">
+          <stop offset="0%" stopColor={accent} stopOpacity="0.40" />
+          <stop offset="34%" stopColor={accent} stopOpacity="0.17" />
+          <stop offset="70%" stopColor={accent} stopOpacity="0.05" />
           <stop offset="100%" stopColor={accent} stopOpacity="0" />
         </radialGradient>
+
+        {/* 上缘镜面扫光：图标上半部更清透、更有玻璃感 */}
+        <linearGradient id={idSpec} x1="0%" y1="0%" x2="72%" y2="100%">
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.62" />
+          <stop offset="28%" stopColor="#ffffff" stopOpacity="0.20" />
+          <stop offset="58%" stopColor="#ffffff" stopOpacity="0.04" />
+          <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+        </linearGradient>
 
         {/* 背景等距网格径向渐隐遮罩 */}
         <radialGradient id={idGridFade} cx="50%" cy="46%" r="52%">
@@ -52,31 +79,33 @@ export const DefaultCoverArt: React.FC<DefaultCoverArtProps> = ({ variant, accen
 
         {/* 3D 几何体受光面（顶面最亮、左面过渡、右面背光、正面微透） */}
         <linearGradient id={idFaceTop} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.82" />
-          <stop offset="45%" stopColor={accent} stopOpacity="0.92" />
-          <stop offset="100%" stopColor={accent} stopOpacity="0.68" />
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.96" />
+          <stop offset="38%" stopColor={accent} stopOpacity="0.84" />
+          <stop offset="100%" stopColor={accent} stopOpacity="0.48" />
         </linearGradient>
 
         <linearGradient id={idFaceLeft} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor={accent} stopOpacity="0.64" />
-          <stop offset="100%" stopColor="#0b111c" stopOpacity="0.88" />
+          <stop offset="0%" stopColor={accent} stopOpacity="0.56" />
+          <stop offset="55%" stopColor={accent} stopOpacity="0.24" />
+          <stop offset="100%" stopColor="#040b14" stopOpacity="0.94" />
         </linearGradient>
 
         <linearGradient id={idFaceRight} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor={accent} stopOpacity="0.28" />
-          <stop offset="100%" stopColor="#05080f" stopOpacity="0.96" />
+          <stop offset="0%" stopColor={accent} stopOpacity="0.20" />
+          <stop offset="100%" stopColor="#01050a" stopOpacity="0.98" />
         </linearGradient>
 
         <linearGradient id={idFaceFront} x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stopColor={accent} stopOpacity="0.30" />
-          <stop offset="100%" stopColor="#090d16" stopOpacity="0.88" />
+          <stop offset="0%" stopColor={accent} stopOpacity="0.28" />
+          <stop offset="48%" stopColor={accent} stopOpacity="0.10" />
+          <stop offset="100%" stopColor="#030811" stopOpacity="0.92" />
         </linearGradient>
 
         <linearGradient id={idDisc} x1="15%" y1="10%" x2="85%" y2="90%">
-          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.52" />
-          <stop offset="32%" stopColor={accent} stopOpacity="0.72" />
-          <stop offset="72%" stopColor="#0e1624" stopOpacity="0.94" />
-          <stop offset="100%" stopColor={accent} stopOpacity="0.45" />
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.66" />
+          <stop offset="30%" stopColor={accent} stopOpacity="0.78" />
+          <stop offset="72%" stopColor="#07101c" stopOpacity="0.94" />
+          <stop offset="100%" stopColor={accent} stopOpacity="0.52" />
         </linearGradient>
 
         <radialGradient id={idShadow} cx="50%" cy="50%" r="50%">
@@ -86,11 +115,15 @@ export const DefaultCoverArt: React.FC<DefaultCoverArtProps> = ({ variant, accen
         </radialGradient>
       </defs>
 
-      {/* 环境光晕底色 */}
+      {/* 深色底 + 顶部压暗：与动态封面的暗场基调对齐 */}
+      <rect x="0" y="0" width="420" height="560" fill={`url(#${idBase})`} />
+      <rect x="0" y="0" width="420" height="560" fill={`url(#${idTopShade})`} />
+
+      {/* 中心强调色环境光晕 */}
       <rect x="0" y="0" width="420" height="560" fill={`url(#${idGlow})`} />
 
       {/* 等距几何网格底纹（通过径向遮罩柔化边缘） */}
-      <g mask={`url(#${uid}-mask)`} stroke={accent} strokeOpacity="0.16" strokeWidth="1" fill="none">
+      <g mask={`url(#${uid}-mask)`} stroke={accent} strokeOpacity="0.12" strokeWidth="1" fill="none">
         {[-120, -60, 0, 60, 120, 180, 240].map((offset) => (
           <React.Fragment key={offset}>
             <line x1={0} y1={260 + offset * 0.58} x2={420} y2={18 + offset * 0.58} />
@@ -174,6 +207,13 @@ export const DefaultCoverArt: React.FC<DefaultCoverArtProps> = ({ variant, accen
             />
             <circle cx="158" cy="240" r="8" fill={accent} fillOpacity="0.45" stroke="#ffffff" strokeOpacity="0.6" strokeWidth="1" />
           </g>
+
+          {/* 封套上缘镜面扫光 */}
+          <polygon
+            points="108,188 250,206 250,258 108,240"
+            fill={`url(#${idSpec})`}
+            opacity="0.55"
+          />
 
           {/* 悬浮几何碎片点缀 */}
           <polygon points="94,154 104,148 114,154 104,160" fill={`url(#${idFaceTop})`} stroke="#ffffff" strokeOpacity="0.6" strokeWidth="1" />
@@ -273,6 +313,18 @@ export const DefaultCoverArt: React.FC<DefaultCoverArtProps> = ({ variant, accen
             <polygon points="104,238 116,232 116,266 104,272" fill={`url(#${idFaceTop})`} stroke="#ffffff" strokeOpacity="0.5" strokeWidth="1" />
             <polygon points="304,228 316,234 316,268 304,262" fill={`url(#${idFaceLeft})`} stroke={accent} strokeOpacity="0.65" strokeWidth="1" />
           </g>
+
+          {/* 音符晶体上缘镜面扫光 */}
+          <polygon
+            points="212,186 226,180 226,238 212,244"
+            fill={`url(#${idSpec})`}
+            opacity="0.72"
+          />
+          <polygon
+            points="170,278 196,264 222,276 196,292"
+            fill={`url(#${idSpec})`}
+            opacity="0.30"
+          />
         </g>
       )}
 
@@ -348,6 +400,18 @@ export const DefaultCoverArt: React.FC<DefaultCoverArtProps> = ({ variant, accen
             <polygon points="242,126 252,131 252,141 242,136" fill={`url(#${idFaceLeft})`} />
             <polygon points="252,131 262,126 262,136 252,141" fill={`url(#${idFaceRight})`} />
           </g>
+
+          {/* 下行箭头与托盘的镜面高光 */}
+          <polygon
+            points="188,172 210,182 210,224 188,214"
+            fill={`url(#${idSpec})`}
+            opacity="0.62"
+          />
+          <polygon
+            points="108,318 210,360 210,342 138,318"
+            fill={`url(#${idSpec})`}
+            opacity="0.28"
+          />
         </g>
       )}
 
@@ -432,6 +496,18 @@ export const DefaultCoverArt: React.FC<DefaultCoverArtProps> = ({ variant, accen
               strokeWidth="1.1"
             />
           </g>
+
+          {/* 工作台与刻笔的镜面扫光 */}
+          <polygon
+            points="210,202 324,258 210,300 96,244"
+            fill={`url(#${idSpec})`}
+            opacity="0.34"
+          />
+          <polygon
+            points="218,238 232,208 272,160 260,154 222,202"
+            fill={`url(#${idSpec})`}
+            opacity="0.46"
+          />
         </g>
       )}
 
@@ -513,6 +589,13 @@ export const DefaultCoverArt: React.FC<DefaultCoverArtProps> = ({ variant, accen
               strokeWidth="1.1"
             />
           </g>
+
+          {/* 内核顶面镜面扫光 */}
+          <polygon
+            points="210,162 282,202 210,242 138,202"
+            fill={`url(#${idSpec})`}
+            opacity="0.42"
+          />
 
           {/* 轨道上的 3D 音游菱形判定块（卫星节点） */}
           <g>

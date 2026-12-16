@@ -2,7 +2,8 @@ import React, { useState, useRef, useEffect } from 'react';
 // 卡片专属样式（收起态 hover 光晕 + 结算入场动画的 keyframes）。
 // ⚠️ 历史上这个文件没有被任何模块 import，里面两条规则一直是死代码；组件必须显式引入。
 import './SongCard.css';
-import { cssVars } from '../utils/style';
+import { cssVars, hudAccentVars } from '../utils/style';
+import { withAlpha } from '../shared/colors';
 import { BeatmapItem, SongItem, AlbumItem, DifficultyEntry } from '../types/beatmap';
 
 // 编辑态输入框：压暗背景并模糊底层专辑图，提升在彩色封面上的可读性。
@@ -16,8 +17,10 @@ import { SafeTextInput } from './SafeTextInput';
 import { TEXT_SAFETY_SCENES } from '../utils/textSafety';
 import { Play, ChevronRight, Loader2, Award, ArrowLeft, Save, Trash2, RotateCcw, AudioLines, Image as ImageIcon, X } from 'lucide-react';
 import { DefaultCoverArt, type DefaultCoverVariant } from './DefaultCoverArt';
+import { ColorField } from './ColorField';
+import { BuiltinDynamicCover, resolveBuiltinDynamicCoverId, type BuiltinDynamicCoverId } from './BuiltinDynamicCover';
 import { getHighScore, HighScoreEntry, ClearBadge } from '../utils/scoreStore';
-import { hasActiveMods, type ModsState } from '../modsStore';
+import { hasActiveMods, type ModsState } from '../stores/modsStore';
 import { GameStats } from '../types/game';
 import { useI18n } from '../i18n';
 
@@ -27,6 +30,8 @@ export interface SongCardResultData {
   badge: ClearBadge | null;
   isNewHighScore: boolean;
   isNewBadge: boolean;
+  /** 显式指定结算卡动态封面；优先级高于从 item 推断。 */
+  dynamicCoverId?: BuiltinDynamicCoverId | null;
   aborted?: boolean;
   mods?: ModsState;
 }
@@ -38,7 +43,7 @@ interface SongCardProps {
   /** 覆盖加载中的文案（阶段 + 百分比，如「音频 42%」）；缺省为 t('songcard.loading')。 */
   loadingLabel?: string | null;
   currentDifficultyIdx?: number;
-  onExpand: () => void;
+  onExpand: (id: string) => void;
   onCollapse: () => void;
   onEnterAlbum?: (album: AlbumItem) => void;
   onStartGame?: (song: SongItem, diffIdx: number) => void;
@@ -130,18 +135,7 @@ function getAccent(item: BeatmapItem): string {
   return item.accentColor || DEFAULT_ACCENT;
 }
 
-function hexToRgb(hex: string): { r: number; g: number; b: number } {
-  const clean = hex.replace('#', '');
-  const full = clean.length === 3
-    ? clean.split('').map((c) => c + c).join('')
-    : clean;
-  const num = parseInt(full, 16);
-  return { r: (num >> 16) & 255, g: (num >> 8) & 255, b: num & 255 };
-}
-function rgba(hex: string, a: number): string {
-  const { r, g, b } = hexToRgb(hex);
-  return `rgba(${r}, ${g}, ${b}, ${a})`;
-}
+const rgba = withAlpha;
 
 function isAvailable(item: BeatmapItem): boolean {
   if (item.type === 'album') {
@@ -211,7 +205,7 @@ function JudgeStat({
   );
 }
 
-export const SongCard: React.FC<SongCardProps> = ({
+export const SongCard = React.memo(function SongCard({
   item,
   isExpanded,
   isLoading = false,
@@ -235,7 +229,7 @@ export const SongCard: React.FC<SongCardProps> = ({
   onEditToggleMakeChart,
   onDeleteDifficulty,
   onSave,
-  }) => {
+}: SongCardProps) {
   const { t } = useI18n();
   const [coverError, setCoverError] = useState(false);
   const [showDiffMenu, setShowDiffMenu] = useState(false);
@@ -326,7 +320,7 @@ export const SongCard: React.FC<SongCardProps> = ({
     if (isExpanded) {
       onCollapse();
     } else {
-      onExpand();
+      onExpand(item.id);
     }
   };
 
@@ -359,7 +353,7 @@ export const SongCard: React.FC<SongCardProps> = ({
       className={`
         relative rounded-2xl ${inResult ? 'cursor-default' : 'cursor-pointer'} overflow-hidden
         ${className}
-        transition-all duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)]
+        transition-[width,height,max-width,max-height,transform,box-shadow] duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)]
         ${isExpanded
           ? inResult
             ? 'w-[94vw] max-w-[600px] h-[86vh] max-h-[720px] scale-100 z-30 song-card__expanded-result'
@@ -367,9 +361,10 @@ export const SongCard: React.FC<SongCardProps> = ({
           : 'w-[28vw] max-w-[120px] h-[60vh] max-h-[360px] hover:scale-[1.04] z-10 song-card__collapsed'
         }
         flex-shrink-0
-        border backdrop-blur-md
+        border
       `}
       style={cssVars({
+        contain: 'layout paint style',
         background: showCover
           ? undefined
           : `linear-gradient(160deg, ${rgba(accent, 0.16)} 0%, rgba(10, 13, 18, 0.86) 100%)`,
@@ -394,9 +389,19 @@ export const SongCard: React.FC<SongCardProps> = ({
           decoding="async"
         />
       )}
-      {!showCover && (
-        <DefaultCoverArt variant={defaultCoverVariant} accent={accent} />
-      )}
+      {!showCover && (() => {
+        const dynamicTrackId = resultData?.dynamicCoverId || resolveBuiltinDynamicCoverId(item);
+        return dynamicTrackId ? (
+          <BuiltinDynamicCover
+            trackId={dynamicTrackId}
+            accent={accent}
+            isExpanded={isExpanded}
+            inResult={inResult}
+          />
+        ) : (
+          <DefaultCoverArt variant={defaultCoverVariant} accent={accent} />
+        );
+      })()}
 
       {/* 可读性底衬。
           常态：整卡自下而上的压暗渐变（卡片小、信息少，代价可忽略）。
@@ -486,7 +491,11 @@ export const SongCard: React.FC<SongCardProps> = ({
                 if (bpmDraft && Number.isFinite(n) && n > 0) onEditFieldChange?.('bpm', n);
                 setBpmDraft(null);
               }}
-              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+                  e.currentTarget.blur();
+                }
+              }}
               placeholder="BPM"
               className="glass-input rounded-lg px-2 py-1 text-xs font-mono text-white/70 outline-none w-24"
               style={EDIT_INPUT_STYLE}
@@ -501,11 +510,10 @@ export const SongCard: React.FC<SongCardProps> = ({
             >
               {t('songcard.accent')}
             </span>
-            <input
+            <ColorField
               data-action="edit-field"
-              type="color"
               value={editValues?.accentColor || '#0ea5e9'}
-              onChange={(e) => onEditFieldChange?.('accentColor', e.target.value)}
+              onChange={(c) => onEditFieldChange?.('accentColor', c)}
               className="h-7 w-9 rounded cursor-pointer bg-transparent border border-white/30"
             />
             <div className="flex items-center gap-1">
@@ -538,7 +546,7 @@ export const SongCard: React.FC<SongCardProps> = ({
                   <input
                     ref={audioInputRef}
                     type="file"
-                    accept="audio/*,.mp3,.ogg,.wav,.m4a,.flac,.aac"
+                    accept="audio/*,.mp3,.ogg,.wav,.m4a,.flac,.aac,.lms1"
                     className="hidden"
                     onChange={(e) => {
                       const file = e.target.files?.[0] ?? null;
@@ -673,10 +681,15 @@ export const SongCard: React.FC<SongCardProps> = ({
         </div>
       )}
 
-      {/* Source badge (top-right, expanded only) */}
-      {isExpanded && item.source && item.source !== 'builtin' && (
+      {/* Source badge (top-right, expanded only). Keep it mounted so it fades
+          with the card instead of popping in before the size transition starts. */}
+      {item.source && item.source !== 'builtin' && (
         <div
-          className="absolute top-5 right-5 z-10 px-2.5 py-1 rounded-full text-[10px] font-bold font-orbitron tracking-wider border backdrop-blur-sm"
+          className={`
+            absolute top-5 right-5 z-10 px-2.5 py-1 rounded-full text-[10px] font-bold font-orbitron tracking-wider border
+            transition-[opacity,transform] duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)]
+            ${isExpanded ? 'opacity-100 translate-y-0 backdrop-blur-sm' : 'opacity-0 -translate-y-3 pointer-events-none'}
+          `}
           style={{
             color: item.source === 'online' ? '#22d3ee' : '#fbbf24',
             borderColor: item.source === 'online' ? 'rgba(34,211,238,0.5)' : 'rgba(251,191,36,0.5)',
@@ -979,7 +992,7 @@ export const SongCard: React.FC<SongCardProps> = ({
                 onSave?.();
               }}
               className="px-5 py-2.5 rounded-xl glass-btn-primary font-bold text-sm hover:scale-105 active:scale-95 transition flex items-center gap-1.5"
-              style={cssVars({ '--hud-accent': '#22d3ee' })}
+              style={cssVars(hudAccentVars('#22d3ee'))}
             >
               <Save size={14} />
               {t('fab.save')}
@@ -990,7 +1003,7 @@ export const SongCard: React.FC<SongCardProps> = ({
             data-action="enter"
             onClick={handleEnterAlbum}
             className="px-5 py-2.5 rounded-xl glass-btn-primary font-bold text-sm hover:scale-105 active:scale-95 transition flex items-center gap-1.5"
-            style={cssVars({ '--hud-accent': '#10b981' })}
+            style={cssVars(hudAccentVars('#10b981'))}
           >
             {t('songcard.enter')}
             <ChevronRight size={16} />
@@ -1080,10 +1093,10 @@ export const SongCard: React.FC<SongCardProps> = ({
                 <button
                   data-action="diff"
                   onClick={handleDiffClick}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold font-orbitron tracking-wider border transition ${
+                  className={`glass-btn px-3 py-1.5 rounded-lg text-xs font-bold font-orbitron tracking-wider ${
                     workDiffs.length > 1
-                      ? 'bg-white/10 backdrop-blur-sm border-white/30 text-white hover:bg-white/20 cursor-pointer'
-                      : 'bg-black/30 border-white/20 text-white/80 cursor-default'
+                      ? 'text-white cursor-pointer'
+                      : 'text-white/75 cursor-default'
                   }`}
                 >
                   {currentDiff.name}
@@ -1114,28 +1127,33 @@ export const SongCard: React.FC<SongCardProps> = ({
 
           {/* Difficulty dropdown (hidden in result mode) */}
           {!inResult && showDiffMenu && currentDiff && workDiffs.length > 1 && (
-            <div className="absolute bottom-full left-0 mb-2 bg-black/90 backdrop-blur-md border border-white/20 rounded-xl overflow-hidden min-w-[140px] shadow-2xl z-50">
-              {workDiffs.map((d, i) => (
-                <button
-                  key={`${d.name}-${i}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setShowDiffMenu(false);
-                    if (draftActive) setEditDiffIdx(i);
-                    else if (onChangeDifficulty) onChangeDifficulty(item, i);
-                  }}
-                  className={`w-full px-4 py-2 text-left text-xs font-bold transition ${
-                    i === workIdx
-                      ? 'bg-cyan-500/30 text-cyan-200'
-                      : 'text-white/70 hover:bg-white/10 hover:text-white'
-                  }`}
-                >
-                  <span className="font-orbitron">{d.name}</span>
-                  {d.level != null && d.level > 0 && (
-                    <span className="float-right text-white/50 font-mono">Lv.{d.level}</span>
-                  )}
-                </button>
-              ))}
+            <div
+              className="glass-panel absolute bottom-full left-0 mb-2 rounded-xl overflow-hidden min-w-[148px] z-50"
+              style={cssVars(hudAccentVars(accent))}
+            >
+              <div className="p-1">
+                {workDiffs.map((d, i) => (
+                  <button
+                    key={`${d.name}-${i}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowDiffMenu(false);
+                      if (draftActive) setEditDiffIdx(i);
+                      else if (onChangeDifficulty) onChangeDifficulty(item, i);
+                    }}
+                    className={`w-full px-3 py-2 rounded-lg text-left text-xs font-bold transition ${
+                      i === workIdx
+                        ? 'glass-accent text-white'
+                        : 'text-white/70 hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    <span className="font-orbitron">{d.name}</span>
+                    {d.level != null && d.level > 0 && (
+                      <span className="float-right text-white/50 font-mono">Lv.{d.level}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </div>
@@ -1143,17 +1161,18 @@ export const SongCard: React.FC<SongCardProps> = ({
 
       {/* Album-type badge (collapsed: small tag at top) */}
       {item.type === 'album' && !isExpanded && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-black/50 backdrop-blur-sm border border-white/20 text-[9px] font-bold text-white/70 font-orbitron tracking-wider">
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-black/65 border border-white/20 text-[9px] font-bold text-white/70 font-orbitron tracking-wider">
           {t('songcard.album')}
         </div>
       )}
 
-      {/* Album song count (expanded, bottom-left area) */}
-      {item.type === 'album' && isExpanded && (
+      {/* Album song count (expanded, bottom-left area). Mounted while collapsed
+          so its opacity/transform transition actually runs with the card. */}
+      {item.type === 'album' && (
         <div
           className={`
             absolute bottom-5 left-5
-            transition-all duration-400
+            transition-[opacity,transform] duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)]
             ${isExpanded ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4 pointer-events-none'}
           `}
         >
@@ -1164,4 +1183,4 @@ export const SongCard: React.FC<SongCardProps> = ({
       )}
     </div>
   );
-};
+});

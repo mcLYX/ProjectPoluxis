@@ -55,7 +55,8 @@ export async function readRefBlob(ref?: string): Promise<Blob | null> {
   }
 }
 
-/** 同一引用在一次会话里只实体化一次（保存/导出可能连续触发）。 */
+/** 同一引用在一次会话里只实体化一次（保存/导出可能连续触发）；失败不缓存，且限制上限。 */
+const MAX_MATERIALIZE_CACHE = 256;
 const materializeCache = new Map<string, Promise<string>>();
 
 /**
@@ -74,7 +75,20 @@ export function materializeRef(ref?: string): Promise<string> {
     const blob = await readRefBlob(ref);
     if (!blob || blob.size === 0) return '';
     return storeFileDedup(blob);
-  })();
+  })().then(
+    (res) => {
+      if (!res) materializeCache.delete(ref);
+      return res;
+    },
+    (err) => {
+      materializeCache.delete(ref);
+      throw err;
+    },
+  );
+  if (materializeCache.size >= MAX_MATERIALIZE_CACHE) {
+    const oldestKey = materializeCache.keys().next().value;
+    if (oldestKey !== undefined) materializeCache.delete(oldestKey);
+  }
   materializeCache.set(ref, task);
   return task;
 }

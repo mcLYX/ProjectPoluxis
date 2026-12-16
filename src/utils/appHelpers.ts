@@ -3,8 +3,9 @@ import type { ChartData } from '../types/game';
 import type { ChartOrigin, EditorLaunchInfo, SongItem } from '../types/beatmap';
 export { hexToRgb, withAlpha, adjustBrightness } from '../shared/colors';
 
-/** 进度条 rAF 的 DOM 刷新间隔（ms）：约 60Hz；实际仍受 maxFps 门控与设备帧率限制。 */
+/** 进度条 rAF 的 DOM 刷新间隔（ms）：编辑器保持 ~60Hz，游玩态降频到 ~15Hz 以减少无谓 DOM Commit。 */
 export const PROGRESS_REFRESH_MS = 16;
+export const GAMEPLAY_PROGRESS_REFRESH_MS = 66;
 export const AUTOSAVE_INTERVAL_MS = 5 * 60 * 1000;
 
 export const FALLBACK_BG = { accentColor: '#06b6d4', gradientStart: '#0a1124', gradientEnd: '#050816' };
@@ -66,9 +67,30 @@ export async function looksLikeZip(file: File): Promise<boolean> {
   return head[0] === 0x50 && head[1] === 0x4b && [3, 5, 7].includes(head[2]);
 }
 
-/** 进度条改用 `transform: scaleX()` 驱动，避免写入 width 触发每帧布局重算。 */
-export function setProgressScale(el: HTMLElement | null, ratio: number): void {
+const _lastProgressPermille = new WeakMap<HTMLElement, number>();
+
+/** 进度条改用 `transform: scaleX()` 驱动，避免写入 width 触发每帧布局重算；
+ *  同时按万分位量化去重，未发生变化时跳过 DOM style 写入以减少无谓样式重算。
+ *  `immediate` 用于 Seek / 重试归零：临时关闭 CSS 补间，避免进度条倒滑。 */
+export function setProgressScale(
+  el: HTMLElement | null,
+  ratio: number,
+  immediate = false,
+): void {
   if (!el) return;
   const safe = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0;
-  el.style.transform = `scaleX(${safe})`;
+  const quantized = Math.round(safe * 10000);
+  if (_lastProgressPermille.get(el) === quantized) return;
+  _lastProgressPermille.set(el, quantized);
+  const transform = `scaleX(${quantized / 10000})`;
+  if (!immediate) {
+    el.style.transform = transform;
+    return;
+  }
+  const previousTransition = el.style.transition;
+  el.style.transition = 'none';
+  el.style.transform = transform;
+  /* 强制样式计算落地，再恢复 CSS 补间。 */
+  void el.offsetWidth;
+  el.style.transition = previousTransition;
 }

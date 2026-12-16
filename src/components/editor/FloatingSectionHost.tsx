@@ -7,7 +7,7 @@ import {
   editorLayoutStore,
   useEditorLayout,
   type EditorSectionKey,
-} from '../../editorLayoutStore';
+} from '../../stores/editorLayoutStore';
 import { clampFloatingPos } from '../../utils/chartHistory';
 
 const SECTION_TITLE_KEYS: Record<EditorSectionKey, string> = {
@@ -76,12 +76,17 @@ function beginSectionDrag(
     if (curEl) curEl.style.zIndex = String(editorLayoutStore.getZIndex(floatingId));
   }
 
-  const applyPos = (): void => {
+  const applyPos = (commitLayout: boolean): void => {
     floatingSectionPos.set(key, lastPos);
     const el = floatingSectionNodes.get(key);
     if (el) {
-      el.style.left = `${lastPos.x}px`;
-      el.style.top = `${lastPos.y}px`;
+      if (commitLayout) {
+        el.style.transform = '';
+        el.style.left = `${lastPos.x}px`;
+        el.style.top = `${lastPos.y}px`;
+      } else {
+        el.style.transform = `translate3d(${lastPos.x - basePos.x}px, ${lastPos.y - basePos.y}px, 0)`;
+      }
       el.style.zIndex = String(editorLayoutStore.getZIndex(floatingId));
     }
   };
@@ -100,7 +105,7 @@ function beginSectionDrag(
         window.innerHeight,
       );
       lastPos = basePos;
-      applyPos();
+      applyPos(true);
       editorLayoutStore.setFloating(key, basePos);
       return;
     }
@@ -112,7 +117,7 @@ function beginSectionDrag(
       window.innerWidth,
       window.innerHeight,
     );
-    applyPos();
+    applyPos(false);
     editorLayoutStore.setDockHint(ev.clientX <= DOCK_EDGE_PX);
   };
   const up = (ev: PointerEvent) => {
@@ -120,7 +125,12 @@ function beginSectionDrag(
     window.removeEventListener('pointerup', up);
     window.removeEventListener('pointercancel', up);
     editorLayoutStore.setDockHint(false);
-    if ((fromSidebar && !detached) || !moved) return;
+    if ((fromSidebar && !detached) || !moved) {
+      const el = floatingSectionNodes.get(key);
+      if (el) el.style.transform = '';
+      return;
+    }
+    applyPos(true);
     const swallow = (ce: MouseEvent) => {
       ce.stopPropagation();
       ce.preventDefault();

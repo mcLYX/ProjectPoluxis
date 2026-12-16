@@ -2,8 +2,8 @@ import { useCallback } from 'react';
 import type React from 'react';
 import { globalAudio } from '../audio/AudioManager';
 import type { EditorTool, MarqueeMode, QuickCreateDelta } from '../components/VisualChartEditor';
-import { playheadStore } from '../playheadStore';
-import { selectionStore } from '../selectionStore';
+import { playheadStore } from '../stores/playheadStore';
+import { selectionStore } from '../stores/selectionStore';
 import type { ChartData, NoteData } from '../types/game';
 import { beatToSecondsMultiBpm } from '../utils/beatTime';
 import { firstSlideNodeLaterThan, normalizePlaceBeat, roundCoord, shiftSelectedChildIds } from '../utils/editorCoords';
@@ -54,7 +54,6 @@ export function useEditorActions(p: UseEditorActionsParams) {
     editorToolRef,
     setIsMultiSelect,
     effectiveMultiSelect,
-    selectedNoteId,
     placeTargetLayerId,
     editorDslRef,
   } = p;
@@ -72,13 +71,13 @@ export function useEditorActions(p: UseEditorActionsParams) {
     } else {
       globalAudio.setOffset(audioOffsetMs / 1000);
       if (!hasCustomAudio) {
-        const scoreKey = currentChart.metadata.synthScoreId ?? currentChart.metadata.title;
+        const scoreKey = currentChart.metadata.synthScoreId;
         globalAudio.setSynthesizedTrack(currentChart.metadata.bpm, scoreKey);
       }
       globalAudio.play(gameTime);
       setEditorPreviewPlaying(true);
     }
-  }, [editorPreviewPlaying, pauseEditorPreview, audioOffsetMs, hasCustomAudio, currentChart.metadata.bpm, currentChart.metadata.synthScoreId, currentChart.metadata.title, gameTime, setEditorPreviewPlaying]);
+  }, [editorPreviewPlaying, pauseEditorPreview, audioOffsetMs, hasCustomAudio, currentChart.metadata.bpm, currentChart.metadata.synthScoreId, gameTime, setEditorPreviewPlaying]);
 
   const handleSeekBeat = useCallback((beat: number, opts?: { snap?: boolean }) => {
     const snappedBeat = opts?.snap === false ? beat : Math.round(beat / snapSubdivision) * snapSubdivision;
@@ -122,12 +121,13 @@ export function useEditorActions(p: UseEditorActionsParams) {
     const noteType: NoteData['type'] =
       editorTool === 'place-slide' ? 'slide' : editorTool === 'place-touch' ? 'touch' : 'tap';
 
-    const base = selectedNoteId ? selectedNoteId.split('#')[0] : null;
+    const currentFocus = selectionStore.getSnapshot().focus;
+    const base = currentFocus ? currentFocus.split('#')[0] : null;
     const sel = base ? currentChartRef.current.notes.find((n) => n.id === base) : undefined;
 
     if (editorTool === 'place-slide' && sel && sel.type === noteType) {
-      const hash = selectedNoteId ? selectedNoteId.indexOf('#') : -1;
-      const selIdx = hash >= 0 ? parseInt(selectedNoteId!.slice(hash + 1), 10) - 1 : -1;
+      const hash = currentFocus ? currentFocus.indexOf('#') : -1;
+      const selIdx = hash >= 0 ? parseInt(currentFocus!.slice(hash + 1), 10) - 1 : -1;
       const selNode = hash >= 0 ? sel.nodes?.[selIdx] : undefined;
       const selBeat = selNode ? selNode.beat : sel.beat;
       if (exactBeat >= selBeat - 0.001) {
@@ -180,7 +180,7 @@ export function useEditorActions(p: UseEditorActionsParams) {
     }
     setCurrentChart((prev) => ({ ...prev, notes: [...prev.notes, newNote].sort((a, b) => a.beat - b.beat) }));
     return { id: newNoteId, x: newNote.x, y: newNote.y, beat: newNote.beat };
-  }, [editorTool, selectedNoteId, placeTargetLayerId, effectiveMultiSelect, currentChartRef, setCurrentChart, editorDslRef]);
+  }, [editorTool, placeTargetLayerId, effectiveMultiSelect, currentChartRef, setCurrentChart, editorDslRef]);
 
   const handleMoveEditorNote = useCallback((id: string, x: number, y: number, beat?: number) => {
     const hashIdx = id.indexOf('#');

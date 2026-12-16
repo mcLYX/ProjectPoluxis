@@ -16,6 +16,7 @@ import {
 import type { BeatmapItem } from '../types/beatmap';
 import { useI18n } from '../i18n';
 import { GlassDropdown } from './GlassDropdown';
+import { confirmAction } from '../stores/confirmStore';
 
 export interface ClipboardItem {
   id: string;
@@ -45,7 +46,7 @@ export interface FloatingActionBarProps {
   exportingZip?: boolean;
 }
 
-export default function FloatingActionBar(props: FloatingActionBarProps) {
+export function FloatingActionBar(props: FloatingActionBarProps) {
   const {
     visible,
     mode,
@@ -68,7 +69,6 @@ export default function FloatingActionBar(props: FloatingActionBarProps) {
 
   const { t } = useI18n();
   const [pickKind, setPickKind] = useState<'import' | 'chart' | 'audio' | 'cover' | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   if (!visible) return null;
@@ -125,7 +125,7 @@ export default function FloatingActionBar(props: FloatingActionBarProps) {
     if (expandedItem && expandedItem.type === 'song') {
       items = [
         { key: 'importChart', label: t('fab.importChart'), icon: <FileJson size={18} />, onClick: () => pick('chart') },
-        // 卡片级导出只给本地库歌曲：在线曲要先把远端媒体逐个抓成 Blob，
+        // 卡片级导出只给本地库歌曲/专辑：在线曲要先把远端媒体逐个抓成 Blob，
         // 代价高且易受跨域限制；编辑器内的「导出 zip」已能带上已加载的媒体。
         ...(onExportZip
           ? [{ key: 'exportZip', label: exportingZip ? t('fab.exportingZip') : t('songcard.exportZip'), icon: <FileArchive size={18} />, onClick: onExportZip }]
@@ -133,13 +133,27 @@ export default function FloatingActionBar(props: FloatingActionBarProps) {
         { key: 'editChart', label: t('fab.editChart'), icon: <FileJson size={18} />, onClick: onEditChart },
         { key: 'newChart', label: t('fab.newChart'), icon: <Plus size={18} />, onClick: onNewChart },
       ];
+    } else if (expandedItem && expandedItem.type === 'album' && onExportZip) {
+      items = [
+        { key: 'exportZip', label: exportingZip ? t('fab.exportingZip') : t('songcard.exportZip'), icon: <FileArchive size={18} />, onClick: onExportZip },
+      ];
     } else {
       items = [];
     }
     items.push(
       { key: 'edit', label: t('fab.editInfo'), icon: <Pencil size={18} />, onClick: onEdit },
       { key: 'move', label: t('fab.move'), icon: <Copy size={18} />, onClick: onMove },
-      { key: 'delete', label: t('fab.delete'), icon: <Trash2 size={18} />, onClick: () => setConfirmDelete(true), danger: true },
+      { key: 'delete', label: t('fab.delete'), icon: <Trash2 size={18} />, onClick: () => {
+        void confirmAction({
+          title: t('fab.confirmDeleteTitle'),
+          message: expandedItem?.type === 'album' ? t('fab.confirmDeleteAlbum') : t('fab.confirmDeleteSong'),
+          confirmLabel: t('common.delete'),
+          cancelLabel: t('common.cancel'),
+          danger: true,
+        }).then((ok) => {
+          if (ok) onDelete();
+        });
+      }, danger: true },
     );
   }
 
@@ -151,44 +165,6 @@ export default function FloatingActionBar(props: FloatingActionBarProps) {
   return (
     <>
       <input ref={fileRef} type="file" multiple className="hidden" onChange={onFileChange} />
-
-      {confirmDelete && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50" data-ui-click="1">
-          <div className="glass-panel-strong rounded-2xl p-5 w-[300px] flex flex-col gap-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-sm font-bold text-white/90">{t('fab.confirmDeleteTitle')}</div>
-              <button
-                type="button"
-                data-ui-click="1"
-                aria-label={t('common.cancel')}
-                onClick={() => setConfirmDelete(false)}
-                className="glass-btn h-7 w-7 shrink-0 grid place-items-center rounded-lg text-white/70 hover:text-white"
-              >
-                <X size={14} />
-              </button>
-            </div>
-            <div className="text-xs text-white/60">
-              {expandedItem?.type === 'album' ? t('fab.confirmDeleteAlbum') : t('fab.confirmDeleteSong')}
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                data-ui-click="1"
-                onClick={() => setConfirmDelete(false)}
-                className="glass-btn px-3 py-1.5 rounded-xl text-xs font-bold"
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                data-ui-click="1"
-                onClick={() => { setConfirmDelete(false); onDelete(); }}
-                className="glass-btn px-3 py-1.5 rounded-xl text-xs font-bold text-red-300"
-              >
-                {t('common.delete')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       <div className="relative flex items-center">
         {mode === 'add' || mode === 'edit' ? (
@@ -227,3 +203,5 @@ export default function FloatingActionBar(props: FloatingActionBarProps) {
     </>
   );
 }
+
+export default FloatingActionBar;

@@ -11,10 +11,10 @@ import { TAP_SIZE, TOUCH_SIZE, SLIDE_HALF } from './shared/gameplaySpec';
  */
 export * from './shared/gameplaySpec';
 
-/** Layer index used by SelectiveBloom — note meshes are added to this layer
- *  so the bloom camera (which only sees this layer) renders ONLY notes,
- *  not tunnel lines, projections, or burst outlines. */
-export const BLOOM_LAYER = 1;
+/** Selective outline-highlight layer. Only note border lines/rings are assigned
+ *  here; fills, projections, pipes, bursts and shatter particles stay on layer 0
+ *  so the bloom pass never changes their color. */
+export const OUTLINE_BLOOM_LAYER = 1;
 
 export const TAP_RING_OUTER: RingPt[] = [
   [-TAP_SIZE / 2, -TAP_SIZE / 2],

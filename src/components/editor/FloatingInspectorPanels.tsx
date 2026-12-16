@@ -1,7 +1,8 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { BoxSelect, Compass, Copy, Plus, RefreshCw, Trash2, X } from 'lucide-react';
-import { editorLayoutStore, useEditorLayout } from '../../editorLayoutStore';
+import { editorLayoutStore, useEditorLayout } from '../../stores/editorLayoutStore';
+import { useLiveDrag } from '../../stores/liveDragStore';
 import type {
   ChartData,
   LayerData,
@@ -15,7 +16,7 @@ import type { BatchOp, SelectedUnit } from '../../utils/batchOps';
 import { useI18n } from '../../i18n';
 import { GlassDropdown } from '../GlassDropdown';
 import { SafeTextInput } from '../SafeTextInput';
-import { AngleEasingRow, NumField } from './EditorControls';
+import { AngleEasingRow, ColorField, NumField } from './EditorControls';
 
 export type BatchAction =
   | 'ChangeType'
@@ -79,7 +80,6 @@ export interface NoteChainPanelProps {
   coordFrame: 'screen' | 'base';
   setCoordFrame: (v: 'screen' | 'base') => void;
   snapSubdivision: number;
-  liveDrag: { id: string; x: number; y: number; beat?: number } | null;
   toFrameX: (b: number, layerId: string | undefined, beat: number, by?: number) => number;
   toFrameY: (b: number, layerId: string | undefined, beat: number, bx?: number) => number;
   toBaseX: (v: number, layerId: string | undefined, beat: number, curScreenY?: number) => number;
@@ -109,7 +109,6 @@ export const NoteChainPanel: React.FC<NoteChainPanelProps> = ({
   coordFrame,
   setCoordFrame,
   snapSubdivision,
-  liveDrag,
   toFrameX,
   toFrameY,
   toBaseX,
@@ -127,6 +126,7 @@ export const NoteChainPanel: React.FC<NoteChainPanelProps> = ({
 }) => {
   const { t } = useI18n();
   useEditorLayout();
+  const liveDrag = useLiveDrag();
   const zIndex = editorLayoutStore.getZIndex('panel:chain');
   return createPortal(
     <div
@@ -143,7 +143,7 @@ export const NoteChainPanel: React.FC<NoteChainPanelProps> = ({
         <div className="flex items-center gap-2">
           <div
             onPointerDown={onPanelPointerDown}
-            className="w-5 h-5 flex items-center justify-center text-cyan-400/50 hover:text-cyan-400 active:text-cyan-300 cursor-grab active:cursor-grabbing mr-1 select-none shrink-0 animate-pulse"
+            className="w-5 h-5 flex items-center justify-center text-cyan-400/50 hover:text-cyan-400 active:text-cyan-300 cursor-grab active:cursor-grabbing mr-1 select-none shrink-0"
             style={{ touchAction: 'none' }}
             title={t('editor.dragPanel')}
           >
@@ -176,10 +176,9 @@ export const NoteChainPanel: React.FC<NoteChainPanelProps> = ({
                 ? '● Touch'
                 : '◆ Slide'}
           </button>
-          <input
-            type="color"
+          <ColorField
             value={selectedNote.color || chart.metadata.noteColor || '#00f0ff'}
-            onChange={(e) => handleModifySelected({ color: e.target.value })}
+            onChange={(c) => handleModifySelected({ color: c })}
             className="w-6 h-6 bg-transparent cursor-pointer rounded border border-cyan-400/40"
             title={t('editor.setChainColor')}
             onDoubleClick={() => handleModifySelected({ color: undefined })}
@@ -326,13 +325,12 @@ export const NoteChainPanel: React.FC<NoteChainPanelProps> = ({
                       />
                     )}
                     {type === 'note_color_change' && (
-                      <input
-                        type="color"
+                      <ColorField
                         value={evt?.noteColor ?? '#ff2df7'}
-                        onChange={(e) =>
+                        onChange={(c) =>
                           setTriggerEvent(kind, {
                             eventType: 'note_color_change',
-                            noteColor: e.target.value,
+                            noteColor: c,
                           })
                         }
                         className="w-6 h-5 bg-transparent cursor-pointer rounded border border-white/20"
@@ -340,26 +338,24 @@ export const NoteChainPanel: React.FC<NoteChainPanelProps> = ({
                     )}
                     {type === 'bg_change' && (
                       <>
-                        <input
-                          type="color"
+                        <ColorField
                           value={evt?.gradientStart ?? '#050c1e'}
-                          onChange={(e) =>
+                          onChange={(c) =>
                             setTriggerEvent(kind, {
                               eventType: 'bg_change',
-                              gradientStart: e.target.value,
+                              gradientStart: c,
                               gradientEnd: evt?.gradientEnd ?? '#2d0a3e',
                             })
                           }
                           className="w-6 h-5 bg-transparent cursor-pointer rounded border border-white/20"
                         />
-                        <input
-                          type="color"
+                        <ColorField
                           value={evt?.gradientEnd ?? '#2d0a3e'}
-                          onChange={(e) =>
+                          onChange={(c) =>
                             setTriggerEvent(kind, {
                               eventType: 'bg_change',
                               gradientStart: evt?.gradientStart ?? '#050c1e',
-                              gradientEnd: e.target.value,
+                              gradientEnd: c,
                             })
                           }
                           className="w-6 h-5 bg-transparent cursor-pointer rounded border border-white/20"
@@ -679,7 +675,7 @@ export const BatchEditPanel: React.FC<BatchEditPanelProps> = ({
         <div className="flex items-center gap-2">
           <div
             onPointerDown={onPanelPointerDown}
-            className="w-5 h-5 flex items-center justify-center text-amber-400/50 hover:text-amber-400 active:text-amber-300 cursor-grab active:cursor-grabbing mr-1 select-none shrink-0 animate-pulse"
+            className="w-5 h-5 flex items-center justify-center text-amber-400/50 hover:text-amber-400 active:text-amber-300 cursor-grab active:cursor-grabbing mr-1 select-none shrink-0"
             style={{ touchAction: 'none' }}
             title={t('editor.dragPanel')}
           >

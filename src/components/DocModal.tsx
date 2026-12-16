@@ -1,9 +1,120 @@
-import React from 'react';
-import { Sparkles, Layers } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  Monitor,
+  Scale,
+  Sparkles,
+} from 'lucide-react';
 import { useI18n } from '../i18n';
-import { APP_VERSION } from '../utils/version';
+import type { TranslationKey } from '../i18n/translations';
+import { usePlatform } from '../platform/PlatformContext';
+import { useQuality } from '../stores/qualityStore';
+import { APP_VERSION, DEP_VERSIONS } from '../utils/version';
+import {
+  collectEnvironmentInfo,
+  copyTextToClipboard,
+  formatEnvironmentReport,
+  type EnvironmentInfo,
+} from '../utils/environmentInfo';
 
-export const GITHUB_URL = 'https://github.com/mcLYX/ProjectPoluxis';
+const NO_EXTERNAL_LINKS = import.meta.env.VITE_NO_EXTERNAL_LINKS === 'true';
+
+/** 禁用站外链接的构建不带任何外跳地址。 */
+const GITHUB_URL = NO_EXTERNAL_LINKS ? '' : 'https://github.com/mcLYX/ProjectPoluxis';
+
+interface LicenseItem {
+  name: string;
+  version?: string;
+  license: string;
+  roleKey: TranslationKey;
+  url: string;
+}
+
+const RUNTIME_COMPONENTS: LicenseItem[] = [
+  {
+    name: 'React & React DOM',
+    version: DEP_VERSIONS.react,
+    license: 'MIT',
+    roleKey: 'about.lic.role.react',
+    url: NO_EXTERNAL_LINKS ? '' : 'https://react.dev/',
+  },
+  {
+    name: 'Three.js',
+    version: DEP_VERSIONS.three,
+    license: 'MIT',
+    roleKey: 'about.lic.role.three',
+    url: NO_EXTERNAL_LINKS ? '' : 'https://threejs.org/',
+  },
+  {
+    name: 'Lucide Icons',
+    version: DEP_VERSIONS.lucideReact,
+    license: 'ISC',
+    roleKey: 'about.lic.role.lucide',
+    url: NO_EXTERNAL_LINKS ? '' : 'https://lucide.dev/',
+  },
+  {
+    name: 'fflate',
+    version: DEP_VERSIONS.fflate,
+    license: 'MIT',
+    roleKey: 'about.lic.role.fflate',
+    url: NO_EXTERNAL_LINKS ? '' : 'https://github.com/101arrowz/fflate',
+  },
+  {
+    name: 'Capacitor',
+    version: DEP_VERSIONS.capacitor,
+    license: 'MIT',
+    roleKey: 'about.lic.role.capacitor',
+    url: NO_EXTERNAL_LINKS ? '' : 'https://capacitorjs.com/',
+  },
+  {
+    name: 'Orbitron / Rajdhani / Inter',
+    license: 'SIL OFL 1.1',
+    roleKey: 'about.lic.role.fonts',
+    url: './fonts/OFL.txt',
+  },
+];
+
+const BUILD_TOOLS: LicenseItem[] = [
+  {
+    name: 'Tailwind CSS',
+    version: DEP_VERSIONS.tailwindcss,
+    license: 'MIT',
+    roleKey: 'about.lic.role.tailwind',
+    url: NO_EXTERNAL_LINKS ? '' : 'https://tailwindcss.com/',
+  },
+  {
+    name: 'Vite',
+    version: DEP_VERSIONS.vite,
+    license: 'MIT',
+    roleKey: 'about.lic.role.vite',
+    url: NO_EXTERNAL_LINKS ? '' : 'https://vite.dev/',
+  },
+  {
+    name: 'vite-plugin-pwa & Workbox',
+    version: DEP_VERSIONS.vitePluginPwa,
+    license: 'MIT',
+    roleKey: 'about.lic.role.pwa',
+    url: NO_EXTERNAL_LINKS ? '' : 'https://vite-pwa-org.netlify.app/',
+  },
+  {
+    name: 'TypeScript',
+    version: DEP_VERSIONS.typescript,
+    license: 'Apache-2.0',
+    roleKey: 'about.lic.role.typescript',
+    url: NO_EXTERNAL_LINKS ? '' : 'https://www.typescriptlang.org/',
+  },
+  {
+    name: 'esbuild',
+    version: DEP_VERSIONS.esbuild,
+    license: 'MIT',
+    roleKey: 'about.lic.role.esbuild',
+    url: NO_EXTERNAL_LINKS ? '' : 'https://esbuild.github.io/',
+  },
+];
 
 /** 内联 GitHub 图标（lucide-react 未内置）。 */
 const GithubIcon: React.FC<{ size?: number; className?: string }> = ({ size = 16, className }) => (
@@ -19,105 +130,323 @@ const GithubIcon: React.FC<{ size?: number; className?: string }> = ({ size = 16
   </svg>
 );
 
-/** 说明 / 关于 的正文内容，用于设置-关于页。 */
-export const DocContent: React.FC = () => {
-  const { t } = useI18n();
+const LicenseRow: React.FC<{ item: LicenseItem; roleText: string }> = ({ item, roleText }) => {
+  const className =
+    'group flex items-center justify-between gap-3 rounded-lg border border-white/8 bg-white/[0.03] px-3 py-2 transition hover:border-cyan-400/35 hover:bg-white/[0.06]';
+  const content = (
+    <>
+      <div className="min-w-0">
+        <div className="flex items-center gap-1.5">
+          <span className="truncate text-xs font-bold text-white/90 group-hover:text-cyan-200 transition">
+            {item.name}
+          </span>
+          {item.version && (
+            <span className="shrink-0 font-mono text-[10px] text-white/40">v{item.version}</span>
+          )}
+          {item.url && (
+            <ExternalLink
+              size={11}
+              className="shrink-0 text-white/30 opacity-0 transition group-hover:opacity-100"
+              aria-hidden="true"
+            />
+          )}
+        </div>
+        <div className="truncate text-[11px] text-white/50">{roleText}</div>
+      </div>
+      <span className="shrink-0 rounded-md border border-cyan-400/25 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-cyan-200/90">
+        {item.license}
+      </span>
+    </>
+  );
+  if (!item.url) return <div className={className}>{content}</div>;
   return (
-    <div className="p-6 overflow-y-auto space-y-6 text-sm">
-      <div>
-      <span className="text-2xl sm:text-3xl font-black font-orbitron tracking-wider gradient-text bg-gradient-to-r from-cyan-300 via-sky-200 to-amber-300">
-          Poluxis
-      </span>
-      <span className="text-[10px] font-bold font-orbitron uppercase tracking-[0.35em] text-white/40 mr-2 mt-1 self-start">
-          Project
-      </span>
-      </div>
+    <a href={item.url} target="_blank" rel="noopener noreferrer" className={className}>
+      {content}
+    </a>
+  );
+};
 
-      {/* Section 1: Note Types */}
-      <div className="p-4 rounded-xl glass-sub border border-white/10">
-        <h3 className="font-bold font-orbitron text-cyan-300 mb-3 flex items-center gap-2">
-          <Layers size={16} /> 1. {t('doc.section1')}
-        </h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-          <div className="p-3 bg-white/[0.04] rounded-lg border border-white/10">
-            <div className="flex items-center justify-between mb-1">
-              <span className="font-bold text-cyan-400 text-sm">■ {t('doc.note.tap')}</span>
-            </div>
-            <p className="text-white/70">
-              {t('doc.note.tapDesc')}
-            </p>
+const EnvField: React.FC<{ label: string; value: string; fullWidth?: boolean }> = ({
+  label,
+  value,
+  fullWidth = false,
+}) => (
+  <div
+    className={`rounded-lg border border-white/8 bg-white/[0.03] px-3 py-2 ${
+      fullWidth ? 'sm:col-span-2' : ''
+    }`}
+  >
+    <div className="text-[10px] uppercase tracking-wider text-white/45">{label}</div>
+    <div className="mt-0.5 break-words font-mono text-xs text-cyan-100/90">{value}</div>
+  </div>
+);
+
+/** 关于页内容，用于「设置 - 关于」。 */
+export const DocContent: React.FC<{ onReplayOnboarding?: () => void }> = ({ onReplayOnboarding }) => {
+  const { t, lang } = useI18n();
+  const { platformName } = usePlatform();
+  const quality = useQuality();
+
+  const [envInfo, setEnvInfo] = useState<EnvironmentInfo>(() =>
+    collectEnvironmentInfo({ quality, platformName, lang }),
+  );
+  const [copied, setCopied] = useState(false);
+  const [envOpen, setEnvOpen] = useState(false);
+  const [licOpen, setLicOpen] = useState(false);
+  const [showUa, setShowUa] = useState(false);
+
+  const refreshEnv = useCallback(() => {
+    setEnvInfo(collectEnvironmentInfo({ quality, platformName, lang }));
+  }, [quality, platformName, lang]);
+
+  useEffect(() => {
+    refreshEnv();
+    window.addEventListener('resize', refreshEnv);
+    return () => window.removeEventListener('resize', refreshEnv);
+  }, [refreshEnv]);
+
+  const handleCopyEnv = async (e: React.MouseEvent): Promise<void> => {
+    e.stopPropagation();
+    const latest = collectEnvironmentInfo({ quality, platformName, lang });
+    setEnvInfo(latest);
+    const ok = await copyTextToClipboard(formatEnvironmentReport(latest));
+    if (ok) {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    }
+  };
+
+  const audioStateLabel = (() => {
+    switch (envInfo.audioState) {
+      case 'running':
+        return t('about.env.audioRunning');
+      case 'suspended':
+        return t('about.env.audioSuspended');
+      case 'closed':
+        return t('about.env.audioClosed');
+      case 'uninitialized':
+        return t('about.env.audioUninitialized');
+      default:
+        return t('about.env.audioUnsupported');
+    }
+  })();
+
+  const audioSummary = (() => {
+    const parts: string[] = [audioStateLabel];
+    if (envInfo.audioSampleRate) parts.push(`${envInfo.audioSampleRate} Hz`);
+    if (envInfo.audioBaseLatencyMs !== null) {
+      parts.push(`~${envInfo.audioBaseLatencyMs}ms`);
+    }
+    if (envInfo.audioOutputLatencyMs !== null && envInfo.audioOutputLatencyMs > 0) {
+      parts.push(`out ${envInfo.audioOutputLatencyMs}ms`);
+    }
+    return parts.join(' · ');
+  })();
+
+  const inputSummary = (() => {
+    if (envInfo.maxTouchPoints > 0) {
+      return envInfo.coarsePointer
+        ? t('about.env.inputTouch', { count: envInfo.maxTouchPoints })
+        : t('about.env.inputHybrid', { count: envInfo.maxTouchPoints });
+    }
+    return t('about.env.inputPointer');
+  })();
+
+  const hardwareSummary = (() => {
+    const parts: string[] = [];
+    if (envInfo.cpuCores !== null) parts.push(`${envInfo.cpuCores}T`);
+    if (envInfo.deviceMemoryGb !== null) parts.push(`~${envInfo.deviceMemoryGb} GB`);
+    const storage: string[] = [];
+    if (envInfo.hasLocalStorage) storage.push('LS');
+    if (envInfo.hasIndexedDB) storage.push('IDB');
+    if (envInfo.hasServiceWorker) storage.push('SW');
+    if (storage.length > 0) parts.push(storage.join('/'));
+    return parts.length > 0 ? parts.join(' · ') : '—';
+  })();
+
+  const rendererSummary = [
+    envInfo.rendererBackend,
+    `${t(`settings.quality.${envInfo.qualityMode}`)}${envInfo.qualityLockedLite ? ` (${t('about.env.locked')})` : ''}`,
+    `${Math.round(envInfo.renderScale * 100)}%`,
+    envInfo.maxFps === 0 ? '∞ fps' : `${envInfo.maxFps} fps`,
+  ].join(' · ');
+
+  const graphicsSummary = envInfo.gpuRenderer
+    ? `${envInfo.webglApi} · ${envInfo.gpuRenderer}`
+    : envInfo.webglApi;
+
+  const actionBtnClass =
+    'glass-btn inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold text-white/85 transition hover:text-white active:scale-95 cursor-pointer';
+
+  return (
+    <div className="space-y-3 text-sm">
+      {/* 1. 顶部品牌简介与快捷入口 */}
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div className="flex items-baseline gap-2">
+            <span className="text-2xl font-black font-orbitron tracking-wider gradient-text bg-gradient-to-r from-cyan-300 via-sky-200 to-amber-300">
+              Poluxis
+            </span>
+            <span className="text-[10px] font-bold font-orbitron uppercase tracking-[0.3em] text-white/40">
+              Project
+            </span>
           </div>
-
-          <div className="p-3 bg-white/[0.04] rounded-lg border border-white/10">
-            <div className="flex items-center justify-between mb-1">
-              <span className="font-bold text-sky-400 text-sm">● {t('doc.note.touch')}</span>
-            </div>
-            <p className="text-white/70">
-              {t('doc.note.touchDesc')}
-            </p>
-          </div>
-
-          <div className="p-3 bg-white/[0.04] rounded-lg border border-emerald-500/30 md:col-span-2">
-            <div className="flex items-center justify-between mb-1">
-              <span className="font-bold text-emerald-400 text-sm">◆ {t('doc.note.slide')}</span>
-            </div>
-            <p className="text-white/70">
-              {t('doc.note.slideDesc')}
-            </p>
+          <div className="flex items-center gap-1.5">
+            <span className="rounded-md border border-white/15 bg-white/[0.06] px-2 py-0.5 font-mono text-[11px] text-white/75">
+              v{APP_VERSION}
+            </span>
           </div>
         </div>
-      </div>
 
-      {/* Section: Beat-based timing */}
-      <div className="p-4 rounded-xl glass-sub border border-white/10">
-        <h3 className="font-bold font-orbitron text-emerald-300 mb-3 flex items-center gap-2">
-          <Sparkles size={16} /> 2. {t('doc.section2')}
-        </h3>
-        <div className="text-xs text-white/70 space-y-1">
-          <p>{t('doc.section2.p1')}</p>
-          <p><code className="text-cyan-300 bg-white/[0.06] px-1 rounded">timeSec = offset + (beat × 60 / BPM)</code></p>
-          <p>{t('doc.section2.p3')}</p>
+        <p className="text-xs leading-relaxed text-white/70">{t('about.summary')}</p>
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {onReplayOnboarding && (
+            <button type="button" onClick={onReplayOnboarding} className={actionBtnClass}>
+              <Sparkles size={14} aria-hidden="true" />
+              {t('doc.replayOnboarding')}
+            </button>
+          )}
+          {!NO_EXTERNAL_LINKS && (
+            <a
+              href={GITHUB_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={actionBtnClass}
+            >
+              <GithubIcon size={14} />
+              GitHub
+            </a>
+          )}
         </div>
-      </div>
 
-      {/* Section 3: Judgement & Scoring */}
-      <div className="p-4 rounded-xl glass-sub border border-white/10">
-        <h3 className="font-bold font-orbitron text-amber-300 mb-3 flex items-center gap-2">
-          <Sparkles size={16} /> 3. {t('doc.section3')}
-        </h3>
-        <div className="space-y-2 text-xs">
-          <div className="flex justify-between p-2 rounded bg-orange-500/10 border border-orange-500/30">
-            <span className="text-orange-400 font-bold">{t('doc.judge.sperfect')}</span>
-            <span className="font-mono text-white">{t('doc.judge.sperfectRule')}</span>
-          </div>
-          <div className="flex justify-between p-2 rounded bg-yellow-500/10 border border-yellow-500/30">
-            <span className="text-yellow-300 font-bold">{t('doc.judge.perfect')}</span>
-            <span className="font-mono text-white">{t('doc.judge.perfectRule')}</span>
-          </div>
-          <div className="flex justify-between p-2 rounded bg-sky-500/10 border border-sky-500/30">
-            <span className="text-sky-400 font-bold">{t('doc.judge.good')}</span>
-            <span className="font-mono text-white">{t('doc.judge.goodRule')}</span>
-          </div>
-          <div className="flex justify-between p-2 rounded bg-red-500/10 border border-red-500/30">
-            <span className="text-red-400 font-bold">{t('doc.judge.miss')}</span>
-            <span className="font-mono text-white">{t('doc.judge.missRule')}</span>
-          </div>
+      {/* 2. 运行环境（整块默认折叠） */}
+      <section className="rounded-xl border border-white/10 bg-white/[0.04] overflow-hidden">
+        <div className="flex items-center justify-between gap-2 px-4 py-3">
+          <button
+            type="button"
+            onClick={() => setEnvOpen((v) => !v)}
+            aria-expanded={envOpen}
+            className="flex flex-1 min-w-0 items-center gap-2 text-left text-sm font-bold text-cyan-300 transition hover:text-cyan-200 cursor-pointer"
+          >
+            {envOpen ? (
+              <ChevronDown size={15} className="shrink-0 text-white/50" aria-hidden="true" />
+            ) : (
+              <ChevronRight size={15} className="shrink-0 text-white/50" aria-hidden="true" />
+            )}
+            <Monitor size={15} className="shrink-0" aria-hidden="true" />
+            <span className="truncate">{t('about.env.title')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => void handleCopyEnv(e)}
+            className="shrink-0 inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-white/[0.05] px-2.5 py-1 text-[11px] font-bold text-white/75 transition hover:border-cyan-400/40 hover:bg-cyan-500/10 hover:text-cyan-200 cursor-pointer"
+          >
+            {copied ? <Check size={12} className="text-emerald-300" /> : <Copy size={12} />}
+            <span>{copied ? t('about.env.copied') : t('about.env.copy')}</span>
+          </button>
         </div>
-      </div>
 
-      {/* 底部：版本号 + GitHub 链接 */}
-      <div className="flex items-center justify-between pt-2 border-t border-white/10">
-        <span className="text-[11px] text-white/40 font-mono">v{APP_VERSION}</span>
-        <a
-          href={GITHUB_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/5 border border-white/10 text-white/80 hover:bg-white/10 hover:text-white transition cursor-pointer active:scale-95 text-sm font-bold"
+        {envOpen && (
+          <div className="border-t border-white/8 px-4 pb-4 pt-3 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <EnvField
+                label={t('about.env.app')}
+                value={`v${envInfo.appVersion} · ${envInfo.runtimeMode}`}
+              />
+              <EnvField
+                label={t('about.env.system')}
+                value={`${envInfo.os} · ${envInfo.browser}`}
+              />
+              <EnvField
+                label={t('about.env.display')}
+                value={`${envInfo.viewport} · ${envInfo.screen} (${envInfo.dpr}x)`}
+              />
+              <EnvField label={t('about.env.input')} value={inputSummary} />
+              <EnvField label={t('about.env.renderer')} value={rendererSummary} fullWidth />
+              <EnvField label={t('about.env.graphics')} value={graphicsSummary} fullWidth />
+              <EnvField label={t('about.env.audio')} value={audioSummary} />
+              <EnvField label={t('about.env.hardware')} value={hardwareSummary} />
+            </div>
+
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowUa((v) => !v)}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-white/45 transition hover:text-white/75 cursor-pointer"
+              >
+                {showUa ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                <span>User-Agent</span>
+              </button>
+              {showUa && (
+                <p className="mt-1.5 break-all rounded-lg border border-white/8 bg-black/25 px-2.5 py-2 font-mono text-[10px] leading-relaxed text-white/55 select-all">
+                  {envInfo.userAgent || '—'}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* 3. 开源与许可（整块默认折叠，内部以副标题区分运行时组件与构建工具） */}
+      <section className="rounded-xl border border-white/10 bg-white/[0.04] overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setLicOpen((v) => !v)}
+          aria-expanded={licOpen}
+          className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left transition hover:bg-white/[0.02] cursor-pointer"
         >
-          <GithubIcon size={16} />
-          GitHub
-        </a>
-      </div>
+          <span className="flex min-w-0 items-center gap-2 text-sm font-bold text-cyan-300">
+            {licOpen ? (
+              <ChevronDown size={15} className="shrink-0 text-white/50" aria-hidden="true" />
+            ) : (
+              <ChevronRight size={15} className="shrink-0 text-white/50" aria-hidden="true" />
+            )}
+            <Scale size={15} className="shrink-0" aria-hidden="true" />
+            <span className="truncate">{t('about.lic.title')}</span>
+          </span>
+          <span className="shrink-0 font-mono text-[11px] text-white/40">
+            {RUNTIME_COMPONENTS.length + BUILD_TOOLS.length}
+          </span>
+        </button>
+
+        {licOpen && (
+          <div className="border-t border-white/8 px-4 pb-4 pt-3 space-y-4">
+            <div className="space-y-1.5">
+              <h4 className="text-[11px] font-semibold tracking-wide text-white/50">
+                {t('about.lic.runtime')}
+              </h4>
+              {RUNTIME_COMPONENTS.map((item) => (
+                <LicenseRow key={item.name} item={item} roleText={t(item.roleKey)} />
+              ))}
+            </div>
+
+            <div className="space-y-1.5">
+              <h4 className="text-[11px] font-semibold tracking-wide text-white/50">
+                {t('about.lic.buildTools')}
+              </h4>
+              {BUILD_TOOLS.map((item) => (
+                <LicenseRow key={item.name} item={item} roleText={t(item.roleKey)} />
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* 4. 页面底部：项目本身版权与许可证 */}
+      <footer className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10 text-[11px] text-white/45">
+        <span>Project:Poluxis © 2026 mcLYX</span>
+        {!NO_EXTERNAL_LINKS && (
+          <a
+            href={`${GITHUB_URL}/blob/main/LICENSE`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-cyan-300/80 hover:text-cyan-200 transition"
+          >
+            <span>MIT License</span>
+            <ExternalLink size={11} aria-hidden="true" />
+          </a>
+        )}
+      </footer>
     </div>
   );
 };

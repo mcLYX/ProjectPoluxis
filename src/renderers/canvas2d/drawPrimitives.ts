@@ -94,7 +94,15 @@ export function createDrawPrimitives(deps: DrawPrimitivesDeps) {
       tintCache.set(src, byColor);
     }
     const hit = byColor.get(color);
-    if (hit) return hit;
+    if (hit) {
+      byColor.delete(color);
+      byColor.set(color, hit);
+      return hit;
+    }
+    if (byColor.size >= 64) {
+      const oldest = byColor.keys().next().value;
+      if (oldest !== undefined) byColor.delete(oldest);
+    }
     const size = 128;
     const cv = document.createElement('canvas');
     cv.width = size;
@@ -230,7 +238,6 @@ export function createDrawPrimitives(deps: DrawPrimitivesDeps) {
     projectInto(_planePts[2], 3.8, 2.5, 0, -1000);
     projectInto(_planePts[3], -3.8, 2.5, 0, -1000);
     if (!ok) return;
-    ctx.save();
     ctx.globalAlpha = 0.4;
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 2;
@@ -239,27 +246,26 @@ export function createDrawPrimitives(deps: DrawPrimitivesDeps) {
     for (let i = 1; i < 4; i++) ctx.lineTo(_planePts[i].x, _planePts[i].y);
     ctx.closePath();
     ctx.stroke();
-    ctx.restore();
+    ctx.globalAlpha = 1;
   }
 
   function drawTunnel(spawnLimit: number): void {
     const game = getGameState();
     const farZ = spawnLimit;
-    ctx.save();
     ctx.globalAlpha = 0.18;
     ctx.strokeStyle = game.accent;
     ctx.lineWidth = 1;
+    ctx.beginPath();
     for (let i = 0; i < 4; i++) {
       const c = _TUNNEL_CORNERS[i];
       const okN = projectInto(_p2a, c[0], c[1], 0, -1000);
       const okF = projectInto(_p2b, c[0], c[1], farZ, -100000);
       if (!okN || !okF) continue;
-      ctx.beginPath();
       ctx.moveTo(_p2b.x, _p2b.y);
       ctx.lineTo(_p2a.x, _p2a.y);
-      ctx.stroke();
     }
-    ctx.restore();
+    ctx.stroke();
+    ctx.globalAlpha = 1;
   }
 
   let bgGrad: CanvasGradient | null = null;
@@ -364,28 +370,34 @@ export function createDrawPrimitives(deps: DrawPrimitivesDeps) {
         drawSkinImage(tex, b.x, b.y, size, b.color, alpha, b.angle);
       } else {
         const half = size / 2;
-        ctx.save();
+        const rotated = b.angle !== 0;
+        if (rotated) {
+          ctx.save();
+          ctx.translate(b.x, b.y);
+          ctx.rotate(b.angle);
+        }
+        const ox = rotated ? 0 : b.x;
+        const oy = rotated ? 0 : b.y;
         ctx.globalAlpha = alpha;
         ctx.strokeStyle = b.color;
         ctx.lineWidth = b.lineWidthPx * multiplier;
-        ctx.translate(b.x, b.y);
-        if (b.angle) ctx.rotate(b.angle);
         if (b.kind === 'touch') {
           ctx.beginPath();
-          ctx.arc(0, 0, half, 0, Math.PI * 2);
+          ctx.arc(ox, oy, half, 0, Math.PI * 2);
           ctx.stroke();
         } else if (b.kind === 'slide') {
           ctx.beginPath();
-          ctx.moveTo(0, -half);
-          ctx.lineTo(half, 0);
-          ctx.lineTo(0, half);
-          ctx.lineTo(-half, 0);
+          ctx.moveTo(ox, oy - half);
+          ctx.lineTo(ox + half, oy);
+          ctx.lineTo(ox, oy + half);
+          ctx.lineTo(ox - half, oy);
           ctx.closePath();
           ctx.stroke();
         } else {
-          ctx.strokeRect(-half, -half, half * 2, half * 2);
+          ctx.strokeRect(ox - half, oy - half, half * 2, half * 2);
         }
-        ctx.restore();
+        if (rotated) ctx.restore();
+        else ctx.globalAlpha = 1;
       }
       bursts[write++] = b;
     }
@@ -432,31 +444,37 @@ export function createDrawPrimitives(deps: DrawPrimitivesDeps) {
       );
       return;
     }
-    ctx.save();
+    const rotated = effAngle !== 0;
+    if (rotated) {
+      ctx.save();
+      ctx.translate(_p2a.x, _p2a.y);
+      ctx.rotate(effAngle);
+    }
+    const ox = rotated ? 0 : _p2a.x;
+    const oy = rotated ? 0 : _p2a.y;
     ctx.globalAlpha = po;
     ctx.strokeStyle = color;
     ctx.lineWidth = Math.max(1, skin.judgeWidth * view.pxPerUnit * _p2a.scale * vScale);
-    ctx.translate(_p2a.x, _p2a.y);
-    if (effAngle) ctx.rotate(effAngle);
     if (note.type === 'tap') {
       const sz = TAP_SIZE * view.pxPerUnit * _p2a.scale * vScale;
-      ctx.strokeRect(-sz / 2, -sz / 2, sz, sz);
+      ctx.strokeRect(ox - sz / 2, oy - sz / 2, sz, sz);
     } else if (note.type === 'touch') {
       const r = (TOUCH_SIZE / 2) * view.pxPerUnit * _p2a.scale * vScale;
       ctx.beginPath();
-      ctx.arc(0, 0, r * 0.92, 0, Math.PI * 2);
+      ctx.arc(ox, oy, r * 0.92, 0, Math.PI * 2);
       ctx.stroke();
     } else {
       const half = SLIDE_HALF * view.pxPerUnit * _p2a.scale * vScale;
       ctx.beginPath();
-      ctx.moveTo(0, -half);
-      ctx.lineTo(half, 0);
-      ctx.lineTo(0, half);
-      ctx.lineTo(-half, 0);
+      ctx.moveTo(ox, oy - half);
+      ctx.lineTo(ox + half, oy);
+      ctx.lineTo(ox, oy + half);
+      ctx.lineTo(ox - half, oy);
       ctx.closePath();
       ctx.stroke();
     }
-    ctx.restore();
+    if (rotated) ctx.restore();
+    else ctx.globalAlpha = 1;
   }
 
   return {

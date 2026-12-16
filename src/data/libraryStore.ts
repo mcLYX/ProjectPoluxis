@@ -1,5 +1,6 @@
 import type { AlbumItem, SongItem, DifficultyEntry, BeatmapItem } from '../types/beatmap';
-import { generateId, getLibrary, saveLibrary, deleteFile, storeFileDedup } from './idb';
+import { getTranslation } from '../i18n';
+import { generateId, getLibrary, saveLibrary, deleteFiles, storeFileDedup } from './idb';
 
 const listeners = new Set<() => void>();
 let libraryVersion = 0;
@@ -83,7 +84,7 @@ export async function createAlbum(partial?: Partial<AlbumItem>): Promise<AlbumIt
   const album: AlbumItem = {
     type: 'album',
     id: partial?.id ?? generateId('album'),
-    title: partial?.title ?? '新专辑',
+    title: partial?.title ?? getTranslation('library.newAlbum'),
     artist: partial?.artist ?? '',
     cover: partial?.cover ?? '',
     accentColor: partial?.accentColor ?? '#22d3ee',
@@ -118,6 +119,21 @@ export async function addSong(albumId: string, song: SongItem): Promise<void> {
 /** 在库根目录直接创建一个独立曲目（不包装成专辑），与 moveSong 的根目录行为一致。 */
 export async function addSongToRoot(song: SongItem): Promise<void> {
   await mutateLibrary((al) => [...al, song] as unknown as AlbumItem[]);
+}
+
+/**
+ * 原样写入导入条目（单曲即单曲，专辑即专辑，并保留内部子专辑递归层级）。
+ * targetAlbumId 为空时追加到库根，否则追加到目标专辑的 songs 中。
+ */
+export async function addItemsToLibrary(targetAlbumId: string | null, items: BeatmapItem[]): Promise<void> {
+  if (!items.length) return;
+  if (targetAlbumId) {
+    await mutateLibrary((al) =>
+      mapAlbumTree(al, targetAlbumId, (a) => ({ ...a, songs: [...a.songs, ...items] })) as AlbumItem[],
+    );
+    return;
+  }
+  await mutateLibrary((al) => [...al, ...items] as unknown as AlbumItem[]);
 }
 
 // ---- 以下为“按歌曲 id 在整树（含库根独立曲目）中定位并操作”的通用函数 ----
@@ -240,7 +256,7 @@ export async function deleteDifficulty(albumId: string, songId: string, index: n
     // 仅当库内再无其它引用时才删除。
     const usage = countRefUsage(albums, songId);
     if ((usage.get(diff.chartFile) || 0) === 0) {
-      await deleteFile(diff.chartFile.replace(/^idb:\/\//, ''));
+      await deleteFiles([diff.chartFile.replace(/^idb:\/\//, '')]);
     }
   }
   await mutateLibrary((al) =>
@@ -433,7 +449,7 @@ export async function moveAlbum(
 
 async function fetchAndStoreLocal(url: string): Promise<string> {
   const res = await fetch(url);
-  if (!res.ok) throw new Error(`下载失败: ${res.status}`);
+  if (!res.ok) throw new Error(getTranslation('library.downloadFailed', { status: String(res.status) }));
   const blob = await res.blob();
   return storeFileDedup(blob);
 }
@@ -444,18 +460,20 @@ export async function downloadSongToLibrary(song: SongItem): Promise<void> {
   const bgImageUrl = song.onlineUrls?.bgImage ?? song.bgImage;
   const bgVideoUrl = song.onlineUrls?.bgVideo ?? song.bgVideo;
   const storyboardUrl = song.onlineUrls?.storyboard ?? song.storyboard;
-  const audioRef = audioUrl ? await fetchAndStoreLocal(audioUrl) : '';
-  const coverRef = coverUrl ? await fetchAndStoreLocal(coverUrl) : '';
-  const bgImageRef = bgImageUrl ? await fetchAndStoreLocal(bgImageUrl) : '';
-  const bgVideoRef = bgVideoUrl ? await fetchAndStoreLocal(bgVideoUrl) : '';
-  const storyboardRef = storyboardUrl ? await fetchAndStoreLocal(storyboardUrl) : '';
-  const difficulties: DifficultyEntry[] = [];
-  for (let i = 0; i < song.difficulties.length; i++) {
-    const d = song.difficulties[i];
-    const chartUrl = song.onlineUrls?.charts?.[i] ?? d.chartFile;
-    const chartRef = chartUrl ? await fetchAndStoreLocal(chartUrl) : '';
-    difficulties.push({ ...d, chartFile: chartRef });
-  }
+  const [audioRef, coverRef, bgImageRef, bgVideoRef, storyboardRef, difficulties] = await Promise.all([
+    audioUrl ? fetchAndStoreLocal(audioUrl) : Promise.resolve(''),
+    coverUrl ? fetchAndStoreLocal(coverUrl) : Promise.resolve(''),
+    bgImageUrl ? fetchAndStoreLocal(bgImageUrl) : Promise.resolve(''),
+    bgVideoUrl ? fetchAndStoreLocal(bgVideoUrl) : Promise.resolve(''),
+    storyboardUrl ? fetchAndStoreLocal(storyboardUrl) : Promise.resolve(''),
+    Promise.all(
+      song.difficulties.map(async (d, i) => {
+        const chartUrl = song.onlineUrls?.charts?.[i] ?? d.chartFile;
+        const chartRef = chartUrl ? await fetchAndStoreLocal(chartUrl) : '';
+        return { ...d, chartFile: chartRef };
+      }),
+    ),
+  ]);
   // 记录在线来源，便于“重新下载”与去重。
   const onlineId = song.onlineId ?? song.id;
   const local: SongItem = {
@@ -555,7 +573,8 @@ async function deleteRefsSafely(
 ): Promise<void> {
   if (!refs.length) return;
   const usage = countRefUsage(albums, exceptSongId, exceptAlbumIds);
-  await Promise.all(
-    Array.from(new Set(refs)).filter((r) => (usage.get(r) || 0) === 0).map((r) => deleteFile(r)),
-  );
+  const unused = Array.from(new Set(refs)).filter((r) => (usage.get(r) || 0) === 0);
+  if (unused.length > 0) {
+    await deleteFiles(unused);
+  }
 }

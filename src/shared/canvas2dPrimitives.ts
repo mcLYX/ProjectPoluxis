@@ -41,9 +41,9 @@ export function drawTap2D(
   var innerOn = !skin || skin.innerEnabled !== false;
   var outerOn = !!(skin && skin.outerEnabled && (skin.outerAlpha || 0) > 0);
   var w = outerOn ? Math.max(1, (skin!.outerWidth || 0) * scalePx) : 0;
-  ctx.save();
   var rotated = angleRad !== 0;
   if (rotated) {
+    ctx.save();
     ctx.translate(p.x, p.y);
     ctx.rotate(angleRad);
   }
@@ -66,7 +66,8 @@ export function drawTap2D(
     ctx.lineWidth = 2;
     ctx.strokeRect(ox - half, oy - half, half * 2, half * 2);
   }
-  ctx.restore();
+  if (rotated) ctx.restore();
+  else ctx.globalAlpha = 1;
 }
 
 export function drawTouch2D(
@@ -83,30 +84,30 @@ export function drawTouch2D(
   var innerOn = !skin || skin.innerEnabled !== false;
   var outerOn = !!(skin && skin.outerEnabled && (skin.outerAlpha || 0) > 0);
   var w = outerOn ? Math.max(1, (skin!.outerWidth || 0) * scalePx) : 0;
-  ctx.save();
-  ctx.translate(p.x, p.y);
+  var cx = p.x;
+  var cy = p.y;
   if (outerOn) {
     ctx.globalAlpha = (skin!.outerAlpha || 0) * fade;
     ctx.strokeStyle = skin!.outerColor || color;
     ctx.lineWidth = w;
     ctx.beginPath();
-    ctx.arc(0, 0, r + w / 2, 0, Math.PI * 2);
+    ctx.arc(cx, cy, r + w / 2, 0, Math.PI * 2);
     ctx.stroke();
   }
   ctx.globalAlpha = 0.22 * fade;
   ctx.fillStyle = color;
   ctx.beginPath();
-  ctx.arc(0, 0, r * 0.92, 0, Math.PI * 2);
+  ctx.arc(cx, cy, r * 0.92, 0, Math.PI * 2);
   ctx.fill();
   if (innerOn) {
     ctx.globalAlpha = (skin ? 0.85 : 1) * fade;
     ctx.strokeStyle = color;
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.stroke();
   }
-  ctx.restore();
+  ctx.globalAlpha = 1;
 }
 
 export function drawSlideNode2D(
@@ -125,9 +126,9 @@ export function drawSlideNode2D(
   var innerOn = !skin || skin.innerEnabled !== false;
   var outerOn = !!(isHead && skin && skin.outerEnabled && (skin.outerAlpha || 0) > 0);
   var w = outerOn ? Math.max(1, (skin!.outerWidth || 0) * scalePx) : 0;
-  ctx.save();
   var rotated = angleRad !== 0;
   if (rotated) {
+    ctx.save();
     ctx.translate(p.x, p.y);
     ctx.rotate(angleRad);
   }
@@ -168,7 +169,8 @@ export function drawSlideNode2D(
     ctx.closePath();
     ctx.stroke();
   }
-  ctx.restore();
+  if (rotated) ctx.restore();
+  else ctx.globalAlpha = 1;
 }
 
 export function drawPipeCap2D(
@@ -180,7 +182,6 @@ export function drawPipeCap2D(
 ): void {
   if (!p) return;
   var half = Math.max(1.5, halfPx);
-  ctx.save();
   ctx.globalAlpha = Math.min(1, alpha * 0.35);
   ctx.fillStyle = color;
   ctx.beginPath();
@@ -190,7 +191,7 @@ export function drawPipeCap2D(
   ctx.lineTo(p.x - half, p.y);
   ctx.closePath();
   ctx.fill();
-  ctx.restore();
+  ctx.globalAlpha = 1;
 }
 
 export function drawPipeCurve2D(
@@ -203,9 +204,6 @@ export function drawPipeCurve2D(
 ): void {
   if (!samples || samples.length < 2) return;
   var bright = brightness || 1.0;
-  var cr = parseInt(color.substr(1, 2), 16);
-  var cg = parseInt(color.substr(3, 2), 16);
-  var cb = parseInt(color.substr(5, 2), 16);
   var n = samples.length;
   var hwArr = buf.hw;
   var lxArr = buf.lx;
@@ -235,37 +233,21 @@ export function drawPipeCurve2D(
     rxArr[i] = samples[i].x - nx * hw;
     ryArr[i] = samples[i].y - ny * hw;
   }
-  ctx.save();
-  /* Keep one gradient style even when the projected ends nearly coincide.
-   * The old solid-color fallback switched discontinuously at the 0.5px
-   * threshold, which flashed the whole pipe while a slide crossed the judge
-   * plane or changed speed. A tiny non-zero gradient vector keeps Canvas happy
-   * without changing the material between frames. */
-  var gradX0 = samples[0].x;
-  var gradY0 = samples[0].y;
-  var gradX1 = samples[n - 1].x;
-  var gradY1 = samples[n - 1].y;
-  if (Math.abs(gradX1 - gradX0) < 0.5 && Math.abs(gradY1 - gradY0) < 0.5) {
-    gradY1 = gradY0 + 0.01;
-  }
-  var stopCount = Math.min(4, n - 1);
-  var grad = ctx.createLinearGradient(gradX0, gradY0, gradX1, gradY1);
-  for (var s = 0; s <= stopCount; s++) {
-    var k = Math.round((s / stopCount) * (n - 1));
-    var sa = Math.min(1, samples[k].alpha * 0.6 * bright);
-    grad.addColorStop(s / stopCount, 'rgba(' + cr + ',' + cg + ',' + cb + ',' + sa + ')');
-  }
-  var pipeStyle: string | CanvasGradient = grad;
-  ctx.fillStyle = pipeStyle;
-  ctx.globalAlpha = 0.75;
+  /* 固定透明度：远处 Slide 节点淡入时，管道另一端不能被同一条渐变压暗。
+   * 只保留颜色与 brightness（命中/红锁）带来的整体亮度差异。 */
+  var baseAlpha = Math.min(1, 0.6 * bright);
+  var fillAlpha = baseAlpha * 0.75;
+  var strokeAlpha = baseAlpha;
+  ctx.fillStyle = color;
+  ctx.globalAlpha = fillAlpha;
   ctx.beginPath();
   ctx.moveTo(lxArr[0], lyArr[0]);
   for (i = 1; i < n; i++) ctx.lineTo(lxArr[i], lyArr[i]);
   for (i = n - 1; i >= 0; i--) ctx.lineTo(rxArr[i], ryArr[i]);
   ctx.closePath();
   ctx.fill();
-  ctx.globalAlpha = 1;
-  ctx.strokeStyle = pipeStyle;
+  ctx.globalAlpha = strokeAlpha;
+  ctx.strokeStyle = color;
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   for (i = 0; i < n; i++) {
@@ -277,5 +259,5 @@ export function drawPipeCurve2D(
     else ctx.lineTo(rxArr[i], ryArr[i]);
   }
   ctx.stroke();
-  ctx.restore();
+  ctx.globalAlpha = 1;
 }

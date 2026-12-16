@@ -1,4 +1,7 @@
 /* === Init === */
+  /* 与完整版同款：移动端/触屏 Chromium 首次用户交互静默进全屏；
+   * Toy / standalone PWA / 桌面鼠标 / Safari 等环境由共享工具自行跳过。 */
+  installSeamlessFullscreen(window.__LITE_PLATFORM__ || 'web');
   resize();
   /* Old engines that ignore pointer-events:none: detach HUD children from the
    * full-screen #hud so the pause button is not swallowed by the overlay.

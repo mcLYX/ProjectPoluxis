@@ -1,4 +1,4 @@
-import { accountStore } from '../accountStore';
+import { accountStore } from '../stores/accountStore';
 import type { AlbumItem, BeatmapItem, SongItem } from '../types/beatmap';
 import type { SkinMeta } from '../types/game';
 import { clearEditorDraft } from './editorDraft';
@@ -13,6 +13,7 @@ import {
 import { collectRefs, collectSongRefs, mutateLibrary } from './libraryStore';
 import { getLibrary } from './idb';
 import { deleteSkin, listSkins } from './skinStore';
+import { downloadItemsZip, type BuiltZip } from './zipExport';
 
 export const EDITOR_DRAFT_FILE_ID = 'editor-autosave-v1';
 
@@ -153,7 +154,9 @@ function buildAlbumNode(album: AlbumItem, sizeMap: Map<string, number>): Storage
 }
 
 function collectSkinFileIds(skin: SkinMeta): string[] {
-  const refs = [...Object.values(skin.maps), ...(skin.preview ? [skin.preview] : [])];
+  // 打击音（sounds）同样是皮肤占用的文件；漏掉它们会让"孤立文件"清理误删音效。
+  const soundRefs = skin.sounds ? Object.values(skin.sounds) : [];
+  const refs = [...Object.values(skin.maps), ...soundRefs, ...(skin.preview ? [skin.preview] : [])];
   return Array.from(
     new Set(
       refs
@@ -363,6 +366,44 @@ function pruneLibraryNodes(
     }
   }
   return out;
+}
+
+/** 按复选框选中集提取顶层导出条目（已选中整张专辑时不重复收集其内部子项）。 */
+export function extractSelectedLibraryItems(
+  nodes: BeatmapItem[],
+  selectedAlbumIds: Set<string>,
+  selectedSongIds: Set<string>,
+): BeatmapItem[] {
+  const out: BeatmapItem[] = [];
+  for (const node of nodes) {
+    if (node.type === 'album') {
+      if (selectedAlbumIds.has(node.id)) {
+        out.push(node);
+      } else {
+        out.push(...extractSelectedLibraryItems(node.songs, selectedAlbumIds, selectedSongIds));
+      }
+    } else if (selectedSongIds.has(node.id)) {
+      out.push(node);
+    }
+  }
+  return out;
+}
+
+/** 将设置-存储里勾选的专辑与曲目打包导出为 zip。 */
+export async function exportSelectedLibraryItems(
+  selectedAlbumIds: Set<string>,
+  selectedSongIds: Set<string>,
+): Promise<{ built: BuiltZip; name: string }> {
+  const library = await getLibrary();
+  const selected = extractSelectedLibraryItems(
+    library as unknown as BeatmapItem[],
+    selectedAlbumIds,
+    selectedSongIds,
+  );
+  if (selected.length === 0) {
+    throw new Error('No library items selected');
+  }
+  return downloadItemsZip(selected);
 }
 
 /** 批量删除选中的本地专辑与曲目，并安全回收不再被引用的 IDB 文件与哈希索引。 */

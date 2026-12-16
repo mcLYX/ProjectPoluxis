@@ -21,7 +21,8 @@
  */
 import { zipSync } from 'fflate';
 import { readRefBlob } from './resourceRefs';
-import type { SongItem, DifficultyEntry } from '../types/beatmap';
+import type { SongItem, AlbumItem, DifficultyEntry, BeatmapItem } from '../types/beatmap';
+import { isLms1Blob } from '../utils/formatImport';
 
 /** 单个待写文件。`blob` 为空时该条目被跳过。 */
 export interface ZipOutFile {
@@ -32,6 +33,7 @@ export interface ZipOutFile {
 
 /** 导出描述：调用方负责把 SongItem 摊平成这些字段。 */
 export interface SongZipSpec {
+  id?: string;
   /** zip 内的目录名（建议用标题，需做文件名净化）。 */
   dir: string;
   title: string;
@@ -50,9 +52,25 @@ export interface SongZipSpec {
   bgImage: Blob | null;
   bgVideo: Blob | null;
   storyboard: Blob | null;
-  difficulties: Array<{ name: string; level?: number; file: ZipOutFile }>;
+  difficulties: Array<{ name: string; level?: number; noteCount?: number; file: ZipOutFile }>;
   /** 故事板外部资源；会写进 info.json 的 assets[]。 */
   assets: ZipOutFile[];
+}
+
+export type AlbumZipNode =
+  | { kind: 'song'; spec: SongZipSpec }
+  | { kind: 'album'; spec: AlbumZipSpec };
+
+/** 专辑导出描述（支持递归子专辑与空专辑）。 */
+export interface AlbumZipSpec {
+  id?: string;
+  dir: string;
+  title: string;
+  artist?: string;
+  accentColor?: string;
+  coverPath: string;
+  cover: Blob | null;
+  children: AlbumZipNode[];
 }
 
 export interface BuiltZip {
@@ -80,6 +98,7 @@ const MIME_BY_EXT: Record<string, string> = {
   webp: 'image/webp',
   json: 'application/json',
   js: 'text/javascript',
+  lms1: 'text/x-lms1',
   aff: 'text/plain',
 };
 
@@ -88,9 +107,12 @@ const MIME_BY_EXT: Record<string, string> = {
  * 保留 CJK —— 歌曲标题本来就可能是中文。
  */
 export function sanitizeZipName(name: string, fallback = 'song'): string {
-  const cleaned = (name ?? '')
-    // 控制字符 + Windows 非法字符 + 路径分隔符
-    .replace(/[\u0000-\u001f<>:"|?*\\/]+/g, ' ')
+  const withoutControl = Array.from(name ?? '', (ch) =>
+    ch.charCodeAt(0) <= 0x1f ? ' ' : ch,
+  ).join('');
+  const cleaned = withoutControl
+    // Windows 非法字符 + 路径分隔符
+    .replace(/[<>:"|?*\\/]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     // 结尾的点或空格在 Windows 上会被裁掉
@@ -132,7 +154,22 @@ export function audioExtOf(blob: Blob | null | undefined): string | undefined {
   if (mime.includes('mp4')) return 'm4a';
   if (mime.includes('flac')) return 'flac';
   if (mime.includes('aac')) return 'aac';
+  if (mime.includes('lms1')) return 'lms1';
   return undefined;
+}
+
+async function resolveAudioExt(
+  blob: Blob | null | undefined,
+  ref: string | undefined,
+  hint?: string,
+): Promise<string> {
+  if (hint) return hint;
+  const byBlob = audioExtOf(blob);
+  if (byBlob) return byBlob;
+  const byRef = extOfRef(ref, '');
+  if (byRef) return byRef;
+  if (await isLms1Blob(blob)) return 'lms1';
+  return 'mp3';
 }
 
 async function toBytes(blob: Blob | null | undefined): Promise<Uint8Array | null> {
@@ -186,52 +223,83 @@ export function buildInfoJson(
   return JSON.stringify(info, null, 2);
 }
 
+function imageExtOf(blob: Blob | null | undefined, ref: string | undefined, fallback = 'jpg'): string {
+  const byRef = extOfRef(ref, '');
+  if (byRef) return byRef;
+  const byName = extOf((blob as File | null | undefined)?.name ?? '');
+  if (byName) return byName;
+  const mime = (blob?.type || '').toLowerCase();
+  if (mime.includes('png')) return 'png';
+  if (mime.includes('webp')) return 'webp';
+  if (mime.includes('gif')) return 'gif';
+  if (mime.includes('jpeg') || mime.includes('jpg')) return 'jpg';
+  return fallback;
+}
+
+type ZipEntryMap = Record<string, [Uint8Array, { level: 0 | 6 }]>;
+
+/** 同级目录下分配唯一子目录名（大小写不敏感去重，避免同名曲目/子专辑互相覆盖）。 */
+export function allocateUniqueDir(usedLower: Set<string>, rawName: string, fallback = 'item'): string {
+  const base = sanitizeZipName(rawName, fallback);
+  if (!usedLower.has(base.toLowerCase())) {
+    usedLower.add(base.toLowerCase());
+    return base;
+  }
+  let idx = 2;
+  while (usedLower.has(`${base} (${idx})`.toLowerCase())) {
+    idx++;
+  }
+  const unique = `${base} (${idx})`;
+  usedLower.add(unique.toLowerCase());
+  return unique;
+}
+
 /**
- * 打包成 zip。
- *
- * 纯逻辑 + Blob 读取分离：`buildInfoJson` 单独导出就是为了能脱离 idb 单测。
+ * 将单首歌曲条目与 `info.json` 写入 `files` 的 `dirPath/` 下，并返回与 `beatmaps.json`
+ * 完全兼容的歌曲清单节点（所有相对路径均相对 ZIP 根目录，解压到静态谱面服即可直接运行）。
  */
-export async function buildSongZip(spec: SongZipSpec): Promise<BuiltZip> {
-  const dir = sanitizeZipName(spec.dir);
+async function writeSongToZipMap(
+  files: ZipEntryMap,
+  dirPath: string,
+  spec: SongZipSpec,
+  skipped: string[],
+  skipPrefix = '',
+): Promise<SongItem> {
   const enc = new TextEncoder();
-  /** @typeRecord<string, [Uint8Array, { level: 0 | 6 }]> */
-  const files: Record<string, [Uint8Array, { level: 0 | 6 }]> = {};
-  const skipped: string[] = [];
 
   /**
    * 写入一个条目。**同一路径重复写入是幂等的**（后写覆盖前者）。
-   *
-   * `optional` 为真表示"缺了属正常、**不必打扰用户**"：故事板、背景媒体、外部资源
-   * 以及音频/封面都属于此类 —— 没挂故事板的歌多了去了，导出一个"没有 story.js 的包"
-   * 完全正常，不该在 toast 里报成缺失。只有**谱面**缺失才是真问题（那一档等于丢了），
-   * 才进skipped 让用户知道。
+   * `optional` 为真表示可选资源缺失属正常（音频/封面/背景/故事板），不报进 skipped；
+   * 只有谱面缺失才进 skipped 让用户知道。
    */
   const put = async (relPath: string, blob: Blob | null, compress: boolean, optional: boolean): Promise<boolean> => {
     const data = await toBytes(blob);
     if (!data) {
-      if (!optional) skipped.push(relPath);
+      if (!optional) skipped.push(`${skipPrefix}${relPath}`);
       return false;
     }
-    files[`${dir}/${relPath}`] = [data, { level: compress ? 6 : 0 }];
+    files[`${dirPath}/${relPath}`] = [data, { level: compress ? 6 : 0 }];
     return true;
   };
 
+  const coverBlob = spec.cover;
+  const bgImageBlob = spec.bgImage;
+  const bgVideoBlob = spec.bgVideo;
   const [audioOk, coverOk, storyboardOk] = await Promise.all([
     put(spec.audioPath, spec.audio, false, true),
-    put(spec.coverPath, spec.cover, false, true),
+    put(spec.coverPath, coverBlob, false, true),
     put(spec.storyboardPath, spec.storyboard, true, true),
   ]);
-  // 以实际写入结果为准：optional 条目缺失不进 skipped，不能再用 skipped 反推。
-  const bgImageOk = spec.bgImagePath ? await put(spec.bgImagePath, spec.bgImage, false, true) : false;
-  const bgVideoOk = spec.bgVideoPath ? await put(spec.bgVideoPath, spec.bgVideo, false, true) : false;
-  const writtenDiffs: Array<{ name: string; level?: number; path: string }> = [];
+  const bgImageOk = spec.bgImagePath ? await put(spec.bgImagePath, bgImageBlob, false, true) : false;
+  const bgVideoOk = spec.bgVideoPath ? await put(spec.bgVideoPath, bgVideoBlob, false, true) : false;
+
+  const writtenDiffs: Array<{ name: string; level?: number; noteCount?: number; path: string }> = [];
   for (const d of spec.difficulties) {
     if (await put(d.file.path, d.file.blob, true, false)) {
-      writtenDiffs.push({ name: d.name, level: d.level, path: d.file.path });
+      writtenDiffs.push({ name: d.name, level: d.level, noteCount: d.noteCount, path: d.file.path });
     }
   }
 
-  // assets 最后写：需要在知道哪些真的落地之后才生成 info.json
   const presentAssets: string[] = [];
   for (const a of spec.assets) {
     if (await put(a.path, a.blob, true, false)) presentAssets.push(a.path);
@@ -246,10 +314,121 @@ export async function buildSongZip(spec: SongZipSpec): Promise<BuiltZip> {
     assets: presentAssets,
     difficulties: writtenDiffs,
   });
-  files[`${dir}/info.json`] = [enc.encode(infoJson), { level: 6 }];
+  files[`${dirPath}/info.json`] = [enc.encode(infoJson), { level: 6 }];
 
-  // 计数**以实际条目数为准**，而不是"写了几次"：同名路径重复写入只会覆盖、
-  // 不会新增条目，用累加器会把重复写入算成多个文件（toast 报的数字比包里多）。
+  const manifestAssets: Record<string, string> | undefined = presentAssets.length
+    ? Object.fromEntries(presentAssets.map((rel) => [rel, `${dirPath}/${rel}`]))
+    : undefined;
+  const manifestId =
+    spec.id && spec.id.trim()
+      ? spec.id.trim()
+      : sanitizeZipName(dirPath, 'song').toLowerCase().replace(/[^a-z0-9_-]+/gi, '_') || 'song';
+
+  return {
+    type: 'song',
+    id: manifestId,
+    title: spec.title,
+    artist: spec.artist,
+    bpm: spec.bpm,
+    cover: coverOk ? `${dirPath}/${spec.coverPath}` : '',
+    ...(spec.accentColor ? { accentColor: spec.accentColor } : {}),
+    audio: audioOk ? `${dirPath}/${spec.audioPath}` : '',
+    ...(bgImageOk && spec.bgImagePath ? { bgImage: `${dirPath}/${spec.bgImagePath}` } : {}),
+    ...(bgVideoOk && spec.bgVideoPath ? { bgVideo: `${dirPath}/${spec.bgVideoPath}` } : {}),
+    ...(storyboardOk ? { storyboard: `${dirPath}/${spec.storyboardPath}` } : {}),
+    ...(manifestAssets ? { assets: manifestAssets } : {}),
+    basePath: dirPath,
+    difficulties: writtenDiffs.map((d) => ({
+      name: d.name,
+      ...(typeof d.level === 'number' ? { level: d.level } : {}),
+      chartFile: `${dirPath}/${d.path}`,
+      ...(typeof d.noteCount === 'number' ? { noteCount: d.noteCount } : {}),
+    })),
+  };
+}
+
+/**
+ * 打包单曲成 zip（`<目录>/info.json` + 媒体/谱面，不生成顶层 `beatmaps.json`）。
+ *
+ * 纯逻辑 + Blob 读取分离：`buildInfoJson` 单独导出就是为了能脱离 idb 单测。
+ */
+export async function buildSongZip(spec: SongZipSpec): Promise<BuiltZip> {
+  const dir = sanitizeZipName(spec.dir);
+  const files: ZipEntryMap = {};
+  const skipped: string[] = [];
+
+  await writeSongToZipMap(files, dir, spec, skipped, '');
+
+  // 计数以实际条目数为准，避免同名覆盖产生虚高数字。
+  return { bytes: zipSync(files), fileCount: Object.keys(files).length, skipped };
+}
+
+async function writeAlbumToZipMap(
+  files: ZipEntryMap,
+  dirPath: string,
+  spec: AlbumZipSpec,
+  skipped: string[],
+): Promise<AlbumItem> {
+  let coverRel = '';
+  if (spec.coverPath && spec.cover) {
+    const coverBytes = await toBytes(spec.cover);
+    if (coverBytes) {
+      coverRel = `${dirPath}/${spec.coverPath}`;
+      files[coverRel] = [coverBytes, { level: 0 }];
+    }
+  }
+
+  const usedChildDirs = new Set<string>();
+  const children: BeatmapItem[] = [];
+
+  for (const node of spec.children) {
+    if (node.kind === 'song') {
+      const childDir = allocateUniqueDir(usedChildDirs, node.spec.dir || node.spec.title, 'song');
+      const childPath = `${dirPath}/${childDir}`;
+      const songManifest = await writeSongToZipMap(files, childPath, node.spec, skipped, `${childPath}/`);
+      children.push(songManifest);
+    } else {
+      const childDir = allocateUniqueDir(usedChildDirs, node.spec.dir || node.spec.title, 'album');
+      const childPath = `${dirPath}/${childDir}`;
+      const subAlbum = await writeAlbumToZipMap(files, childPath, node.spec, skipped);
+      children.push(subAlbum);
+    }
+  }
+
+  const manifestId =
+    spec.id && spec.id.trim()
+      ? spec.id.trim()
+      : sanitizeZipName(dirPath, 'album').toLowerCase().replace(/[^a-z0-9_-]+/gi, '_') || 'album';
+
+  return {
+    type: 'album',
+    id: manifestId,
+    title: spec.title,
+    ...(spec.artist ? { artist: spec.artist } : { artist: '' }),
+    cover: coverRel,
+    ...(spec.accentColor ? { accentColor: spec.accentColor } : {}),
+    basePath: dirPath,
+    songs: children,
+  };
+}
+
+/**
+ * 打包整张专辑成 zip：
+ * - 根目录生成 `beatmaps.json`（`{ version: 1, items: [album] }`，兼容静态谱面服直接运行）
+ * - 每个子曲目目录保留自包含 `info.json` + 媒体 + 谱面，支持嵌套子专辑与空专辑。
+ */
+export async function buildAlbumZip(spec: AlbumZipSpec): Promise<BuiltZip> {
+  const dir = sanitizeZipName(spec.dir, 'album');
+  const files: ZipEntryMap = {};
+  const skipped: string[] = [];
+
+  const rootAlbum = await writeAlbumToZipMap(files, dir, spec, skipped);
+  const manifest = {
+    version: 1,
+    items: [rootAlbum],
+  };
+  files['beatmaps.json'] = [new TextEncoder().encode(JSON.stringify(manifest, null, 2)), { level: 6 }];
+
   return { bytes: zipSync(files), fileCount: Object.keys(files).length, skipped };
 }
 
@@ -259,20 +438,99 @@ async function blobOfRef(ref: string | undefined): Promise<Blob | null> {
   return readRefBlob(ref);
 }
 
-/** 打包并触发浏览器下载。 */
-export async function downloadSongZip(spec: SongZipSpec, fileName?: string): Promise<BuiltZip> {
-  const built = await buildSongZip(spec);
-  const blob = new Blob([built.bytes as unknown as BlobPart], { type: 'application/zip' });
+function triggerZipDownload(bytes: Uint8Array, fileName: string): void {
+  const blob = new Blob([bytes as unknown as BlobPart], { type: 'application/zip' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${sanitizeZipName(fileName ?? spec.dir)}.zip`;
+  a.download = `${sanitizeZipName(fileName)}.zip`;
   document.body.appendChild(a);
   a.click();
   a.remove();
   // 立刻 revoke 会让部分浏览器拿不到数据，延后一拍。
   setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+/** 打包单曲并触发浏览器下载。 */
+export async function downloadSongZip(spec: SongZipSpec, fileName?: string): Promise<BuiltZip> {
+  const built = await buildSongZip(spec);
+  triggerZipDownload(built.bytes, fileName ?? spec.dir);
   return built;
+}
+
+/** 打包整张专辑并触发浏览器下载。 */
+export async function downloadAlbumZip(spec: AlbumZipSpec, fileName?: string): Promise<BuiltZip> {
+  const built = await buildAlbumZip(spec);
+  triggerZipDownload(built.bytes, fileName ?? spec.dir);
+  return built;
+}
+
+/**
+ * 打包任意多个曲目 / 专辑（如设置-存储里的批量勾选，或整库导出）：
+ * - 仅 1 首歌曲：等价 `buildSongZip`（`<目录>/info.json`）
+ * - 仅 1 张专辑：等价 `buildAlbumZip`（根 `beatmaps.json` + `<专辑目录>/...`）
+ * - 多项混选：根目录 `beatmaps.json`（`items: [...]`）+ 同级去重后的各自目录，导回仍原样保留各独立曲目与专辑。
+ */
+export async function buildItemsZip(nodes: AlbumZipNode[]): Promise<BuiltZip> {
+  if (nodes.length === 1) {
+    const only = nodes[0];
+    return only.kind === 'song' ? buildSongZip(only.spec) : buildAlbumZip(only.spec);
+  }
+  const files: ZipEntryMap = {};
+  const skipped: string[] = [];
+  const usedRootDirs = new Set<string>();
+  const manifestItems: BeatmapItem[] = [];
+
+  for (const node of nodes) {
+    if (node.kind === 'song') {
+      const dir = allocateUniqueDir(usedRootDirs, node.spec.dir || node.spec.title, 'song');
+      manifestItems.push(await writeSongToZipMap(files, dir, node.spec, skipped, `${dir}/`));
+    } else {
+      const dir = allocateUniqueDir(usedRootDirs, node.spec.dir || node.spec.title, 'album');
+      manifestItems.push(await writeAlbumToZipMap(files, dir, node.spec, skipped));
+    }
+  }
+
+  files['beatmaps.json'] = [
+    new TextEncoder().encode(JSON.stringify({ version: 1, items: manifestItems }, null, 2)),
+    { level: 6 },
+  ];
+  return { bytes: zipSync(files), fileCount: Object.keys(files).length, skipped };
+}
+
+/** 将任意 BeatmapItem[]（曲目 / 专辑混排）组装为导出节点树。 */
+export async function specFromItems(items: BeatmapItem[]): Promise<AlbumZipNode[]> {
+  const nodes: AlbumZipNode[] = [];
+  for (const item of items) {
+    if (item.type === 'song') {
+      nodes.push({ kind: 'song', spec: await specFromSong(item) });
+    } else {
+      nodes.push({ kind: 'album', spec: await specFromAlbum(item) });
+    }
+  }
+  return nodes;
+}
+
+function defaultItemsZipName(nodes: AlbumZipNode[], customName?: string): string {
+  if (customName) return sanitizeZipName(customName, 'library');
+  if (nodes.length === 1) {
+    return sanitizeZipName(nodes[0].spec.dir || nodes[0].spec.title, nodes[0].kind === 'song' ? 'song' : 'album');
+  }
+  const d = new Date();
+  const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  return `poluxis-library-${ymd}`;
+}
+
+/** 打包选中的曲目/专辑并触发浏览器下载。 */
+export async function downloadItemsZip(
+  items: BeatmapItem[],
+  fileName?: string,
+): Promise<{ built: BuiltZip; name: string }> {
+  const nodes = await specFromItems(items);
+  const name = defaultItemsZipName(nodes, fileName);
+  const built = await buildItemsZip(nodes);
+  triggerZipDownload(built.bytes, name);
+  return { built, name };
 }
 
 /** 由 SongItem 组装导出描述（不含谱面覆盖）。 */
@@ -281,9 +539,16 @@ export async function specFromSong(
   opts?: { dirName?: string; chartOverride?: Record<number, string> },
 ): Promise<SongZipSpec> {
   const dir = sanitizeZipName(opts?.dirName ?? song.title ?? song.id);
-  const audioPath = `base.${extOfRef(song.audio, 'mp3')}`;
-  const coverPath = `cover.${extOfRef(song.cover, 'jpg')}`;
-  const bgImagePath = song.bgImage ? `bg.${extOfRef(song.bgImage, 'jpg')}` : '';
+  const [audioBlob, coverBlob, bgImageBlob, bgVideoBlob, storyboardBlob] = await Promise.all([
+    blobOfRef(song.audio),
+    blobOfRef(song.cover),
+    blobOfRef(song.bgImage),
+    blobOfRef(song.bgVideo),
+    blobOfRef(song.storyboard),
+  ]);
+  const audioPath = `base.${await resolveAudioExt(audioBlob, song.audio)}`;
+  const coverPath = `cover.${imageExtOf(coverBlob, song.cover, 'jpg')}`;
+  const bgImagePath = song.bgImage ? `bg.${imageExtOf(bgImageBlob, song.bgImage, 'jpg')}` : '';
   const bgVideoPath = song.bgVideo ? `bga.${extOfRef(song.bgVideo, 'mp4')}` : '';
   const storyboardPath = 'story.js';
 
@@ -296,6 +561,7 @@ export async function specFromSong(
       difficulties.push({
         name: d.name,
         level: d.level,
+        noteCount: d.noteCount,
         file: { path: `${i}.json`, blob: new Blob([override], { type: MIME_BY_EXT.json }) },
       });
       continue;
@@ -303,6 +569,7 @@ export async function specFromSong(
     difficulties.push({
       name: d.name,
       level: d.level,
+      noteCount: d.noteCount,
       file: { path: `${i}.json`, blob: await blobOfRef(d.chartFile) },
     });
   }
@@ -313,6 +580,7 @@ export async function specFromSong(
   }
 
   return {
+    id: song.id,
     dir,
     title: song.title,
     artist: song.artist,
@@ -323,13 +591,43 @@ export async function specFromSong(
     bgImagePath,
     bgVideoPath,
     storyboardPath,
-    audio: await blobOfRef(song.audio),
-    cover: await blobOfRef(song.cover),
-    bgImage: await blobOfRef(song.bgImage),
-    bgVideo: await blobOfRef(song.bgVideo),
-    storyboard: await blobOfRef(song.storyboard),
+    audio: audioBlob,
+    cover: coverBlob,
+    bgImage: bgImageBlob,
+    bgVideo: bgVideoBlob,
+    storyboard: storyboardBlob,
     difficulties,
     assets,
+  };
+}
+
+/** 由 AlbumItem 递归组装整张专辑的导出描述（含子专辑、空专辑与封面）。 */
+export async function specFromAlbum(
+  album: AlbumItem,
+  opts?: { dirName?: string },
+): Promise<AlbumZipSpec> {
+  const dir = sanitizeZipName(opts?.dirName ?? album.title ?? album.id, 'album');
+  const coverBlob = await blobOfRef(album.cover);
+  const coverPath = album.cover ? `cover.${imageExtOf(coverBlob, album.cover, 'jpg')}` : 'cover.jpg';
+  const children: AlbumZipNode[] = [];
+
+  for (const child of album.songs) {
+    if (child.type === 'song') {
+      children.push({ kind: 'song', spec: await specFromSong(child) });
+    } else {
+      children.push({ kind: 'album', spec: await specFromAlbum(child) });
+    }
+  }
+
+  return {
+    id: album.id,
+    dir,
+    title: album.title,
+    artist: album.artist,
+    accentColor: album.accentColor,
+    coverPath,
+    cover: coverBlob,
+    children,
   };
 }
 
@@ -416,6 +714,7 @@ export async function specFromChart(opts: ChartExportSpec): Promise<SongZipSpec>
   // 音频：编辑器新导入的优先（覆盖 song.audio），否则用库里的。
   const audioOverride = opts.audioOverride;
   const audioBlob = audioOverride !== undefined ? audioOverride : await blobOfRef(song?.audio);
+  const audioExt = await resolveAudioExt(audioBlob, song?.audio, opts.audioExtHint);
 
   return {
     dir,
@@ -423,7 +722,7 @@ export async function specFromChart(opts: ChartExportSpec): Promise<SongZipSpec>
     artist: opts.artist || song?.artist || '',
     bpm: opts.bpm || song?.bpm || 120,
     accentColor: opts.accentColor ?? song?.accentColor,
-    audioPath: `base.${opts.audioExtHint || extOfRef(song?.audio, 'mp3')}`,
+    audioPath: `base.${audioExt}`,
     coverPath: `cover.${extOfRef(song?.cover, 'jpg')}`,
     bgImagePath: song?.bgImage ? `bg.${extOfRef(song.bgImage, 'jpg')}` : '',
     bgVideoPath: song?.bgVideo ? `bga.${extOfRef(song.bgVideo, 'mp4')}` : '',

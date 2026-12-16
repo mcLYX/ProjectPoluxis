@@ -7,6 +7,7 @@ import {
 } from '../types/beatmap';
 import type { ChartData } from '../types/game';
 import { parseAndValidateChart } from '../utils/chartParser';
+import { decodeLc1Chart, isLc1Text } from '../utils/formatImport';
 import { DEMO_CHARTS } from './demoCharts';
 import {
   getLibrary,
@@ -29,7 +30,7 @@ function getFallbackChartData(): ChartData {
   /* 深拷贝：正常加载路径（下方 `loadChartForDifficulty`）返回的就是深拷贝，回落路径
    * 若交出**共享引用**，游玩运行时 / 编辑器对谱面的就地修改会污染之后每一次回落
    * （审查文档第二节 #21 的相邻缺陷）。DEMO_CHARTS 是字面量常量表，必有元素。 */
-  return JSON.parse(JSON.stringify(Object.values(DEMO_CHARTS)[0]));
+  return structuredClone(Object.values(DEMO_CHARTS)[0]);
 }
 
 const BASE_URL = import.meta.env.BASE_URL;
@@ -74,21 +75,24 @@ export async function loadChartForDifficulty(
   if (raw.startsWith('embedded://')) {
     const id = raw.slice('embedded://'.length);
     const chart = DEMO_CHARTS[id];
-    if (chart) return JSON.parse(JSON.stringify(chart));
+    if (chart) return structuredClone(chart);
     if (isFallbackSong(item.id)) return getFallbackChart();
     throw new Error(`内置谱面不存在：${id}`);
   }
   const cachedChart = chartJsonCache.get(raw);
-  if (cachedChart) return JSON.parse(JSON.stringify(cachedChart));
+  if (cachedChart) return structuredClone(cachedChart);
   try {
     const url = raw.startsWith('idb://') ? await resolveIdbUrl(raw) : resolveBeatmapUrl(raw);
     const res = await fetch(url, { signal });
     if (!res.ok) throw new Error(`谱面加载失败: ${res.status}`);
     /* 无进度回调时保留 res.json()（与既有行为一致）；需要进度时才把 body 当流读，
      * 再自行按 UTF-8 解码（body 只能被消费一次，二者互斥）。 */
-    const json: unknown = onProgress
-      ? JSON.parse(new TextDecoder().decode(await readBodyWithProgress(res, onProgress)))
-      : await res.json();
+    const rawText = onProgress
+      ? new TextDecoder().decode(await readBodyWithProgress(res, onProgress))
+      : await res.text();
+    const json: unknown = isLc1Text(rawText) || /\.lc1(\?|$)/i.test(raw)
+      ? decodeLc1Chart(rawText)
+      : JSON.parse(rawText);
     const result = parseAndValidateChart(json);
     if (!result.valid || !result.chart) throw new Error(result.error || '谱面校验失败');
     if (result.warnings?.length) {
@@ -101,7 +105,7 @@ export async function loadChartForDifficulty(
       chartJsonCache.delete(oldest);
     }
     // 返回副本，缓存原件保持不被调用方修改
-    return JSON.parse(JSON.stringify(result.chart));
+    return structuredClone(result.chart);
   } catch (e) {
     // 调用方主动中止（如玩家切走卡片）：向上抛出，不回落 fallback、不报错误日志。
     if (signal?.aborted) throw e;
@@ -156,11 +160,18 @@ export async function resolveCoverUrl(ref?: string): Promise<string> {
   return resolveBeatmapUrl(ref);
 }
 
+const BUILTIN_SONG_ID_MAP: Record<string, string> = {
+  'neon-cyberspace': 'neon',
+  'nebula-drift': 'nebula',
+  'cinder-to-crystal': 'cinder',
+  tutorial: 'tutorial',
+};
+
 export function buildBuiltinAlbum(): AlbumItem {
   const entries = Object.entries(DEMO_CHARTS);
   const bySong = new Map<string, { id: string; chart: ChartData }[]>();
   entries.forEach(([id, chart]) => {
-    const sid = id.includes('-') ? id.split('-')[0] : id;
+    const sid = BUILTIN_SONG_ID_MAP[id] ?? id;
     if (!bySong.has(sid)) bySong.set(sid, []);
     bySong.get(sid)!.push({ id, chart });
   });
@@ -217,15 +228,11 @@ export async function resolveSongBgMedia(
   song: Pick<SongItem, 'bgImage' | 'bgVideo'>,
 ): Promise<{ image?: string; video?: string } | undefined> {
   if (!song.bgImage && !song.bgVideo) return undefined;
-  const [image, video] = await Promise.all([
-    song.bgImage ? resolveCoverUrl(song.bgImage) : Promise.resolve(''),
-    song.bgVideo ? resolveCoverUrl(song.bgVideo) : Promise.resolve(''),
-  ]);
-  const out: { image?: string; video?: string } = {};
-  if (video) out.video = video;
-  else if (image) out.image = image;
-  if (!out.video && !out.image) return undefined;
-  return out;
+  const video = song.bgVideo ? await resolveCoverUrl(song.bgVideo) : '';
+  if (video) return { video };
+  const image = song.bgImage ? await resolveCoverUrl(song.bgImage) : '';
+  if (image) return { image };
+  return undefined;
 }
 
 /**
@@ -405,7 +412,7 @@ function resolveRef(url?: string): string {
   if (!url) return '';
   if (url.startsWith('idb://')) {
     const id = url.slice('idb://'.length);
-    return getCachedIdbUrl(id) || '';
+    return getCachedIdbUrl(id) || url;
   }
   return url;
 }
@@ -440,23 +447,12 @@ function stampSource(nodes: BeatmapItem[], source: BeatmapItem['source']): Beatm
   );
 }
 
-function collectLocalRefs(albums: AlbumItem[]): string[] {
+function collectLocalCoverRefs(albums: AlbumItem[]): string[] {
   const refs: string[] = [];
   const walk = (n: BeatmapItem) => {
     if (n.cover?.startsWith('idb://')) refs.push(n.cover);
     if (n.type === 'album') {
       n.songs.forEach(walk);
-    } else {
-      if (n.audio?.startsWith('idb://')) refs.push(n.audio);
-      if (n.bgImage?.startsWith('idb://')) refs.push(n.bgImage);
-      if (n.bgVideo?.startsWith('idb://')) refs.push(n.bgVideo);
-      if (n.storyboard?.startsWith('idb://')) refs.push(n.storyboard);
-      Object.values(n.assets ?? {}).forEach((ref) => {
-        if (ref?.startsWith('idb://')) refs.push(ref);
-      });
-      n.difficulties.forEach((d) => {
-        if (d.chartFile?.startsWith('idb://')) refs.push(d.chartFile);
-      });
     }
   };
   albums.forEach(walk);
@@ -501,14 +497,21 @@ export function findItemById(nodes: BeatmapItem[], id: string): BeatmapItem | nu
 }
 
 let manifestCache: { key: string; value: BeatmapsManifest } | null = null;
+let localManifestCache: { version: number; value: BeatmapsManifest } | null = null;
 
 // 在线清单会话级缓存：避免每次从游戏/编辑器返回选曲界面时都重新 fetch 在线谱面
 // （服务器连不上时还会白等一个超时周期）。仅刷新网页（模块重载）或切换服务器
 // （id 变化）才会重新同步；invalidateManifestCache 亦清空它。
 let onlineManifestCache: { key: string; items: BeatmapItem[] } | null = null;
 
+export function invalidateLocalManifestCache() {
+  manifestCache = null;
+  localManifestCache = null;
+}
+
 export function invalidateManifestCache() {
   manifestCache = null;
+  localManifestCache = null;
   onlineManifestCache = null;
 }
 
@@ -522,15 +525,21 @@ export function hasOnlineManifestCache(serverId: string | null | undefined): boo
  * 让游戏进入不被"加载在线谱面"阻塞；在线段随后异步合并（见 assembleOnlineManifest）。
  */
 export async function assembleLocalManifest(): Promise<BeatmapsManifest> {
+  const version = getLibraryVersion();
+  if (localManifestCache && localManifestCache.version === version) {
+    return localManifestCache.value;
+  }
   const builtin = buildBuiltinAlbum();
   const builtinItems: BeatmapItem[] = stampSource([{ ...builtin }], 'builtin');
 
   const localRaw = (await getLibrary()) as AlbumItem[];
-  const refs = collectLocalRefs(localRaw);
+  const refs = collectLocalCoverRefs(localRaw);
   await preloadIdbUrls(refs);
   const localItems: BeatmapItem[] = localRaw.map((a) => stampSource([resolveAlbum(a)], 'local')[0]);
 
-  return { version: 1, items: [...builtinItems, ...localItems] };
+  const value: BeatmapsManifest = { version: 1, items: [...builtinItems, ...localItems] };
+  localManifestCache = { version, value };
+  return value;
 }
 
 /**

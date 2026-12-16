@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ChevronRight,
   Database,
+  FileArchive,
   FileText,
   FileWarning,
   FolderOpen,
@@ -20,6 +21,7 @@ import {
   clearEditorAutosave,
   deleteSelectedLibraryItems,
   estimateReclaimBytes,
+  exportSelectedLibraryItems,
   formatBytes,
   scanStorageUsage,
   type StorageAlbumNode,
@@ -29,8 +31,9 @@ import {
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface StorageSettingsProps {
-  selectedSkinId: string | null;
-  onSelectSkin: (id: string | null) => void;
+  /** 已启用皮肤 id 列表（清空自定义皮肤时要把被删掉的 id 一并剔除）。 */
+  enabledSkinIds: readonly string[];
+  onEnabledSkinIdsChange: (ids: string[]) => void;
 }
 
 type ConfirmState =
@@ -46,11 +49,12 @@ function collectAlbumSubtreeIds(album: StorageAlbumNode, albumIds: string[], son
   for (const sub of album.subAlbums) collectAlbumSubtreeIds(sub, albumIds, songIds);
 }
 
-export const StorageSettings: React.FC<StorageSettingsProps> = ({ selectedSkinId, onSelectSkin }) => {
+export const StorageSettings: React.FC<StorageSettingsProps> = ({ enabledSkinIds, onEnabledSkinIdsChange }) => {
   const { t } = useI18n();
   const [overview, setOverview] = useState<StorageOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [selectedAlbums, setSelectedAlbums] = useState<Set<string>>(() => new Set());
   const [selectedSongs, setSelectedSongs] = useState<Set<string>>(() => new Set());
@@ -181,6 +185,27 @@ export const StorageSettings: React.FC<StorageSettingsProps> = ({ selectedSkinId
     });
   };
 
+  const handleExportSelected = async () => {
+    if (busy || exporting || selectedCount === 0) return;
+    setBusy(true);
+    setExporting(true);
+    setFeedback(null);
+    try {
+      const { built, name } = await exportSelectedLibraryItems(selectedAlbums, selectedSongs);
+      setFeedback(
+        built.skipped.length
+          ? t('songcard.exportZipPartial', { name })
+          : t('songcard.exportZipDone', { name, n: built.fileCount }),
+      );
+    } catch (err) {
+      console.error('导出选中项 zip 失败', err);
+      setFeedback(t('songcard.exportZipFailed'));
+    } finally {
+      setExporting(false);
+      setBusy(false);
+    }
+  };
+
   const runConfirmAction = async (choice: string) => {
     const target = confirmState;
     setConfirmState(null);
@@ -209,8 +234,9 @@ export const StorageSettings: React.FC<StorageSettingsProps> = ({ selectedSkinId
         );
       } else if (target.kind === 'skins') {
         const res = await clearAllCustomSkins();
-        if (selectedSkinId && res.deletedIds.includes(selectedSkinId)) {
-          onSelectSkin(null);
+        const remaining = enabledSkinIds.filter((id) => !res.deletedIds.includes(id));
+        if (remaining.length !== enabledSkinIds.length) {
+          onEnabledSkinIdsChange(remaining);
         }
         setFeedback(
           t('settings.storage.reclaimedMsg', {
@@ -431,6 +457,15 @@ export const StorageSettings: React.FC<StorageSettingsProps> = ({ selectedSkinId
               </button>
               <button
                 type="button"
+                disabled={busy || exporting || selectedCount === 0}
+                onClick={() => void handleExportSelected()}
+                className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-cyan-500/15 border border-cyan-400/40 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition"
+              >
+                <FileArchive size={13} />
+                {exporting ? t('fab.exportingZip') : t('songcard.exportZip')}
+              </button>
+              <button
+                type="button"
                 disabled={busy || selectedCount === 0}
                 onClick={() =>
                   setConfirmState({
@@ -442,12 +477,7 @@ export const StorageSettings: React.FC<StorageSettingsProps> = ({ selectedSkinId
                 className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-red-500/15 border border-red-400/40 text-xs font-bold text-red-200 hover:bg-red-500/25 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition"
               >
                 <Trash2 size={13} />
-                {selectedCount > 0
-                  ? t('settings.storage.deleteSelected', {
-                      count: selectedCount,
-                      size: formatBytes(estimatedReclaim),
-                    })
-                  : t('settings.storage.deleteBtn')}
+                {t('settings.storage.deleteBtn')}
               </button>
             </div>
           )}

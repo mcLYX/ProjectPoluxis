@@ -14,11 +14,27 @@ import {
 } from '../../utils/editorCoords';
 import { shouldDeselectOnRightClick } from '../../utils/editorPointer';
 import { createQuickCreateController, type QCTrack, type QuickCreateDelta } from '../../systems/quickCreate';
-import { selectionStore } from '../../selectionStore';
-import { playheadStore } from '../../playheadStore';
-import { timePlaneStore } from '../../timePlaneStore';
-import { liveDragStore } from '../../liveDragStore';
-import { PLANE_HALF_X, PLANE_HALF_Y, type EditorToolKind } from './typesAndPools';
+import { selectionStore } from '../../stores/selectionStore';
+import { playheadStore } from '../../stores/playheadStore';
+import { timePlaneStore } from '../../stores/timePlaneStore';
+import { liveDragStore } from '../../stores/liveDragStore';
+import { applyJudgeOffset } from '../../stores/judgeOffsetStore';
+import {
+  eventToChartTime,
+  observeInputEventTimeStamp,
+  isStaleInputEventTimeStamp,
+} from '../../shared/inputTimeline';
+import {
+  installInputDebugGlobalEvents,
+  isInputDebugEnabled,
+  logInputDebug,
+} from '../../utils/inputDebug';
+import {
+  isDepthInPickRange,
+  pickPerspectiveNote,
+  resolveEditorViewportTarget,
+} from '../../systems/editorViewportLogic';
+import type { EditorToolKind } from './typesAndPools';
 
 export interface InputAndEditor2DDeps {
   getProps: () => {
@@ -43,12 +59,14 @@ export interface InputAndEditor2DDeps {
 
   screenToWorld: (sx: number, sy: number) => { x: number; y: number };
   worldAtDepth: (wx: number, wy: number, nz: number) => { x: number; y: number };
+  getCameraZ: () => number;
   noteDepth2D: (n: PreparedNote, timeSec: number) => number;
   layerIdxOf2D: (n: object) => number;
   offOf2D: (n: object) => LayerOffset;
   layerOffAtIdx2D: (idx: number, t: number) => LayerOffset;
-  handleTapInput: (sx: number, sy: number, pid: string, type: string) => void;
+  handleTapInput: (sx: number, sy: number, pid: string, type: string, eventTimeStamp?: number) => void;
   handleReleaseInput: (pid: string) => void;
+  recordMoveSample: (sx: number, sy: number, pid: string, down: boolean, active: boolean, timeStamp?: number) => void;
 }
 
 export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
@@ -67,6 +85,7 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
     layerOffAtIdx2D,
     handleTapInput,
     handleReleaseInput,
+    recordMoveSample,
   } = deps;
 
   let editorDragging = false;
@@ -130,57 +149,31 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
     },
   });
 
-  function hitTestEditorNote(wx: number, wy: number, placeBeat?: number | null): string | null {
+  function hitTestEditorNote(wx: number, wy: number, placeBeat: number | null = null): string | null {
     const { chart, notes } = getChartAndNotes();
     if (!chart) return null;
     const md = chart.metadata;
     const curBeat = secondsToBeatMultiBpm(editorCurTime(), md.bpm, md.offset || 0, md.bpmlist);
-    let bestId: string | null = null;
-    let bestDist = Infinity;
-    for (const n of notes) {
-      const off = offOf2D(n);
-      const scr = { x: 0, y: 0 };
-      applyLayerTransform(n.x, n.y, off, scr);
-      const cands =
-        n.type === 'slide'
-          ? [
-              { id: n.id, x: scr.x, y: scr.y, beat: n.beat, timeSec: n.timeSec, r: 0.7 },
-              ...(n.resolvedNodes ?? []).map((sn, i) => {
-                const sScr = { x: 0, y: 0 };
-                applyLayerTransform(sn.x, sn.y, off, sScr);
-                return {
-                  id: `${n.id}#${i + 1}`,
-                  x: sScr.x,
-                  y: sScr.y,
-                  beat: sn.beat,
-                  timeSec: sn.timeSec,
-                  r: 0.7,
-                };
-              }),
-            ]
-          : [
-              {
-                id: n.id,
-                x: scr.x,
-                y: scr.y,
-                beat: n.beat,
-                timeSec: n.timeSec,
-                r: n.type === 'tap' ? 0.85 : 0.65,
-              },
-            ];
-      for (const c of cands) {
-        if (placeBeat != null) {
-          if (Math.abs(normalizePlaceBeat(c.beat) - placeBeat) > 1e-9) continue;
-        } else if (c.beat < curBeat - 0.1 || c.beat > curBeat + 0.5) continue;
-        const at = worldAtDepth(wx, wy, noteDepth2D(n, c.timeSec));
-        const d = Math.hypot(at.x - c.x, at.y - c.y);
-        if (d < c.r && d < bestDist) {
-          bestId = c.id;
-          bestDist = d;
-        }
-      }
-    }
-    return bestId;
+    const camZ = deps.getCameraZ();
+    const tmpPos = { x: 0, y: 0 };
+    return pickPerspectiveNote({
+      notes,
+      curBeat,
+      px: wx,
+      py: wy,
+      placeBeat,
+      getEffectivePos: (n) => {
+        applyLayerTransform(n.x, n.y, offOf2D(n), tmpPos);
+        return { x: tmpPos.x, y: tmpPos.y };
+      },
+      getChildEffectivePos: (n, sx, sy) => {
+        applyLayerTransform(sx, sy, offOf2D(n), tmpPos);
+        return { x: tmpPos.x, y: tmpPos.y };
+      },
+      noteDepthAt: noteDepth2D,
+      pointerAtDepth: (px, py, planeZ) => worldAtDepth(px, py, planeZ),
+      isDepthInRange: (planeZ) => isDepthInPickRange(planeZ, camZ),
+    });
   }
 
   function handleEditorDown(sx: number, sy: number, pid: string): void {
@@ -193,28 +186,23 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
     }
     const placing = tool === 'place-tap' || tool === 'place-touch' || tool === 'place-slide';
     const tp = timePlaneStore.getSnapshot();
-    const tpActive = tp.enabled;
-    if (tpActive && tp.beat === null) {
+    const playheadBeat = normalizePlaceBeat(playheadStore.getSnapshot().beat);
+    const { shouldClearSelectionOnly, inPlane, targetBeat, placeBeat } =
+      resolveEditorViewportTarget({
+        tpEnabled: tp.enabled,
+        tpBeat: tp.beat,
+        tpPlaneZ: tp.planeZ,
+        tool,
+        playheadBeat,
+        pointerAtPlane: (z) => worldAtDepth(w.x, w.y, z),
+      });
+    if (shouldClearSelectionOnly) {
       editorMultiDragUnits = null;
       editorMultiDragGrabId = null;
       editorMultiDragPositions = null;
       editorDragging = false;
       return;
     }
-    const playheadBeat = normalizePlaceBeat(playheadStore.getSnapshot().beat);
-    let inPlane = false;
-    if (tpActive && tp.beat !== null) {
-      const expired = normalizePlaceBeat(tp.beat) < playheadBeat - 1e-6;
-      const at = expired ? { x: NaN, y: NaN } : worldAtDepth(w.x, w.y, tp.planeZ);
-      inPlane =
-        Number.isFinite(at.x) &&
-        Number.isFinite(at.y) &&
-        Math.abs(at.x) <= PLANE_HALF_X &&
-        Math.abs(at.y) <= PLANE_HALF_Y;
-    }
-    const planeBeat = tp.beat !== null ? normalizePlaceBeat(tp.beat) : null;
-    const targetBeat = inPlane && planeBeat !== null ? Math.max(planeBeat, playheadBeat) : playheadBeat;
-    const placeBeat = placing ? targetBeat : inPlane ? planeBeat : null;
     let id = hitTestEditorNote(w.x, w.y, placeBeat);
     if (!id && !placing && inPlane) id = hitTestEditorNote(w.x, w.y, null);
     const selIds = selectionStore.getSnapshot().ids;
@@ -266,6 +254,7 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
   }
 
   function bindInput(el: HTMLCanvasElement): () => void {
+    installInputDebugGlobalEvents();
     const removers: Array<() => void> = [];
     const add = (
       target: EventTarget,
@@ -293,18 +282,39 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
     el.style.userSelect = 'none';
     el.style.webkitUserSelect = 'none';
     (el.style as CSSStyleDeclaration & { webkitTouchCallout?: string }).webkitTouchCallout = 'none';
+    const stopInGameplay = (e: Event): void => {
+      const pr = getProps();
+      if (!pr.isEditorMode && pr.isPlaying) e.stopPropagation();
+    };
     add(
       el,
       'touchstart',
       (e) => {
+        observeInputEventTimeStamp(e.timeStamp);
+        if (isInputDebugEnabled()) {
+          const te = e as TouchEvent;
+          logInputDebug('2d-container-touchstart', {
+            playing: getProps().isPlaying,
+            editor: !!getProps().isEditorMode,
+            changed: te.changedTouches.length,
+            touches: te.touches.length,
+          });
+        }
         e.preventDefault();
+        stopInGameplay(e);
       },
       { passive: false },
     );
+    add(el, 'touchmove', stopInGameplay, { passive: true });
+    add(el, 'touchend', stopInGameplay, { passive: true });
+    add(el, 'touchcancel', stopInGameplay, { passive: true });
 
+    const _offsetTmp = { x: 0, y: 0 };
     const offset = (e: PointerEvent | MouseEvent): { x: number; y: number } => {
       const r = rect();
-      return { x: e.clientX - r.left, y: e.clientY - r.top };
+      _offsetTmp.x = e.clientX - r.left;
+      _offsetTmp.y = e.clientY - r.top;
+      return _offsetTmp;
     };
     const trackTpPointer = (sx: number, sy: number): void => {
       if (!getProps().isEditorMode) return;
@@ -328,9 +338,41 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
     };
 
     if (window.PointerEvent) {
-      add(el, 'pointerdown', (e) => {
-        const ev = e as PointerEvent;
+      add(
+        el,
+        'pointerdown',
+        (e) => {
+          stopInGameplay(e);
+          const ev = e as PointerEvent;
         const pr = getProps();
+        observeInputEventTimeStamp(ev.timeStamp);
+        if (isInputDebugEnabled()) {
+          const cached = cachedRect;
+          const live = el.getBoundingClientRect();
+          const raw = globalAudio.getCurrentTime();
+          const chartTime = eventToChartTime(
+            ev.timeStamp,
+            performance.now(),
+            raw,
+            globalAudio.getPlaybackRate(),
+          );
+          logInputDebug('2d-container-pointerdown', {
+            pointerId: ev.pointerId,
+            pointerType: ev.pointerType,
+            isPrimary: ev.isPrimary,
+            clientX: ev.clientX,
+            clientY: ev.clientY,
+            rawChartTime: raw,
+            eventChartTime: chartTime,
+            judgeTime: applyJudgeOffset(chartTime),
+            staleTimeStamp: isStaleInputEventTimeStamp(ev.timeStamp),
+            playing: pr.isPlaying,
+            editor: !!pr.isEditorMode,
+            rectDrift: cached
+              ? { left: live.left - cached.left, top: live.top - cached.top, width: live.width - cached.width, height: live.height - cached.height }
+              : null,
+          });
+        }
         if (shouldDeselectOnRightClick(ev.button, !!pr.isEditorMode, pr.activeEditorTool)) {
           if (ev.preventDefault) ev.preventDefault();
           const tpR = timePlaneStore.getSnapshot();
@@ -349,7 +391,7 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
         } catch {
           /* ignore */
         }
-        handleTapInput(p.x, p.y, String(ev.pointerId), ev.pointerType || 'mouse');
+        handleTapInput(p.x, p.y, String(ev.pointerId), ev.pointerType || 'mouse', ev.timeStamp);
         pendingMoves[String(ev.pointerId)] = {
           sx: p.x,
           sy: p.y,
@@ -357,13 +399,17 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
           active: true,
           type: ev.pointerType || 'mouse',
         };
-      });
+      }, { passive: false });
       add(el, 'contextmenu', (e) => {
         const ev = e as MouseEvent;
         if (ev.preventDefault) ev.preventDefault();
       });
-      add(el, 'pointermove', (e) => {
-        const ev = e as PointerEvent;
+      add(
+        el,
+        'pointermove',
+        (e) => {
+          stopInGameplay(e);
+          const ev = e as PointerEvent;
         const p = offset(ev);
         trackTpPointer(p.x, p.y);
         const pr = getProps();
@@ -422,7 +468,9 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
             });
             for (const u of shifted) {
               liveMoveResolvedNote2D(u.id, u.x, u.y);
-              liveDragStore.set({ id: u.id, x: u.x, y: u.y });
+              if (u.id === editorMultiDragGrabId) {
+                liveDragStore.set({ id: u.id, x: u.x, y: u.y });
+              }
             }
             editorMultiDragPositions = shifted;
           } else {
@@ -438,18 +486,29 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
         if (prev) {
           prev.sx = p.x;
           prev.sy = p.y;
+          recordMoveSample(p.x, p.y, String(ev.pointerId), prev.down, prev.active, ev.timeStamp);
         } else {
           const type = ev.pointerType || 'mouse';
+          const active = type === 'mouse';
           pendingMoves[String(ev.pointerId)] = {
             sx: p.x,
             sy: p.y,
             down: false,
-            active: type === 'mouse',
+            active,
             type,
           };
+          recordMoveSample(p.x, p.y, String(ev.pointerId), false, active, ev.timeStamp);
         }
-      });
-      const release = (pid: number): void => {
+      }, { passive: true });
+      const release = (pid: number, eventTimeStamp?: number): void => {
+        observeInputEventTimeStamp(eventTimeStamp);
+        if (isInputDebugEnabled()) {
+          logInputDebug('2d-release', {
+            pointerId: pid,
+            rawChartTime: globalAudio.getCurrentTime(),
+            playing: getProps().isPlaying,
+          });
+        }
         try {
           el.releasePointerCapture(pid);
         } catch {
@@ -480,24 +539,54 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
         delete pendingMoves[String(pid)];
         handleReleaseInput(String(pid));
       };
-      add(el, 'pointerup', (e) => {
-        const pid = (e as PointerEvent).pointerId;
-        const qcTrack = qcTracks[String(pid)];
-        if (qcTrack) {
-          const last = qcTrack.trajectory[qcTrack.trajectory.length - 1];
-          if (last) qc.pushSample(qcTrack, editorCurTime(), editorCurBeat(), last.x, last.y);
-          qc.up(qcTrack);
-          delete qcTracks[String(pid)];
-        }
-        commitTimePlaneSelection();
-        release(pid);
-      });
-      add(el, 'pointercancel', (e) => release((e as PointerEvent).pointerId));
-      add(el, 'pointerleave', (e) => {
-        const pid = (e as PointerEvent).pointerId;
-        if (editorDragPid === String(pid)) return;
-        release(pid);
-      });
+      add(
+        el,
+        'pointerup',
+        (e) => {
+          stopInGameplay(e);
+          const pid = (e as PointerEvent).pointerId;
+          const qcTrack = qcTracks[String(pid)];
+          if (qcTrack) {
+            const last = qcTrack.trajectory[qcTrack.trajectory.length - 1];
+            if (last) qc.pushSample(qcTrack, editorCurTime(), editorCurBeat(), last.x, last.y);
+            qc.up(qcTrack);
+            delete qcTracks[String(pid)];
+          }
+          commitTimePlaneSelection();
+          release(pid, (e as PointerEvent).timeStamp);
+        },
+        { passive: true },
+      );
+      add(
+        el,
+        'pointercancel',
+        (e) => {
+          stopInGameplay(e);
+          release((e as PointerEvent).pointerId, (e as PointerEvent).timeStamp);
+        },
+        { passive: true },
+      );
+      add(el, 'pointerover', stopInGameplay, { passive: true });
+      add(el, 'pointerout', stopInGameplay, { passive: true });
+      add(el, 'gotpointercapture', stopInGameplay, { passive: true });
+      add(el, 'lostpointercapture', stopInGameplay, { passive: true });
+      add(
+        el,
+        'pointerleave',
+        (e) => {
+          const pid = (e as PointerEvent).pointerId;
+          if (isInputDebugEnabled() && (e as PointerEvent).pointerType !== 'mouse') {
+            logInputDebug('2d-pointerleave-ignored?', {
+              pointerId: pid,
+              pointerType: (e as PointerEvent).pointerType,
+              editorDragPid,
+            });
+          }
+          if (editorDragPid === String(pid)) return;
+          release(pid, (e as PointerEvent).timeStamp);
+        },
+        { passive: true },
+      );
       return () => removers.forEach((r) => r());
     }
 
@@ -508,7 +597,7 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
         const t = ev.changedTouches[i];
         const r = rect();
         trackTpPointer(t.clientX - r.left, t.clientY - r.top);
-        handleTapInput(t.clientX - r.left, t.clientY - r.top, String(t.identifier), 'touch');
+        handleTapInput(t.clientX - r.left, t.clientY - r.top, String(t.identifier), 'touch', ev.timeStamp);
       }
     });
     add(el, 'touchmove', (e) => {
@@ -525,6 +614,7 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
           active: true,
           type: 'touch',
         };
+        recordMoveSample(t.clientX - r.left, t.clientY - r.top, String(t.identifier), true, true, ev.timeStamp);
       }
     });
     add(el, 'touchend', (e) => {
@@ -546,7 +636,7 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
       const ev = e as MouseEvent;
       const r = rect();
       trackTpPointer(ev.clientX - r.left, ev.clientY - r.top);
-      handleTapInput(ev.clientX - r.left, ev.clientY - r.top, 'mouse', 'mouse');
+      handleTapInput(ev.clientX - r.left, ev.clientY - r.top, 'mouse', 'mouse', ev.timeStamp);
     });
     add(el, 'mousemove', (e) => {
       const ev = e as MouseEvent;
@@ -559,6 +649,7 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
         active: true,
         type: 'mouse',
       };
+      recordMoveSample(ev.clientX - r.left, ev.clientY - r.top, 'mouse', false, true, ev.timeStamp);
     });
     add(el, 'mouseleave', () => handleReleaseInput('mouse'));
     add(document, 'mouseup', () => handleReleaseInput('mouse'));

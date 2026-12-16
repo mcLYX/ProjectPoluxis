@@ -1,35 +1,8 @@
-import { useSyncExternalStore } from 'react';
 import type { ChartData, NoteData, NoteType } from '../types/game';
 import { beatToSecondsMultiBpm } from './beatTime';
-import { safeStorage } from './storage';
 
-const STORAGE_KEY = 'poluxis_use_answer_sound';
-
-let answerSoundEnabled = safeStorage.getItem(STORAGE_KEY) === '1';
-const listeners = new Set<() => void>();
-
-export function isAnswerSoundEnabled(): boolean {
-  return answerSoundEnabled;
-}
-
-export function setAnswerSoundEnabled(enabled: boolean): void {
-  if (answerSoundEnabled === enabled) return;
-  answerSoundEnabled = enabled;
-  safeStorage.setItem(STORAGE_KEY, enabled ? '1' : '0');
-  listeners.forEach((cb) => cb());
-}
-
-export function useAnswerSound(): boolean {
-  return useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => {
-        listeners.delete(cb);
-      };
-    },
-    () => answerSoundEnabled,
-  );
-}
+// 开关状态已迁入 stores/answerSoundStore，此处保留再导出以兼容既有导入路径。
+export { isAnswerSoundEnabled, setAnswerSoundEnabled, useAnswerSound } from '../stores/answerSoundStore';
 
 export interface AnswerSoundEvent {
   timeSec: number;

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { usePlatform } from '../platform/PlatformContext';
 import { getPlatform } from '../platform';
-import { useI18n } from '../i18n';
+import { getTranslation, useI18n } from '../i18n';
 import { checkTextSafe } from '../utils/textSafety';
 
 /** 文本审核失败时由 App 统一弹 toast，输入组件不关心宿主 UI。 */
@@ -35,7 +35,7 @@ export async function safePrompt(
   if (raw === null) return null;
   const result = await checkTextSafe(await getPlatform(), raw, scene, label);
   if (!result.safe) {
-    reportTextSafetyError(result.reason ?? '内容安全审核未通过，请修改后重试');
+    reportTextSafetyError(result.reason ?? getTranslation('textSafety.fallbackReason'));
     return null;
   }
   return raw;
@@ -121,6 +121,7 @@ export const SafeTextInput: React.FC<SafeInputProps> = ({
       onBlur={(e) => { focusedRef.current = false; trackAudit(commit()); onBlur?.(e); }}
       onKeyDown={(e) => {
         if (e.key === 'Enter') {
+          if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
           e.preventDefault();
           trackAudit(commit());
           onEnter?.();

@@ -8,7 +8,7 @@ import {
   type FlipMod,
   type GoalMod,
   type JudgeMod,
-} from '../modsStore';
+} from '../stores/modsStore';
 
 type ActivePopover = 'flip' | 'speed' | 'goal' | 'judge' | null;
 
