@@ -414,7 +414,13 @@
     .hud-chart-info .ci-title { color: #e2e8f0; font-weight: 700; font-size: 13px; }
     /* Progress bar (bottom) — mirrors full version's TimingBar */
     .hud-progress { position: absolute; bottom: 0; left: 0; right: 0; height: 4px; background: rgba(15, 23, 42, 0.6); }
-    .hud-progress-fill { height: 100%; background: #06b6d4; width: 0%; }
+    .hud-progress-fill {
+      height: 100%; width: 100%; background: #06b6d4;
+      -webkit-transform-origin: left center; transform-origin: left center;
+      -webkit-transform: scaleX(0); transform: scaleX(0);
+      -webkit-transition: -webkit-transform 80ms linear; transition: transform 80ms linear;
+      will-change: transform;
+    }
 
     /* Result — 版式对齐完整版。全部用 inline-block / float，不依赖 flexbox
      * （Android 2.3 只有 2009 版 box 模型）；整层可纵向滚动。 */

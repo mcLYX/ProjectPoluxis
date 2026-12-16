@@ -893,7 +893,10 @@
   };
 
   LiteAudio.prototype.synthesizeHtml5HitSound = function (type, callback) {
-    var pcm = buildHitPcm(type);
+    /* 老浏览器可能缺 Int16Array / DataView / Blob：直接静音，不能抛错中断开游。 */
+    if (!legacyCanMakeBlobAudio()) { callback(null); return; }
+    var pcm;
+    try { pcm = buildHitPcm(type); } catch (e0) { callback(null); return; }
     var finish = function (blob) {
       if (!blob) { callback(null); return; }
       blobToDataUrl(blob, callback);

@@ -53,6 +53,8 @@ interface Editor2DCanvasProps {
   onMoveNotes: (positions: Array<{ id: string; x: number; y: number; beat: number }>) => void;
   preview?: boolean;
   showWaveform?: boolean;
+  appFrameTickRef?: React.RefObject<(() => void) | null>;
+  threeLoopActiveRef?: React.MutableRefObject<boolean>;
 }
 
 export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = memo(({
@@ -75,6 +77,8 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = memo(({
   onMoveNotes,
   preview = false,
   showWaveform = false,
+  appFrameTickRef,
+  threeLoopActiveRef,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -229,9 +233,14 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = memo(({
     const unsubSel = selectionStore.subscribe(() => {
       dirtyRef.current = true;
     });
+    /* 2D 编辑视图会停掉底层 GameCanvas/GameCanvas2D 的 loop（viewportActive=false），
+     * 此时由 Editor2DCanvas 自己驱动 App 帧回调，保证 playheadStore / 拍数实时更新。 */
+    if (threeLoopActiveRef) threeLoopActiveRef.current = true;
 
     const draw = (nowMs: number) => {
       raf = requestAnimationFrame(draw);
+      /* preview=true 时底层 3D/2D 视口仍在跑并负责驱动 App tick，避免重复调用。 */
+      if (!previewRef.current) appFrameTickRef?.current?.();
       const active = isPlayingRef.current || dragRef.current != null;
       if (!active && !dirtyRef.current) return;
       if (!frameGate(nowMs, qualityStore.getSnapshot().maxFps)) return;
@@ -268,8 +277,9 @@ export const Editor2DCanvas: React.FC<Editor2DCanvasProps> = memo(({
       unsubSel();
       window.removeEventListener('scroll', updateWrapRect, { capture: true });
       liveDragStore.clear();
+      if (threeLoopActiveRef) threeLoopActiveRef.current = false;
     };
-  }, [worldToPixel, offAt]);
+  }, [worldToPixel, offAt, appFrameTickRef, threeLoopActiveRef]);
 
   const { onPointerDown, onPointerMove, onPointerUp } = useEditor2DPointer({
     wrapRef,

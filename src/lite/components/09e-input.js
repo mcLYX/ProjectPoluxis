@@ -6,14 +6,16 @@
    * For tap/touch: nearest unjudged note within (HIT_WINDOW_MS, hitRadius).
    * For slide: once a pointer enters a slide's head zone, it "owns" that slide
    * and subsequent nodes are judged by proximity along the drag path. */
+  var _worldTmp = { x: 0, y: 0 };
+  var _lpTmp = { x: 0, y: 0 };
+  var _offsetTmp = { x: 0, y: 0 };
   function screenToWorld(sx, sy) {
     var depth = view.cd;
     var ndcX = (2 * sx / view.w) - 1;
     var ndcY = 1 - (2 * sy / view.h);
-    return {
-      x: ndcX * TAN_HALF_FOV * view.aspect * depth,
-      y: ndcY * TAN_HALF_FOV * depth + CAMERA_AXIS_Y
-    };
+    _worldTmp.x = ndcX * TAN_HALF_FOV * view.aspect * depth;
+    _worldTmp.y = ndcY * TAN_HALF_FOV * depth + CAMERA_AXIS_Y;
+    return _worldTmp;
   }
   /* `type` is 'mouse'/'touch'/'pen'. For mouse, active=true always (hover works
    * for touch notes); for touch/pen, active = down (must be pressed). This
@@ -42,9 +44,8 @@
      * （与完整版及本文件 touch/slide 的落位口径一致）——漏掉会让命中的环出现在 base 处，
      * 与渲染中的音符（base+offset）错位。 */
     var lo = landingOffOfLite(dec.note);
-    var _lp = { x: 0, y: 0 };
-    applyLayerTransform(dec.note.x, dec.note.y, lo, _lp);
-    audio.playHitSound('tap'); spawnBurst(_lp.x, _lp.y, dec.judgement, 'tap', (dec.note.angle || 0) + lo.angle);
+    applyLayerTransform(dec.note.x, dec.note.y, lo, _lpTmp);
+    audio.playHitSound('tap'); spawnBurst(_lpTmp.x, _lpTmp.y, dec.judgement, 'tap', (dec.note.angle || 0) + lo.angle);
   }
   function handleMoveInput(sx, sy, pid, type, eventTimeStamp) {
     if (game.state !== STATE.PLAYING) return;
@@ -66,16 +67,24 @@
    * with one event per hardware touch sample per finger. pointermove writes
    * only the latest position here; flushPointerMoves() applies them once per
    * rAF frame before render(). Render reads pointer state once per frame, so
-   * coalescing loses no precision. Used only by the PointerEvent path. */
+   * coalescing loses no precision. Legacy mouse fallback also uses this buffer:
+   * old Safari dispatches very high-frequency mousemove; doing screenToWorld /
+   * timeline work per event starves rAF and freezes the game until the mouse
+   * stops. `record` marks buffers that should add one timeline sample per flush. */
   var pendingMoves = {};
   function flushPointerMoves() {
     for (var pid in pendingMoves) {
+      if (!pendingMoves.hasOwnProperty(pid)) continue;
       var pm = pendingMoves[pid];
       /* Convert screen→world ONCE per frame per pointer (not per event). */
       var w = screenToWorld(pm.sx, pm.sy);
       var ex = game.pointers[pid];
       if (ex) { ex.x = w.x; ex.y = w.y; ex.down = pm.down; ex.active = pm.active; ex.type = pm.type; }
       else game.pointers[pid] = { x: w.x, y: w.y, down: pm.down, active: pm.active, type: pm.type };
+      if (pm.record && pm.fresh && game.state === STATE.PLAYING) {
+        recordPointerSample(litePointerTimeline, pid, w.x, w.y, pm.down, pm.active, getLiveInputTime(pm.ts));
+        pm.fresh = false;
+      }
     }
   }
 
@@ -117,11 +126,23 @@
       return cachedRect;
     }
     function invalidateRect() { cachedRect = null; }
-    window.addEventListener('resize', invalidateRect);
-    window.addEventListener('scroll', invalidateRect, true);
-    window.addEventListener('orientationchange', invalidateRect);
-    function offset(e) { var r = rect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
-    function touchOffset(t) { var r = rect(); return { x: t.clientX - r.left, y: t.clientY - r.top }; }
+    var _supportsPassive = false;
+    try {
+      if (Object.defineProperty) {
+        var _po = Object.defineProperty({}, 'passive', {
+          get: function () { _supportsPassive = true; return true; }
+        });
+        window.addEventListener('testpassive', function () {}, _po);
+        window.removeEventListener('testpassive', function () {}, _po);
+      }
+    } catch (err) {}
+    var _passiveOpt = _supportsPassive ? { passive: true } : false;
+    var _passiveCaptureOpt = _supportsPassive ? { capture: true, passive: true } : true;
+    window.addEventListener('resize', invalidateRect, _passiveOpt);
+    window.addEventListener('scroll', invalidateRect, _passiveCaptureOpt);
+    window.addEventListener('orientationchange', invalidateRect, _passiveOpt);
+    function offset(e) { var r = rect(); _offsetTmp.x = e.clientX - r.left; _offsetTmp.y = e.clientY - r.top; return _offsetTmp; }
+    function touchOffset(t) { var r = rect(); _offsetTmp.x = t.clientX - r.left; _offsetTmp.y = t.clientY - r.top; return _offsetTmp; }
 
     /* iOS: kill the "double-tap and hold" magnifier bubble (loupe).
        Same approach as the full build's 3D canvas (GameCanvas.tsx) — all three
@@ -195,6 +216,7 @@
        * (render reads pointer state once per frame anyway). */
       var onDown = function (e) {
         if (uiHit(e)) return;
+        observeInputEventTimeStamp(e.timeStamp);
         var p = offset(e);
         if (e.preventDefault) e.preventDefault();
         /* setPointerCapture routes ALL subsequent events for this pointer
@@ -221,8 +243,15 @@
         if (e.preventDefault) e.preventDefault();
         return false;
       });
+      /* 老 Safari 可能把按住拖动的 canvas 当成可拖拽对象，双保险禁掉。 */
+      try { canvasEl.setAttribute('draggable', 'false'); } catch (eDragAttr) {}
+      canvasEl.ondragstart = function (e) {
+        if (e && e.preventDefault) e.preventDefault();
+        return false;
+      };
       var onMove = function (e) {
         if (uiHit(e)) return;
+        observeInputEventTimeStamp(e.timeStamp);
         var p = offset(e);
         var prev = pendingMoves[e.pointerId];
         var type = prev ? prev.type : pointerKind(e);
@@ -237,25 +266,30 @@
           recordPointerSample(litePointerTimeline, e.pointerId, w.x, w.y, down, active, getLiveInputTime(e.timeStamp));
         }
       };
-      inputEl.addEventListener(PE.move, onMove, useDocInput);
+      var _peMoveOpt = useDocInput ? true : _passiveOpt;
+      inputEl.addEventListener(PE.move, onMove, _peMoveOpt);
       /* Function *expression*, not a declaration: IE11 strict mode forbids
        * function declarations nested inside a block (SCRIPT1044). */
       var release = function (pid) {
         try { canvasEl[relFn](pid); } catch (err) {}
         delete pendingMoves[pid]; handleReleaseInput(pid);
       };
-      var onUp = function (e) { release(e.pointerId); };
+      var onUp = function (e) {
+        observeInputEventTimeStamp(e.timeStamp);
+        release(e.pointerId);
+      };
       /* up / cancel 不做 uiHit 过滤：即使在按钮上抬起也必须释放，否则指针残留。 */
-      inputEl.addEventListener(PE.up, onUp, useDocInput);
-      inputEl.addEventListener(PE.cancel, onUp, useDocInput);
+      inputEl.addEventListener(PE.up, onUp, _peMoveOpt);
+      inputEl.addEventListener(PE.cancel, onUp, _peMoveOpt);
       /* IE10 不绑 out/leave：多指之间会派发 out，绑了会误删仍按住的触点。 */
-      if (PE.leave) inputEl.addEventListener(PE.leave, onUp, useDocInput);
+      if (PE.leave) inputEl.addEventListener(PE.leave, onUp, _peMoveOpt);
       return;
     }
     /* Touch fallback (old Safari — IE11 uses Pointer Events above). Cached
      * rect still applies, so no per-event reflow here either. */
     canvasEl.addEventListener('touchstart', function (e) {
       e.preventDefault();
+      observeInputEventTimeStamp(e.timeStamp);
       for (var i = 0; i < e.changedTouches.length; i++) {
         var p = touchOffset(e.changedTouches[i]);
         handleTapInput(p.x, p.y, e.changedTouches[i].identifier, 'touch', e.timeStamp);
@@ -263,15 +297,18 @@
     }, false);
     canvasEl.addEventListener('touchmove', function (e) {
       e.preventDefault();
+      observeInputEventTimeStamp(e.timeStamp);
       for (var i = 0; i < e.changedTouches.length; i++) {
         var p = touchOffset(e.changedTouches[i]);
         handleMoveInput(p.x, p.y, e.changedTouches[i].identifier, 'touch', e.timeStamp);
       }
     }, false);
     canvasEl.addEventListener('touchend', function (e) {
+      observeInputEventTimeStamp(e.timeStamp);
       for (var i = 0; i < e.changedTouches.length; i++) handleReleaseInput(e.changedTouches[i].identifier);
     }, false);
     canvasEl.addEventListener('touchcancel', function (e) {
+      observeInputEventTimeStamp(e.timeStamp);
       for (var i = 0; i < e.changedTouches.length; i++) handleReleaseInput(e.changedTouches[i].identifier);
     }, false);
     /* Mouse fallback (no touch at all). Track movement even when not pressing
@@ -282,19 +319,38 @@
     var mouseDown = false;
     var onMouseDown = function (e) {
       if (uiHit(e)) return;
-      /* Old Safari cancels the subsequent click when mousedown is cancelled.
-       * DOM0 document input does not need preventDefault for the game canvas. */
-      if (e.preventDefault && !window._ie9NoPointerEvents) e.preventDefault();
+      /* 游玩画布不需要后续 click；必须阻止 mousedown 默认行为，否则老 Safari
+       * 在按住拖动时会进入原生拖拽/选区循环，期间 rAF/timer 被挂起，画面像定住。 */
+      if (e.preventDefault) e.preventDefault();
       mouseDown = true;
+      /* 丢弃按下前积压的 hover 缓冲，避免 flush 时把 down 覆盖回 false。 */
+      delete pendingMoves.mouse;
       var p = offset(e);
       handleTapInput(p.x, p.y, 'mouse', 'mouse', e.timeStamp);
+      return false;
     };
     var onMouseMove = function (e) {
-      if (uiHit(e)) { handleReleaseInput('mouse'); return; }
+      if (uiHit(e)) { delete pendingMoves.mouse; handleReleaseInput('mouse'); return; }
+      if (game.state !== STATE.PLAYING) { delete pendingMoves.mouse; return; }
       var p = offset(e);
-      handleMoveInput(p.x, p.y, 'mouse', 'mouse', e.timeStamp);
+      var existing = game.pointers.mouse;
+      var down = existing ? existing.down : false;
+      var prev = pendingMoves.mouse;
+      if (prev) {
+        prev.sx = p.x; prev.sy = p.y; prev.down = down; prev.active = true;
+        prev.type = 'mouse'; prev.ts = e.timeStamp; prev.fresh = true;
+      } else {
+        pendingMoves.mouse = {
+          sx: p.x, sy: p.y, down: down, active: true, type: 'mouse',
+          ts: e.timeStamp, record: true, fresh: true
+        };
+      }
     };
-    var onMouseUp = function () { mouseDown = false; handleReleaseInput('mouse'); };
+    var onMouseUp = function () {
+      mouseDown = false;
+      delete pendingMoves.mouse;
+      handleReleaseInput('mouse');
+    };
     if (window._ie9NoPointerEvents) {
       /* Safari 419 has addEventListener but does not fire DOM-Level-2
        * mousemove/mousedown listeners; DOM0 properties do work. Event bubbling

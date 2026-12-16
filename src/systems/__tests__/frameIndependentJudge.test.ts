@@ -3,8 +3,10 @@ import {
   createPointerTimeline,
   eventToChartTime,
   findPointerHitTimeInWindow,
+  observeInputEventTimeStamp,
   prunePointerTimeline,
   recordPointerSample,
+  resetInputTimeStampWatermark,
 } from '../../shared/inputTimeline';
 import { processSlideCore, setBinding } from '../slideJudge';
 import { createTouchJudgeState, processTouchCore, tapJudgeDeps } from '../tapJudge';
@@ -14,11 +16,41 @@ import type { ChartData, JudgementFeedback } from '../../types/game';
 
 describe('frame-rate-independent judgement', () => {
   it('eventToChartTime maps event.timeStamp lag back to exact chart time', () => {
+    resetInputTimeStampWatermark();
     expect(eventToChartTime(950, 1000, 12.0, 1)).toBeCloseTo(11.95, 5);
     expect(eventToChartTime(950, 1000, 12.0, 2)).toBeCloseTo(11.9, 5);
     // Ignores out-of-range or mismatched clock origins
     expect(eventToChartTime(1700000000000, 1000, 12.0, 1)).toBe(12.0);
     expect(eventToChartTime(undefined, 1000, 12.0, 1)).toBe(12.0);
+  });
+
+  it('ignores WebKit stale timestamps reused after a newer touch event', () => {
+    resetInputTimeStampWatermark();
+    expect(eventToChartTime(1000, 1100, 5.0, 1)).toBeCloseTo(4.9, 5);
+    // Lifecycle events with correct timestamps raise the watermark.
+    observeInputEventTimeStamp(1200, 1195);
+    // WebKit reuses the older gesture timestamp for the next pointerdown.
+    expect(eventToChartTime(1000, 1550, 6.0, 1)).toBe(6.0);
+    expect(eventToChartTime(900, 1600, 7.0, 1)).toBe(7.0);
+    // Equal timestamps are legitimate for two fingers in the same touch batch.
+    expect(eventToChartTime(1200, 1210, 8.0, 1)).toBeCloseTo(7.99, 5);
+  });
+
+  it('rejects a gesture timestamp reused long after the first finger batch', () => {
+    resetInputTimeStampWatermark();
+    expect(eventToChartTime(14098, 14115, 3.071, 1)).toBeCloseTo(3.054, 2);
+    expect(eventToChartTime(14098, 14117, 3.072, 1)).toBeCloseTo(3.053, 2);
+    // Same timestamp 449ms later is WebKit's frozen gesture timestamp.
+    expect(eventToChartTime(14098, 14566, 3.502, 1)).toBe(3.502);
+    // Even 50ms reuse must not backdate the judgement time.
+    expect(eventToChartTime(14098, 14170, 3.170, 1)).toBe(3.170);
+  });
+
+  it('bounds observed timestamps so epoch/future values cannot poison the watermark', () => {
+    resetInputTimeStampWatermark();
+    observeInputEventTimeStamp(1700000000000, 1000);
+    observeInputEventTimeStamp(5000, 1000);
+    expect(eventToChartTime(950, 1000, 12.0, 1)).toBeCloseTo(11.95, 5);
   });
 
   it('processTouchCore detects inter-frame pointer sweeps via PointerTimeline during a frame stall', () => {

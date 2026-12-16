@@ -212,7 +212,7 @@ export function createPlayStateController(deps: PlayStateControllerDeps) {
     rebuildEventState(gameTimeRef.current);
   };
 
-  const resetPlayState = () => {
+  const resetPlayState = (startSecOverride?: number) => {
     noteMeshesRef.current.forEach(disposeNoteMeshEntry);
     noteMeshesRef.current.clear();
     slideMeshesRef.current.forEach(disposeSlideMeshSet);
@@ -233,7 +233,10 @@ export function createPlayStateController(deps: PlayStateControllerDeps) {
     touchTrackRef.current.clear();
     slideStateRef.current.clear();
 
-    playStartTimeRef.current = gameTimeRef.current;
+    playStartTimeRef.current =
+      typeof startSecOverride === 'number' && Number.isFinite(startSecOverride) && startSecOverride >= 0
+        ? startSecOverride
+        : gameTimeRef.current;
     if (playStartTimeRef.current > 0) {
       for (const n of resolved) {
         if (n.timeSec < playStartTimeRef.current) judgedNotesRef.current.add(n.id);

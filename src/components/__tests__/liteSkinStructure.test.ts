@@ -13,6 +13,13 @@ const liteAudioSrc = read('src/lite/components/07-audio.js');
 const buildSrc = read('scripts/build-lite.mjs');
 const i18nSrc = read('src/lite/components/01-i18n.js');
 const templateSrc = read('src/lite/index.template.html');
+const liteRendererSrc = read('src/lite/components/08-renderer.js');
+const liteFeedbackSrc = read('src/lite/components/09b-feedback.js');
+const liteInputSrc = read('src/lite/components/09e-input.js');
+const liteRenderLoopSrc = read('src/lite/components/09c-render-loop.js');
+const liteBaseCssSrc = read('src/lite/styles/base.css');
+const full2dSrc = read('src/components/GameCanvas2D.tsx');
+const full2dJudgeBarSrc = read('src/renderers/canvas2d/drawHudAndJudgeBar.ts');
 
 describe('Lite 皮肤导入结构', () => {
   it('复用 liteUnzip，不再注入 fflate', () => {
@@ -46,5 +53,69 @@ describe('Lite 皮肤导入结构', () => {
     expect(i18nSrc).toContain('按槽位覆盖当前皮肤');
     expect(templateSrc).toContain('data-i18n="skinLabel"');
     expect(templateSrc).toContain('data-i18n="skinImport"');
+  });
+
+  it('Lite 与完整版 2D 按 backing store 与物理像素比决定缩放采样', () => {
+    expect(liteRendererSrc).toContain("canvas.style.imageRendering = view.dpr > screenDpr ? 'auto' : 'pixelated'");
+    expect(liteRendererSrc).toContain('ctx.imageSmoothingEnabled = false');
+    expect(full2dSrc).toContain("canvasEl.style.imageRendering = view.dpr > screenDpr ? 'auto' : 'pixelated'");
+    expect(full2dSrc).toContain('ctx.imageSmoothingEnabled = false');
+  });
+
+  it('Lite 与完整版 2D 的判定光点保持有效 48×34 尺寸', () => {
+    for (const src of [liteFeedbackSrc, full2dJudgeBarSrc]) {
+      expect(src).toContain('c.height = 16');
+      expect(src).toContain('g.scale(1, 0.5)');
+      expect(src).toContain('ctx.drawImage(sprite, cx - 48, -12, 96, 34)');
+    }
+  });
+
+  it('Lite 老 Safari 鼠标回退把移动合并到每帧 flush，避免饿死 rAF', () => {
+    expect(liteInputSrc).toContain('pendingMoves.mouse = {');
+    expect(liteInputSrc).toContain('pm.record && pm.fresh');
+    expect(liteInputSrc).not.toContain("handleMoveInput(p.x, p.y, 'mouse'");
+    expect(liteInputSrc).not.toContain('!window._ie9NoPointerEvents) e.preventDefault()');
+    expect(liteInputSrc).toContain("canvasEl.setAttribute('draggable', 'false')");
+  });
+
+  it('Lite 老浏览器缺 Int16Array 时跳过打击音生成，不中断开游', () => {
+    expect(liteAudioSrc).toMatch(/synthesizeHtml5HitSound = function[\s\S]*?legacyCanMakeBlobAudio\(\)/);
+    expect(liteAudioSrc).toContain('try { pcm = buildHitPcm(type); } catch (e0) { callback(null); return; }');
+  });
+
+  it('Lite Combo 数字与 COMBO 标签使用近 Orbitron 闭合字形，burst 描字形轮廓', () => {
+    expect(liteFeedbackSrc).toContain('COMBO_DIGIT_GLYPHS');
+    expect(liteFeedbackSrc).toContain('COMBO_LETTER_GLYPHS');
+    expect(liteFeedbackSrc).toContain('drawComboGlyphs(');
+    expect(liteFeedbackSrc).toContain('strokeOnly');
+    expect(liteFeedbackSrc).toContain("drawComboGlyphs(g, 'COMBO', COMBO_LETTER_GLYPHS, false, 60");
+    expect(liteFeedbackSrc).toContain('ctx, String(b.value), COMBO_DIGIT_GLYPHS, true, 86');
+    expect(liteFeedbackSrc).toContain('withAlpha(Theme.accent(), 0.6), alpha, true, 2');
+    expect(liteFeedbackSrc).toContain('_comboCache');
+    expect(liteFeedbackSrc).toContain('var eased = 1 - (1 - prog) * (1 - prog)');
+    expect(liteFeedbackSrc).toContain('var alpha = 0.7 * (1 - eased)');
+    expect(liteFeedbackSrc).not.toContain('COMBO_DIGIT_SEGMENTS');
+    expect(liteFeedbackSrc).not.toContain('ctx.font');
+    expect(liteFeedbackSrc).not.toContain('fillText(');
+    expect(liteFeedbackSrc).not.toContain('strokeText(');
+  });
+
+  it('Lite 不再给老浏览器补 canvas 文本 API，事件文字缺少 API 时跳过', () => {
+    expect(liteRendererSrc).not.toContain('typeof ctx.fillText !==');
+    expect(liteRendererSrc).not.toContain('typeof ctx.strokeText !==');
+    expect(liteRendererSrc).not.toContain('typeof ctx.measureText !==');
+    expect(liteRenderLoopSrc).toContain('game.currentText && typeof ctx.fillText ===');
+  });
+
+  it('Lite 运行时热路径保持 opaque 画布、HUD transform、对象池与离屏缓存', () => {
+    expect(liteRendererSrc).toContain('alpha: false');
+    expect(liteRendererSrc).toContain('desynchronized: !_liteDesyncDisabled');
+    expect(liteBaseCssSrc).toContain('transition: transform 80ms linear');
+    expect(liteRenderLoopSrc).toContain('_writeHudProgress(');
+    expect(liteRenderLoopSrc).toContain('_hudProgressNextMs = nowMs + 66');
+    expect(liteRenderLoopSrc).toContain('_toDrawAt(');
+    expect(liteRenderLoopSrc).not.toContain('var np = project(');
+    expect(liteFeedbackSrc).toContain('_comboCache');
+    expect(liteFeedbackSrc).toContain('getTimingBarCache(Math.max(1, Math.round(w * view.dpr)))');
   });
 });

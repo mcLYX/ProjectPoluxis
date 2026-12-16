@@ -43,17 +43,20 @@ import { exportChartJson } from './utils/chartParser';
 import { mergeCloudHighScores, type HighScoreMap } from './utils/scoreStore';
 import { getPlatform, hasPlatformIdentity } from './platform';
 import { usePlatform } from './platform/PlatformContext';
+import { installSeamlessFullscreen, requestFullscreenOnGameplayStart } from './utils/fullscreen';
 import { accountStore } from './stores/accountStore';
 import { globalAudio } from './audio/AudioManager';
 import { AnswerSoundScheduler, isAnswerSoundEnabled, useAnswerSound } from './utils/answerSound';
 // 失焦后暂停开关：模块级 focusPause store；App 仅读取 getter 判定是否自动暂停。
 import { isFocusPauseEnabled } from './stores/focusPauseStore';
+import { isInputDebugEnabled, logInputDebug } from './utils/inputDebug';
 import { setActiveJudgeMode } from './utils/scoring';
 import { applyFlipModToChart, getEffectiveMods, isModsRanked, modsStore, useMods } from './stores/modsStore';
 import { useI18n } from './i18n';
 import { loadEditorDsl, saveEditorDsl } from './utils/editorRules';
 import { TEXT_SAFETY_ERROR_EVENT } from './components/SafeTextInput';
 import {
+  GAMEPLAY_PROGRESS_REFRESH_MS,
   PROGRESS_REFRESH_MS,
   setProgressScale,
   type EditorDialogState,
@@ -82,7 +85,7 @@ function GlobalConfirmHost() {
 
 export function App() {
   const { t } = useI18n();
-  const { platform, ready } = usePlatform();
+  const { platform, platformName, ready } = usePlatform();
   // R4-6: quality 渲染设置切片下沉到模块级 qualityStore（App 根 state 之外）。
   // 幂等初始化 + 自持久化（见 qualityStore）；SettingsModal/App 经 useQuality
   // 订阅，GameCanvas 仍以 props 接收。
@@ -449,6 +452,10 @@ export function App() {
   }, [currentChart, editorLayerId, gameState]);
   // Gameplay HUD is driven imperatively (no React re-render during play):
   const progressRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    /* 新一局/重试归零时跳过 CSS 补间，避免上一局末尾倒滑到 0。 */
+    setProgressScale(progressRef.current, 0, true);
+  }, [playSession]);
   // P0：连击 / 分数 / 精度+排名 也改为 ref 直写（原先绑定 React state，导致每次
   // 判定回传 setStats 都会让 App 全树重渲染 —— 这是完整版 2D 比 Lite 更耗电的主因）。
   const comboNumRef = useRef<HTMLDivElement | null>(null);
@@ -468,6 +475,8 @@ export function App() {
   const hudTextCacheRef = useRef({ scoreInt: Number.NaN, acc: Number.NaN, judged: -1, total: -1 });
   const chartDurationRef = useRef(0);
   const gameTimerRef = useRef<number | null>(null);
+  const appFrameTickRef = useRef<(() => void) | null>(null);
+  const threeLoopActiveRef = useRef(false);
 
   /**
    * 把 statsRef 的最新数值直写进 HUD DOM（带变更守卫，避免无谓的样式/布局）。
@@ -524,7 +533,10 @@ export function App() {
     comboBurstAnimRef.current?.cancel();
     comboBurstAnimRef.current = null;
     lastComboBurstRef.current = 0;
-    if (comboBurstRef.current) comboBurstRef.current.style.display = 'none';
+    if (comboBurstRef.current) {
+      comboBurstRef.current.style.visibility = 'hidden';
+      comboBurstRef.current.style.opacity = '0';
+    }
   }, []);
 
   /**
@@ -544,10 +556,11 @@ export function App() {
     lastComboBurstRef.current = now;
 
     num.textContent = String(value);
-    el.style.display = 'flex';
+    el.style.visibility = 'visible';
     comboBurstAnimRef.current?.cancel();
     if (typeof el.animate !== 'function') {
-      el.style.display = 'none';
+      el.style.visibility = 'hidden';
+      el.style.opacity = '0';
       return;
     }
     const anim = el.animate(
@@ -560,7 +573,10 @@ export function App() {
     comboBurstAnimRef.current = anim;
     anim.onfinish = () => {
       if (comboBurstAnimRef.current === anim) comboBurstAnimRef.current = null;
-      if (comboBurstRef.current === el) el.style.display = 'none';
+      if (comboBurstRef.current === el) {
+        el.style.visibility = 'hidden';
+        el.style.opacity = '0';
+      }
     };
   }, []);
   // Set to true the instant the song finishes (handleSongEnd fires). This
@@ -868,7 +884,10 @@ export function App() {
     return resolveAssetPath(relPath, base);
   }, [songAssetBase, storyUrl]);
 
+  useEffect(() => installSeamlessFullscreen(platformName), [platformName]);
+
   const handleStartGame = useCallback((chartData: ChartData = currentChartRef.current, useCustomAudio = hasCustomAudioRef.current, songId?: string, scoreKey?: string, diffName?: string, bgMedia?: { image?: string; video?: string }, storyboardUrl?: string, assetBase?: string, assets?: Record<string, string>, origin?: ChartOrigin) => {
+    requestFullscreenOnGameplayStart(platformName);
     const tutorialBootstrap = prepareTutorialRun();
     const startSec = tutorialBootstrap
       ? beatToSecondsMultiBpm(
@@ -989,7 +1008,7 @@ export function App() {
       }, 300);
       })();
     }, 200);
-  }, [audioOffsetMs, quality.qualityMode, ensureSkinAssets, resetComboBurst, setCurrentChart, startPendingAudio, prepareTutorialRun, isTutorialRun, setTutorialScore]);
+  }, [audioOffsetMs, quality.qualityMode, ensureSkinAssets, resetComboBurst, setCurrentChart, startPendingAudio, prepareTutorialRun, isTutorialRun, setTutorialScore, platformName]);
   startGameRef.current = handleStartGame;
 
   /* Stable SongSelect callbacks: inline arrows here change identity on every
@@ -1514,8 +1533,9 @@ export function App() {
       // 兼容模式校准：每 5000ms 检测一次谱面墙钟与音频真实位置的偏差。
       // 节流到 5s 保持音频完整性——只有持续落后才重建 buffer，避免频繁 seek 噪声。
       let lastCompatCheck = 0;
+      let lastEditorAudioDebug = 0;
 
-      const tick = () => {
+      const runAppFrame = () => {
         if (isAnswerSoundEnabled() && globalAudio.isRunning()) {
           const audioTime = globalAudio.toAudioTime(globalAudio.getCurrentTime());
           answerSoundRef.current.update(
@@ -1530,15 +1550,20 @@ export function App() {
         const nowMs = performance.now();
         // 帧率上限（设置-图形）：超出的帧直接跳过，但 rAF 链继续。
         if (!hudGateRef.current(nowMs, quality.maxFps)) {
-          gameTimerRef.current = requestAnimationFrame(tick);
           return;
         }
-        const doHud = nowMs - lastHud >= PROGRESS_REFRESH_MS;
+        const inEditorPreview = gameState === 'editor';
+        const hudInterval =
+          inEditorPreview || onboardingStepRef.current === 'tutorial'
+            ? PROGRESS_REFRESH_MS
+            : GAMEPLAY_PROGRESS_REFRESH_MS;
+        const doHud = nowMs - lastHud >= hudInterval;
         if (doHud) lastHud = nowMs;
 
-        // 兼容模式校准（仅 playing 且开启时）：音频时钟停滞时，把音频 buffer
+        // 兼容模式校准（游玩 + 编辑器预览）：音频时钟停滞时，把音频 buffer
         // 跳到谱面当前点（音频跟随谱面，谱面绝不跳）。
-        if (compatMode && gameState === 'playing' && nowMs - lastCompatCheck >= 5000) {
+        const calibrating = gameState === 'playing' || (inEditorPreview && editorPreviewPlaying);
+        if (compatMode && calibrating && nowMs - lastCompatCheck >= 5000) {
           lastCompatCheck = nowMs;
           const chartTime = globalAudio.getCurrentTime();
           const audioActual = globalAudio.getRawAudioTime();
@@ -1548,10 +1573,24 @@ export function App() {
           }
         }
 
-        const inEditorPreview = gameState === 'editor';
-
         if (doHud) {
           const t = globalAudio.getCurrentTime();
+          if (inEditorPreview && isInputDebugEnabled() && nowMs - lastEditorAudioDebug >= 500) {
+            lastEditorAudioDebug = nowMs;
+            const mdDbg = currentChartRef.current.metadata;
+            logInputDebug('editor-av-state', {
+              t,
+              rawAudioTime: globalAudio.getRawAudioTime(),
+              isRunning: globalAudio.isRunning(),
+              audioCtxState: globalAudio.getAudioContextState(),
+              compatMode: globalAudio.isCompatMode(),
+              rate: globalAudio.getPlaybackRate(),
+              bufferDuration: globalAudio.getBgmBuffer()?.duration ?? null,
+              playheadBeat: secondsToBeatMultiBpm(t, mdDbg.bpm, mdDbg.offset || 0, mdDbg.bpmlist),
+              editorPreviewPlaying,
+              hidden: typeof document !== 'undefined' ? document.hidden : false,
+            });
+          }
           if (fastForwardMetaRef.current.active) {
             if (songEndedRef.current || fastForwardMetaRef.current.firstNoteTime - t <= 2) {
               fastForwardMetaRef.current.active = false;
@@ -1572,14 +1611,25 @@ export function App() {
         /* combo/分数/ACC 只在判定 flush 时写入；这里只处理开局/重置的首帧补写。
          * 进度条仍需按 60Hz 独立推进。 */
         if (hudDirtyRef.current) writeHudFromStats();
-
-        gameTimerRef.current = requestAnimationFrame(tick);
       };
-      gameTimerRef.current = requestAnimationFrame(tick);
+      appFrameTickRef.current = runAppFrame;
+      const fallbackTick = () => {
+        if (threeLoopActiveRef.current) {
+          gameTimerRef.current = null;
+          return;
+        }
+        runAppFrame();
+        gameTimerRef.current = requestAnimationFrame(fallbackTick);
+      };
+      if (!threeLoopActiveRef.current) {
+        gameTimerRef.current = requestAnimationFrame(fallbackTick);
+      }
     } else {
+      appFrameTickRef.current = null;
       if (gameTimerRef.current) cancelAnimationFrame(gameTimerRef.current);
     }
     return () => {
+      appFrameTickRef.current = null;
       if (gameTimerRef.current) cancelAnimationFrame(gameTimerRef.current);
     };
   }, [gameState, editorPreviewPlaying, quality, compatMode, useAnswerSoundFlag, writeHudFromStats]);
@@ -1596,6 +1646,7 @@ export function App() {
   useEffect(() => {
     const inRun = gameState === 'playing' || gameState === 'paused';
     setActiveJudgeMode(inRun ? effectiveMods.judge : 'standard');
+    globalAudio.setEditorSilentTail(gameState === 'editor');
     if (gameState === 'editor') {
       globalAudio.setPlaybackRate(editorPlaybackRateRef.current);
     }
@@ -1644,9 +1695,12 @@ export function App() {
     <div className="relative w-full app-viewport overflow-hidden bg-[#0a0d12] select-none text-white font-rajdhani">
       <GameStageViewports
         quality={quality}
+        appFrameTickRef={appFrameTickRef}
+        threeLoopActiveRef={threeLoopActiveRef}
         show3D={show3D}
         show2D={show2D}
         viewportActive={viewportActive}
+        isVisualSettingsMode={isVisualSettingsMode}
         gameState={gameState}
         editorViewMode={editorViewMode}
         editorPreview3D={editorPreview3D}
@@ -1888,7 +1942,10 @@ export function App() {
           scoreRef={scoreRef}
           accRankRef={accRankRef}
           progressRef={progressRef}
-          onTogglePause={handleTogglePause}
+          onTogglePause={() => {
+            if (gameState === 'paused') requestFullscreenOnGameplayStart(platformName);
+            handleTogglePause();
+          }}
           onExit={isPlayTestMode ? handleExitPlayTest : handleReturnToMenu}
           onRetry={() => {
             if (onboardingStep === 'tutorial') {
@@ -2058,7 +2115,7 @@ export function App() {
               timeSec: targetTime,
               beat: secondsToBeatMultiBpm(targetTime, md.bpm, md.offset || 0, md.bpmlist),
             });
-            setProgressScale(progressRef.current, targetTime / (chartDurationRef.current || 1));
+            setProgressScale(progressRef.current, targetTime / (chartDurationRef.current || 1), true);
           }}
         />
       )}

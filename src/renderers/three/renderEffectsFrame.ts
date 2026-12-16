@@ -20,6 +20,7 @@ import {
   TOUCH_SIZE,
   SLIDE_SIZE,
 } from '../../shared/gameplaySpec';
+import { OUTLINE_BLOOM_LAYER } from '../../gameplayConstants';
 import {
   PARTICLE_NEAR_Z,
   calcParticleActiveCount,
@@ -30,6 +31,7 @@ import {
   type UltraPipeLightUniforms,
 } from './sceneSetup';
 import type { StageBgController } from './stageBg/types';
+import type { TimingBarOverlay } from './timingBarOverlay';
 
 const NOTE_LIGHT_POOL_MAX = 8;
 const _noteLightPos = Array.from(
@@ -52,6 +54,119 @@ const _noteLightDists = new Array<number>(NOTE_LIGHT_POOL_MAX).fill(Infinity);
 const _tmpNoteWorldPos = new THREE.Vector3();
 const _tmpNoteDir = new THREE.Vector3();
 const _tmpPipeDirB = new THREE.Vector3();
+const _bloomClearColor = new THREE.Color();
+
+/**
+ * 为参与描边 Bloom 的可见材质懒缓存一份专用于离屏线性空间 (sourceRT) 的克隆材质。
+ *
+ * 根因：Three.js 的 WebGLRenderer.setProgram 按 `material` 实例缓存 `outputColorSpace`。
+ * 主 Pass 渲染到屏幕 (`SRGBColorSpace`)，紧接着 Bloom Pass 渲染到离屏 `sourceRT`
+ * (`LinearSRGBColorSpace`)。若两遍复用同一材质实例，每帧每个描边/管道材质都会来回失效
+ * 两次，触发昂贵的 `getParameters()` + `getProgramCacheKey()` + `getProgram()`。分离克隆材质后，
+ * 主材质保持 sRGB 缓存、克隆材质保持 LinearSRGB 缓存，且监听原材质 `dispose` 自动释放。
+ */
+const _bloomMatCache = new WeakMap<THREE.Material, THREE.Material>();
+const _bloomSwappedObjs: Array<THREE.Mesh | THREE.Line> = [];
+const _bloomSwappedMats: THREE.Material[] = [];
+
+function getOrSyncBloomMaterial(mat: THREE.Material): THREE.Material {
+  let clone = _bloomMatCache.get(mat);
+  if (!clone) {
+    clone = mat.clone();
+    // 管道裁剪平面每帧原地更新 constant，直接共享数组引用以零拷贝实时同步。
+    if (mat.clippingPlanes) clone.clippingPlanes = mat.clippingPlanes;
+    _bloomMatCache.set(mat, clone);
+    const ownedClone = clone;
+    mat.addEventListener('dispose', () => {
+      ownedClone.dispose();
+      _bloomMatCache.delete(mat);
+    });
+  }
+  clone.opacity = mat.opacity;
+  clone.transparent = mat.transparent;
+  clone.blending = mat.blending;
+  if (clone.clippingPlanes !== mat.clippingPlanes) {
+    clone.clippingPlanes = mat.clippingPlanes;
+  }
+  if (
+    (mat instanceof THREE.MeshBasicMaterial && clone instanceof THREE.MeshBasicMaterial) ||
+    (mat instanceof THREE.LineBasicMaterial && clone instanceof THREE.LineBasicMaterial)
+  ) {
+    clone.color.copy(mat.color);
+  }
+  if (
+    mat instanceof THREE.MeshBasicMaterial &&
+    clone instanceof THREE.MeshBasicMaterial &&
+    clone.map !== mat.map
+  ) {
+    clone.map = mat.map;
+    clone.needsUpdate = true;
+  }
+  return clone;
+}
+
+function swapBloomObj(obj: THREE.Mesh | THREE.Line): void {
+  const m = obj.material;
+  if (!m || Array.isArray(m)) return;
+  _bloomSwappedObjs.push(obj);
+  _bloomSwappedMats.push(m);
+  obj.material = getOrSyncBloomMaterial(m);
+}
+
+function swapVisibleBloomMaterials(): number {
+  _bloomSwappedObjs.length = 0;
+  _bloomSwappedMats.length = 0;
+  for (let i = 0; i < _visNoteMeshes.length; i++) {
+    const g = _visNoteMeshes[i].group;
+    if (!g.visible) continue;
+    const ch = g.children;
+    for (let ci = 0; ci < ch.length; ci++) {
+      const c = ch[ci];
+      if (c.visible && c.layers.isEnabled(OUTLINE_BLOOM_LAYER) && (c instanceof THREE.Mesh || c instanceof THREE.Line)) {
+        swapBloomObj(c);
+      }
+    }
+  }
+  for (let i = 0; i < _visSlideNodes.length; i++) {
+    const g = _visSlideNodes[i].group;
+    if (!g.visible) continue;
+    const ch = g.children;
+    for (let ci = 0; ci < ch.length; ci++) {
+      const c = ch[ci];
+      if (c.visible && c.layers.isEnabled(OUTLINE_BLOOM_LAYER) && (c instanceof THREE.Mesh || c instanceof THREE.Line)) {
+        swapBloomObj(c);
+      }
+    }
+  }
+  for (let i = 0; i < _visSlidePipes.length; i++) {
+    const m = _visSlidePipes[i].mesh;
+    if (m.visible && m.layers.isEnabled(OUTLINE_BLOOM_LAYER)) {
+      swapBloomObj(m);
+    }
+  }
+  return _bloomSwappedObjs.length;
+}
+
+function restoreBloomMaterials(): void {
+  for (let i = 0; i < _bloomSwappedObjs.length; i++) {
+    _bloomSwappedObjs[i].material = _bloomSwappedMats[i];
+  }
+  _bloomSwappedObjs.length = 0;
+  _bloomSwappedMats.length = 0;
+}
+
+const _stageBgUpdateArgs = {
+  curTime: 0,
+  beat: 0,
+  dt: 0,
+  chartSpeed: 1,
+  flowSpeed: 1,
+  flowDist: 0,
+  playing: false,
+  chartBgColors: null as { gradientStart: string; gradientEnd: string } | null,
+};
+
+let _allocNextCount = 0;
 
 function extractNoteColor(group: THREE.Group): THREE.Color | null {
   const children = group.children;
@@ -76,20 +191,22 @@ function extractNoteColor(group: THREE.Group): THREE.Color | null {
   return null;
 }
 
-function allocLightSlot(dist: number, currentCount: number): { slot: number; nextCount: number } {
+function allocLightSlot(dist: number, currentCount: number): number {
   if (currentCount < NOTE_LIGHT_POOL_MAX) {
     _noteLightDists[currentCount] = dist;
-    return { slot: currentCount, nextCount: currentCount + 1 };
+    _allocNextCount = currentCount + 1;
+    return currentCount;
   }
   let worstIdx = 0;
   for (let k = 1; k < NOTE_LIGHT_POOL_MAX; k++) {
     if (_noteLightDists[k] > _noteLightDists[worstIdx]) worstIdx = k;
   }
+  _allocNextCount = currentCount;
   if (dist < _noteLightDists[worstIdx]) {
     _noteLightDists[worstIdx] = dist;
-    return { slot: worstIdx, nextCount: currentCount };
+    return worstIdx;
   }
-  return { slot: -1, nextCount: currentCount };
+  return -1;
 }
 
 export interface ActiveBurstItem {
@@ -123,6 +240,10 @@ export interface RenderEffectsFrameOpts {
   shatterSystems: ShatterSystemItem[];
   bloomComposer: BloomComposerState | null;
   noteGlowStrength: number;
+  timingBarOverlay?: TimingBarOverlay | null;
+  showTimingBar?: boolean;
+  showTimingBackdrop?: boolean;
+  viewportCssHeight?: number;
 
   songEndedRef: React.MutableRefObject<boolean>;
   isEditorModeRef: React.MutableRefObject<boolean>;
@@ -149,23 +270,31 @@ function renderOutlineBloom(
 ): void {
   const prevTarget = renderer.getRenderTarget();
   const prevAutoClear = renderer.autoClear;
-  const clearColor = new THREE.Color();
-  renderer.getClearColor(clearColor);
+  renderer.getClearColor(_bloomClearColor);
   const clearAlpha = renderer.getClearAlpha();
 
   /* 主场景先按正常 autoClear 渲染，避免离屏 pass 留下叠影。 */
   renderer.setRenderTarget(prevTarget);
   renderer.render(scene, camera);
 
+  /* 当前帧无任何可见发光描边/管道时，跳过 3 次离屏 Bloom pass。 */
+  if (swapVisibleBloomMaterials() === 0) return;
+
   bc.bloomCam.position.copy(camera.position);
   bc.bloomCam.quaternion.copy(camera.quaternion);
   bc.bloomCam.updateMatrixWorld();
-  bc.bloomCam.updateProjectionMatrix();
 
-  renderer.setClearColor(0x000000, 0);
-  renderer.setRenderTarget(bc.sourceRT);
-  renderer.clear(true, true, true);
-  renderer.render(scene, bc.bloomCam);
+  const prevMatrixAuto = scene.matrixWorldAutoUpdate;
+  scene.matrixWorldAutoUpdate = false;
+  try {
+    renderer.setClearColor(0x000000, 0);
+    renderer.setRenderTarget(bc.sourceRT);
+    renderer.clear(true, true, true);
+    renderer.render(scene, bc.bloomCam);
+  } finally {
+    scene.matrixWorldAutoUpdate = prevMatrixAuto;
+    restoreBloomMaterials();
+  }
 
   bc.blurMat.uniforms.tDiffuse.value = bc.sourceRT.texture;
   bc.blurMat.uniforms.uDirection.value.set(1 / bc.sourceRT.width, 0);
@@ -178,7 +307,7 @@ function renderOutlineBloom(
   renderer.render(bc.blurScene, bc.blurCam);
 
   renderer.setRenderTarget(prevTarget);
-  renderer.setClearColor(clearColor, clearAlpha);
+  renderer.setClearColor(_bloomClearColor, clearAlpha);
   bc.overlayMat.uniforms.tDiffuse.value = bc.sourceRT.texture;
   bc.overlayMat.uniforms.uStrength.value = Math.max(0, Math.min(1, strength));
   renderer.autoClear = false;
@@ -210,6 +339,10 @@ export function renderEffectsAndCommitFrame(opts: RenderEffectsFrameOpts): void 
     shatterSystems: shatters,
     bloomComposer,
     noteGlowStrength,
+    timingBarOverlay,
+    showTimingBar = false,
+    showTimingBackdrop = true,
+    viewportCssHeight = 0,
     songEndedRef,
     isEditorModeRef,
     totalNotesRef,
@@ -269,14 +402,14 @@ export function renderEffectsAndCommitFrame(opts: RenderEffectsFrameOpts): void 
       const crossesZero = (az >= 0 && bz <= 0) || (az <= 0 && bz >= 0);
       const segDist = crossesZero ? 0 : Math.min(Math.abs(az), Math.abs(bz));
       if (segDist > maxDist) continue;
-      const alloc = allocLightSlot(segDist, count);
-      count = alloc.nextCount;
-      if (alloc.slot >= 0) {
+      const slot = allocLightSlot(segDist, count);
+      count = _allocNextCount;
+      if (slot >= 0) {
         const mat = pp.mat as THREE.MeshBasicMaterial;
         const intensity = 0.85 + mat.opacity * 1.4;
-        pipeLights.uPipeLightStart.value[alloc.slot].set(pp.start.x, pp.start.y, az, 30.0);
-        pipeLights.uPipeLightEnd.value[alloc.slot].set(pp.end.x, pp.end.y, bz, 1);
-        pipeLights.uPipeLightCol.value[alloc.slot].set(mat.color.r, mat.color.g, mat.color.b, intensity);
+        pipeLights.uPipeLightStart.value[slot].set(pp.start.x, pp.start.y, az, 30.0);
+        pipeLights.uPipeLightEnd.value[slot].set(pp.end.x, pp.end.y, bz, 1);
+        pipeLights.uPipeLightCol.value[slot].set(mat.color.r, mat.color.g, mat.color.b, intensity);
       }
     }
     pipeLights.uPipeLightCount.value = count;
@@ -295,9 +428,11 @@ export function renderEffectsAndCommitFrame(opts: RenderEffectsFrameOpts): void 
     const s = b.baseScale * multiplier;
     b.group.scale.set(s, s, 1);
     const fade = 1 - p;
-    b.group.children.forEach((c) => {
-      if ((c as THREE.Line).material) ((c as THREE.Line).material as THREE.LineBasicMaterial).opacity = fade;
-    });
+    const bChildren = b.group.children;
+    for (let bi = 0; bi < bChildren.length; bi++) {
+      const c = bChildren[bi] as THREE.Line;
+      if (c.material) (c.material as THREE.LineBasicMaterial).opacity = fade;
+    }
     bursts[writeIdx++] = b;
   }
   bursts.length = writeIdx;
@@ -381,9 +516,8 @@ export function renderEffectsAndCommitFrame(opts: RenderEffectsFrameOpts): void 
       const dist = Math.abs(p.z);
       if (dist > maxDist) return;
 
-      const alloc = allocLightSlot(dist, count);
-      count = alloc.nextCount;
-      const slot = alloc.slot;
+      const slot = allocLightSlot(dist, count);
+      count = _allocNextCount;
       if (slot >= 0) {
         group.getWorldPosition(_tmpNoteWorldPos);
         // Perspective homothety around camera: P_world = C + K * (P_note - C)
@@ -454,9 +588,8 @@ export function renderEffectsAndCommitFrame(opts: RenderEffectsFrameOpts): void 
       const segDist = crossesZero ? 0 : Math.min(Math.abs(az), Math.abs(bz));
       if (segDist > maxDist) continue;
 
-      const alloc = allocLightSlot(segDist + 1.5, count);
-      count = alloc.nextCount;
-      const slot = alloc.slot;
+      const slot = allocLightSlot(segDist + 1.5, count);
+      count = _allocNextCount;
       if (slot >= 0) {
         _tmpNoteDir
           .copy(pp.start)
@@ -496,16 +629,15 @@ export function renderEffectsAndCommitFrame(opts: RenderEffectsFrameOpts): void 
   if (stageBgController) {
     const scrollDist = rtNow ? primaryFlowDistanceAt(rtNow, curTime) : curTime;
     const flowDist = scrollDist * globalSpeed;
-    stageBgController.update({
-      curTime,
-      beat: curBeat,
-      dt: audioDt,
-      chartSpeed,
-      flowSpeed,
-      flowDist,
-      playing,
-      chartBgColors,
-    });
+    _stageBgUpdateArgs.curTime = curTime;
+    _stageBgUpdateArgs.beat = curBeat;
+    _stageBgUpdateArgs.dt = audioDt;
+    _stageBgUpdateArgs.chartSpeed = chartSpeed;
+    _stageBgUpdateArgs.flowSpeed = flowSpeed;
+    _stageBgUpdateArgs.flowDist = flowDist;
+    _stageBgUpdateArgs.playing = playing;
+    _stageBgUpdateArgs.chartBgColors = chartBgColors;
+    stageBgController.update(_stageBgUpdateArgs);
   }
 
   let sWrite = 0;
@@ -555,6 +687,14 @@ export function renderEffectsAndCommitFrame(opts: RenderEffectsFrameOpts): void 
     renderOutlineBloom(scene, camera, renderer, bloomComposer, noteGlowStrength);
   } else {
     renderer.render(scene, camera);
+  }
+
+  if (showTimingBar && timingBarOverlay) {
+    timingBarOverlay.render(
+      renderer,
+      viewportCssHeight || (typeof window !== 'undefined' ? window.innerHeight : 720),
+      showTimingBackdrop,
+    );
   }
 
   if (!firstFrameReportedRef.current) {

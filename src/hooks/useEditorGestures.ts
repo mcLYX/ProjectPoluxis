@@ -11,7 +11,8 @@ import { selectionStore } from '../stores/selectionStore';
 import { timePlaneStore } from '../stores/timePlaneStore';
 // tap 命中检索 + 选中（方案二重叠合并）已下沉 shared/tapJudge，环境面在此注入。
 import { judgeTapCore, tapJudgeDeps } from '../systems/tapJudge';
-import { eventToChartTime } from '../shared/inputTimeline';
+import { eventToChartTime, isStaleInputEventTimeStamp } from '../shared/inputTimeline';
+import { isInputDebugEnabled, logInputDebug } from '../utils/inputDebug';
 import type { JudgeSystemContext } from './judgeContext';
 
 /** commitJudgement 的函数签名（与 useJudgeSystem 返回值一致）。 */
@@ -173,6 +174,25 @@ export const useEditorGestures = (ctx: JudgeSystemContext, commitJudgement: Comm
     /* 方案二（overlap-aware tap judgment）已下沉 shared/tapJudge.judgeTapCore：
      * 命中盒 = 自身盒 ∪ 已合并的 extraHitRegions；同刻重叠取最近、跨时刻取最晚；
      * 判定后把自身盒合并进同刻其它可命中 tap。规则面在 tapJudgeDeps，环境面在此注入。 */
+    const debugTap = isInputDebugEnabled();
+    const nearby = debugTap
+      ? notes
+          .filter((n) => n.type === 'tap' && !n.fake && Math.abs((judgeTime - n.timeSec) * 1000) <= 400)
+          .slice(0, 16)
+          .map((n) => {
+            const ep = effectivePos(n);
+            return {
+              id: n.id,
+              timeSec: n.timeSec,
+              dtMs: Math.round((judgeTime - n.timeSec) * 1000),
+              x: ep.x,
+              y: ep.y,
+              dx: Math.round((px - ep.x) * 1000) / 1000,
+              dy: Math.round((py - ep.y) * 1000) / 1000,
+              judged: ctx.judgedNotesRef.current.has(n.id),
+            };
+          })
+      : [];
     const hit = judgeTapCore(
       notes,
       px,
@@ -184,6 +204,26 @@ export const useEditorGestures = (ctx: JudgeSystemContext, commitJudgement: Comm
       },
       tapJudgeDeps,
     );
+    if (debugTap) {
+      const pointerStates: Record<string, unknown> = {};
+      ctx.pointersRef.current.forEach((p, id) => {
+        pointerStates[String(id)] = { x: p.x, y: p.y, down: p.down, active: p.active, type: p.type };
+      });
+      logInputDebug('tap-decision', {
+        pointerId,
+        eventTimeStamp,
+        staleTimeStamp: isStaleInputEventTimeStamp(eventTimeStamp),
+        rawChartTime: rawTime,
+        eventChartTime: curTime,
+        judgeTime,
+        px,
+        py,
+        blocked: pointerId !== undefined && !!ctx.isPointerBlocked?.(pointerId),
+        pointers: pointerStates,
+        nearby,
+        hit: hit ? { id: hit.note.id, judgement: hit.judgement, dtMs: hit.dtMs } : null,
+      });
+    }
     if (hit) commitJudgement(hit.note, hit.judgement, hit.dtMs);
   };
 

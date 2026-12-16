@@ -27,7 +27,7 @@ import {
   makeSoftFillMesh,
   makeSoftFillTexture,
 } from './softShapeTextures';
-import { FILL_Z, makeOutlineLine, type SlideMeshSet } from './canvasHelpers';
+import { FILL_Z, cachedColor, makeOutlineLine, type SlideMeshSet } from './canvasHelpers';
 
 export function disposeGroup(g: THREE.Object3D): void {
   g.traverse((o) => {
@@ -129,9 +129,12 @@ export function createNoteMeshFactory(deps: NoteMeshFactoryDeps) {
           opacity: 1,
           alphaTest: 0.02,
           side: THREE.DoubleSide,
+          forceSinglePass: true,
           depthWrite: false,
         }),
       );
+      fill.updateMatrix();
+      fill.matrixAutoUpdate = false;
       g.add(fill);
       return g;
     }
@@ -160,9 +163,12 @@ export function createNoteMeshFactory(deps: NoteMeshFactoryDeps) {
           opacity: 1,
           alphaTest: 0.02,
           side: THREE.DoubleSide,
+          forceSinglePass: true,
           depthWrite: false,
         }),
       );
+      fill.updateMatrix();
+      fill.matrixAutoUpdate = false;
       g.add(fill);
       return g;
     }
@@ -203,8 +209,11 @@ export function createNoteMeshFactory(deps: NoteMeshFactoryDeps) {
           alphaTest: 0.02,
           depthWrite: false,
           side: THREE.DoubleSide,
+          forceSinglePass: true,
         }),
       );
+      mesh.updateMatrix();
+      mesh.matrixAutoUpdate = false;
       g.add(mesh);
       return g;
     }
@@ -267,6 +276,7 @@ export function createNoteMeshFactory(deps: NoteMeshFactoryDeps) {
         transparent: true,
         opacity: slideTex ? 1 : isHead ? 0.2 : 0.26,
         side: THREE.DoubleSide,
+        forceSinglePass: true,
         depthWrite: false,
       });
       let plane: THREE.Mesh;
@@ -285,6 +295,8 @@ export function createNoteMeshFactory(deps: NoteMeshFactoryDeps) {
         plane.scale.set(rec.size, rec.size, 1);
         plane.position.z = FILL_Z;
       }
+      plane.updateMatrix();
+      plane.matrixAutoUpdate = false;
       group.add(plane);
       group.visible = false;
       groupsRef.current?.gameplay.add(group);
@@ -300,37 +312,45 @@ export function createNoteMeshFactory(deps: NoteMeshFactoryDeps) {
       nodes.push({ group, key: `${note.id}#${i}`, innerWire, outerWire, fill, proj, projMat });
     }
     const pipes: SlideMeshSet['pipes'] = [];
+    const pipeColor = cachedColor(colorHex);
     for (let i = 0; i < count - 1; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(colorHex),
-        transparent: true,
-        opacity: 0.28,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      mat.onBeforeCompile = (shader) => {
-        shader.uniforms.uPipeSpawnLimit = slidePipeFadeUniforms.uPipeSpawnLimit;
-        shader.uniforms.uPipeFadeZone = slidePipeFadeUniforms.uPipeFadeZone;
-        shader.vertexShader = shader.vertexShader
-          .replace('#include <common>', '#include <common>\nvarying float vPipeWorldZ;')
-          .replace(
-            '#include <project_vertex>',
-            '#include <project_vertex>\nvPipeWorldZ = (modelMatrix * vec4(transformed, 1.0)).z;',
-          );
-        shader.fragmentShader = shader.fragmentShader
-          .replace(
-            '#include <common>',
-            '#include <common>\nuniform float uPipeSpawnLimit;\nuniform float uPipeFadeZone;\nvarying float vPipeWorldZ;',
-          )
-          .replace(
-            '#include <dithering_fragment>',
-            `#include <dithering_fragment>
+      let mat = slidePipeMatPool.pop();
+      if (mat) {
+        mat.color.copy(pipeColor);
+        mat.opacity = 0.28;
+      } else {
+        mat = new THREE.MeshBasicMaterial({
+          color: pipeColor.clone(),
+          transparent: true,
+          opacity: 0.28,
+          side: THREE.DoubleSide,
+          forceSinglePass: true,
+          depthWrite: false,
+        });
+        mat.onBeforeCompile = (shader) => {
+          shader.uniforms.uPipeSpawnLimit = slidePipeFadeUniforms.uPipeSpawnLimit;
+          shader.uniforms.uPipeFadeZone = slidePipeFadeUniforms.uPipeFadeZone;
+          shader.vertexShader = shader.vertexShader
+            .replace('#include <common>', '#include <common>\nvarying float vPipeWorldZ;')
+            .replace(
+              '#include <project_vertex>',
+              '#include <project_vertex>\nvPipeWorldZ = (modelMatrix * vec4(transformed, 1.0)).z;',
+            );
+          shader.fragmentShader = shader.fragmentShader
+            .replace(
+              '#include <common>',
+              '#include <common>\nuniform float uPipeSpawnLimit;\nuniform float uPipeFadeZone;\nvarying float vPipeWorldZ;',
+            )
+            .replace(
+              '#include <dithering_fragment>',
+              `#include <dithering_fragment>
             if (uPipeFadeZone > 0.001) {
               gl_FragColor.a *= clamp((vPipeWorldZ - uPipeSpawnLimit) / uPipeFadeZone, 0.0, 1.0);
             }`,
-          );
-      };
-      mat.customProgramCacheKey = () => 'slide-pipe-far-fade';
+            );
+        };
+        mat.customProgramCacheKey = () => 'slide-pipe-far-fade';
+      }
       const geo = new THREE.BufferGeometry();
       const mesh = new THREE.Mesh(geo, mat);
       /* 管道本身 opacity=0.28，进同一描边 Bloom 层后会自然更弱。 */
@@ -360,6 +380,150 @@ export function createNoteMeshFactory(deps: NoteMeshFactoryDeps) {
     return sm;
   };
 
+  const MAX_POOL_SIZE = 64;
+  const tapPool: Array<{ group: THREE.Group; projectionGroup: THREE.Group }> = [];
+  const touchPool: Array<{ group: THREE.Group; projectionGroup: THREE.Group }> = [];
+  const slidePipeMatPool: THREE.MeshBasicMaterial[] = [];
+
+  const clearPools = () => {
+    for (let i = 0; i < tapPool.length; i++) {
+      disposeGroup(tapPool[i].group);
+      disposeGroup(tapPool[i].projectionGroup);
+    }
+    tapPool.length = 0;
+    for (let i = 0; i < touchPool.length; i++) {
+      disposeGroup(touchPool[i].group);
+      disposeGroup(touchPool[i].projectionGroup);
+    }
+    touchPool.length = 0;
+    for (let i = 0; i < slidePipeMatPool.length; i++) {
+      slidePipeMatPool[i].dispose();
+    }
+    slidePipeMatPool.length = 0;
+  };
+
+  const resetPooledNoteEntry = (
+    entry: { group: THREE.Group; projectionGroup: THREE.Group },
+    type: 'tap' | 'touch',
+    colorHex: string,
+  ) => {
+    const col = cachedColor(colorHex);
+    const { group, projectionGroup } = entry;
+    group.visible = false;
+    group.position.set(0, 0, 0);
+    group.scale.set(1, 1, 1);
+    group.rotation.set(0, 0, 0);
+
+    const hasNoteSkin = Boolean(type === 'tap' ? skinTexturesRef.current?.tap : skinTexturesRef.current?.touch);
+    const gChildren = group.children;
+    for (let i = 0; i < gChildren.length; i++) {
+      const c = gChildren[i];
+      if (!(c instanceof THREE.Mesh || c instanceof THREE.Line)) continue;
+      const mat = c.material;
+      if (!mat || Array.isArray(mat)) continue;
+      const role = c.userData.isBorder;
+      if (hasNoteSkin) {
+        if (mat instanceof THREE.MeshBasicMaterial) {
+          mat.color.copy(col);
+          mat.opacity = 1;
+        }
+      } else if (role === 'inner') {
+        if (mat instanceof THREE.LineBasicMaterial) {
+          mat.color.setHex(0xffffff);
+          mat.opacity = 1;
+        }
+      } else if (role === 'outer') {
+        if (mat instanceof THREE.MeshBasicMaterial) {
+          mat.color.copy(cachedColor(defaultSkinOuterColorRef.current));
+          mat.opacity = 1;
+        }
+      } else if (mat instanceof THREE.MeshBasicMaterial) {
+        mat.color.copy(col);
+        mat.opacity = type === 'tap' ? 0.18 : 0.22;
+      }
+    }
+
+    projectionGroup.visible = false;
+    projectionGroup.position.set(0, 0, 0);
+    projectionGroup.scale.set(1, 1, 1);
+    projectionGroup.rotation.set(0, 0, 0);
+
+    const hasProjSkin = Boolean(pickProj(type));
+    const pChildren = projectionGroup.children;
+    for (let i = 0; i < pChildren.length; i++) {
+      const c = pChildren[i];
+      if (!(c instanceof THREE.Mesh || c instanceof THREE.Line)) continue;
+      const mat = c.material;
+      if (!mat || Array.isArray(mat)) continue;
+      if (mat instanceof THREE.MeshBasicMaterial) {
+        mat.color.copy(col);
+        mat.opacity = hasProjSkin ? 0.5 : 0;
+      }
+    }
+  };
+
+  const acquireNoteEntry = (
+    type: 'tap' | 'touch',
+    colorHex: string,
+  ): { group: THREE.Group; projectionGroup: THREE.Group } => {
+    const pool = type === 'tap' ? tapPool : touchPool;
+    const pooled = pool.pop();
+    if (pooled) {
+      resetPooledNoteEntry(pooled, type, colorHex);
+      return pooled;
+    }
+    return {
+      group: type === 'tap' ? mkTap(colorHex) : mkTouch(colorHex),
+      projectionGroup: mkProj(type, colorHex),
+    };
+  };
+
+  const retireNoteMeshesPooled = (
+    note: PreparedNote,
+    noteMeshes: Map<string, { group: THREE.Group; projectionGroup: THREE.Group }>,
+    slideMeshes: Map<string, SlideMeshSet>,
+  ): void => {
+    if (note.type === 'slide') {
+      const sm = slideMeshes.get(note.id);
+      if (!sm) return;
+      for (const nd of sm.nodes) {
+        nd.group.removeFromParent();
+        if (nd.proj) nd.proj.removeFromParent();
+        disposeGroup(nd.group);
+        if (nd.proj) disposeGroup(nd.proj);
+      }
+      for (const p of sm.pipes) {
+        p.mesh.removeFromParent();
+        if (!isSharedGeo(p.geo)) p.geo.dispose();
+        if (slidePipeMatPool.length < MAX_POOL_SIZE) {
+          p.mat.clippingPlanes = null;
+          p.mat.opacity = 0.28;
+          slidePipeMatPool.push(p.mat);
+        } else {
+          p.mat.dispose();
+        }
+      }
+      slideMeshes.delete(note.id);
+      return;
+    }
+
+    const entry = noteMeshes.get(note.id);
+    if (!entry) return;
+    entry.group.removeFromParent();
+    entry.projectionGroup.removeFromParent();
+    entry.group.visible = false;
+    entry.projectionGroup.visible = false;
+    noteMeshes.delete(note.id);
+
+    const pool = note.type === 'tap' ? tapPool : touchPool;
+    if (pool.length < MAX_POOL_SIZE) {
+      pool.push(entry);
+    } else {
+      disposeGroup(entry.group);
+      disposeGroup(entry.projectionGroup);
+    }
+  };
+
   return {
     addDefaultBorders,
     mkTap,
@@ -368,5 +532,8 @@ export function createNoteMeshFactory(deps: NoteMeshFactoryDeps) {
     projSize,
     mkProj,
     ensureSlideMeshes,
+    acquireNoteEntry,
+    retireNoteMeshesPooled,
+    clearPools,
   };
 }

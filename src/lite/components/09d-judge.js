@@ -328,7 +328,7 @@
       var cn = game.notes[cursor];
       if (cn.fake) { cursor++; continue; }
       if (cn.type === 'slide') {
-        var nodesCount = getAllSlideNodes(cn).length;
+        var nodesCount = 1 + (cn.resolvedNodes ? cn.resolvedNodes.length : 0);
         var rt = game.slideStates[cn.id];
         var allDone = !!(rt && rt.nodes.length === nodesCount);
         if (allDone && rt) {

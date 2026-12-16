@@ -95,6 +95,7 @@ export interface RenderNotesFrameOpts {
   mkTap: (c: string) => THREE.Group;
   mkTouch: (c: string) => THREE.Group;
   mkProj: (type: NoteType, c: string) => THREE.Group;
+  acquireNoteEntry?: (type: 'tap' | 'touch', colorHex: string) => { group: THREE.Group; projectionGroup: THREE.Group };
   commitJudgement: (note: PreparedNote, judgement: JudgementType, dtMs: number) => void;
   touchEnv: TouchJudgeEnv<PreparedNote>;
   retireNoteMeshes: (note: PreparedNote) => void;
@@ -151,6 +152,7 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
     mkTap,
     mkTouch,
     mkProj,
+    acquireNoteEntry,
     commitJudgement,
     touchEnv,
     retireNoteMeshes,
@@ -520,14 +522,19 @@ export function renderNotesFrame(opts: RenderNotesFrameOpts): void {
     const noteOff = offOf(note);
     if (vis) {
       if (!entry) {
-        const ng = note.type === 'tap' ? mkTap(noteEffectiveColor) : mkTouch(noteEffectiveColor);
-        const pg = mkProj(note.type, noteEffectiveColor);
+        const created = acquireNoteEntry
+          ? acquireNoteEntry(note.type, noteEffectiveColor)
+          : {
+              group: note.type === 'tap' ? mkTap(noteEffectiveColor) : mkTouch(noteEffectiveColor),
+              projectionGroup: mkProj(note.type, noteEffectiveColor),
+            };
+        const { group: ng, projectionGroup: pg } = created;
         landingOffOfInto(note, _landingOff);
         applyLayerTransform(note.x, note.y, _landingOff, _posTmp);
         pg.position.set(_posTmp.x, _posTmp.y, JUDGE_Z + 0.01);
         groupsRef.current?.gameplay.add(ng);
         groupsRef.current?.gameplay.add(pg);
-        entry = { group: ng, projectionGroup: pg };
+        entry = created;
         noteMeshesRef.current.set(note.id, entry);
       }
       applyLayerTransform(note.x, note.y, noteOff, _posTmp);

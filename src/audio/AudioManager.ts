@@ -10,6 +10,7 @@ import { decodeLms1Score, isLms1Bytes, isLms1File } from '../utils/formatImport'
 import { getSkinSoundBlob } from '../data/skinStore';
 import { renderHitSfx } from './hitSfxSynth';
 import { triggerHitVoice } from './neonsynth/soundbank/hitVoices';
+import { isInputDebugEnabled, logInputDebug } from '../utils/inputDebug';
 
 /** 主输出总效果的旁路默认值（= "什么都不做"）。 */
 export const MASTER_EFFECT_RESET: Required<StoryboardMasterEffect> = {
@@ -110,12 +111,50 @@ export class AudioManager {
   // chartWallMs = 墙钟上 audio time 0 的时刻（play/seek/setPlaybackRate 重锚）。
   private compatMode: boolean = false;
   private chartWallMs: number = 0;
+  /* 编辑器预览：音频播完后继续走静音谱面时间，并允许拖回音频区间重新出声。 */
+  private editorSilentTail: boolean = false;
+  /** 开启/关闭编辑器预览静音尾段（仅 editor 模式为 true）。 */
+  public setEditorSilentTail(enabled: boolean): void {
+    if (!enabled && this.editorSilentTail && this.isPlaying && !this.bgmSource) {
+      this.pauseTime = this.getCurrentTime();
+      this.stop();
+    }
+    this.editorSilentTail = enabled;
+  }
   /** 开启/关闭兼容模式（外部设置项驱动）。 */
   public setCompatMode(enabled: boolean): void {
     this.compatMode = enabled;
   }
   public isCompatMode(): boolean {
     return this.compatMode;
+  }
+  /** 调试：仅 ?inputDebug=1 时记录音频状态转换，便于定位编辑器预览卡住。 */
+  private logAudio(kind: string, extra: Record<string, unknown> = {}): void {
+    if (!isInputDebugEnabled()) return;
+    logInputDebug('audio-' + kind, {
+      ctxState: this.ctx ? this.ctx.state : null,
+      ctxTime: this.ctx ? this.ctx.currentTime : null,
+      isPlaying: this.isPlaying,
+      pauseTime: this.pauseTime,
+      chartTime: this.getCurrentTime(),
+      compatMode: this.compatMode,
+      rate: this.playbackRate,
+      hasUploaded: this.hasUploadedAudio,
+      forceSynth: this.forceSynth,
+      bufferDuration: this.bgmBuffer ? this.bgmBuffer.duration : null,
+      hasBgmSource: !!this.bgmSource,
+      ...extra,
+    });
+  }
+  private audioCallStack(): string {
+    try {
+      return (new Error().stack || '').split('\n').slice(2, 6).join(' <- ');
+    } catch {
+      return '';
+    }
+  }
+  public getAudioContextState(): string | null {
+    return this.ctx ? this.ctx.state : null;
   }
 
   /** 返回当前已加载的非合成器 BGM AudioBuffer（无真实音频时返回 null）。 */
@@ -846,6 +885,12 @@ export class AudioManager {
         this.synthEndTimer = window.setTimeout(() => {
           this.synthEndTimer = null;
           if (!this.isPlaying) return;
+          this.logAudio('synth-end', { tailMs });
+          this.pauseTime = this.getCurrentTime();
+          if (this.editorSilentTail) {
+            this.logAudio('synth-ended-silent-tail', {});
+            return;
+          }
           this.isPlaying = false;
           this.bgmEndedCallback?.();
         }, tailMs);
@@ -1003,11 +1048,18 @@ export class AudioManager {
     }
     const safeOffset = Math.max(0, offset);
     if (safeOffset >= this.bgmBuffer.duration) {
+      this.logAudio('pcm-safe-offset-past-end', { when, offset: safeOffset });
+      this.pauseTime = this.toChartTime(safeOffset * this.playbackRate);
+      if (this.editorSilentTail) {
+        /* 编辑器允许越过音频末尾继续走时间轴：保持 isPlaying/chart 锚点不变。 */
+        return;
+      }
       this.isPlaying = false;
       this.bgmEndedCallback?.();
       return;
     }
     const src = this.ctx.createBufferSource();
+    const bufferDuration = this.bgmBuffer.duration;
     this.bgmSource = src;
     src.buffer = this.bgmBuffer;
     src.playbackRate.value = this.playbackRate;
@@ -1015,11 +1067,28 @@ export class AudioManager {
     src.onended = () => {
       /* stop()/seek()/nudgeAudio() 会先把 this.bgmSource 置空或替换，因此这里只在自然播完时回调。 */
       if (this.bgmSource !== src) return;
+      const endChartTime = this.getCurrentTime();
+      this.logAudio('pcm-source-ended', {
+        offset: safeOffset,
+        when,
+        remainingSec: Math.max(0, bufferDuration - safeOffset),
+        endChartTime,
+      });
+      this.pauseTime = endChartTime;
       this.bgmSource = null;
+      if (this.editorSilentTail) {
+        this.logAudio('pcm-ended-silent-tail', { endChartTime });
+        return;
+      }
       this.isPlaying = false;
       this.bgmEndedCallback?.();
     };
     src.start(when, safeOffset);
+    this.logAudio('pcm-source-start', {
+      when,
+      offset: safeOffset,
+      remainingSec: Math.max(0, this.bgmBuffer.duration - safeOffset),
+    });
   }
 
   public play(startChartSec = 0, leadInSec = 0) {
@@ -1070,11 +1139,23 @@ export class AudioManager {
        * the offset). */
       this.startSynthesizedMusic(audioStartSec, leadInSec);
     }
+    this.logAudio('play', {
+      startChartSec,
+      leadInSec,
+      audioStartSec,
+      useBuffer: !!useBuffer,
+      baseStart,
+    });
   }
 
   public pause() {
-    if (!this.isPlaying) return;
-    this.pauseTime = this.getCurrentTime();
+    if (!this.isPlaying) {
+      this.logAudio('pause-ignored-not-playing');
+      return;
+    }
+    const captured = this.getCurrentTime();
+    this.logAudio('pause', { capturedTime: captured, stack: this.audioCallStack() });
+    this.pauseTime = captured;
     this.stop();
   }
 
@@ -1125,6 +1206,7 @@ export class AudioManager {
   }
 
   public stop() {
+    this.logAudio('stop', { stack: this.audioCallStack() });
     this.isPlaying = false;
     this.clearFadeTimers();
     this.clearSynthEndTimer();
@@ -1162,7 +1244,11 @@ export class AudioManager {
   }
 
   public seek(targetChartSec: number) {
-    if (!this.isPlaying || !this.ctx) return;
+    if (!this.isPlaying || !this.ctx) {
+      this.logAudio('seek-ignored', { targetChartSec });
+      return;
+    }
+    this.logAudio('seek', { targetChartSec, stack: this.audioCallStack() });
     this.seekSerial += 1;
     const useBuffer = this.hasUploadedAudio && !this.forceSynth && this.bgmBuffer;
 
@@ -1243,6 +1329,8 @@ export class AudioManager {
     if (!this.isPlaying || !this.ctx) return;
     if (!(this.hasUploadedAudio && !this.forceSynth && this.bgmBuffer)) return;
     if (!this.bgmGain) return;
+    if (!this.bgmSource) return;
+    this.logAudio('nudge', { targetChartSec });
     const audioTarget = this.toAudioTime(targetChartSec);
     // 复用 buffer 重建（stop 旧源 + 新源从 offset 播），但不改 chartWallMs。
     const when = audioTarget >= 0
@@ -1259,6 +1347,7 @@ export class AudioManager {
    *  applied on the next play(). */
   public setPlaybackRate(rate: number): void {
     const clamped = clamp(rate, 0.05, 4);
+    this.logAudio('set-playback-rate', { rate, clamped, stack: this.audioCallStack() });
     if (!this.isPlaying || !this.ctx) {
       this.playbackRate = clamped;
       this.scoreReader?.setPlaybackRate(clamped);

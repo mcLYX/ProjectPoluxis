@@ -49,12 +49,14 @@ import type { BloomComposerState, ClassicBgState, ShatterSystemItem } from './sc
 import type { StageBgController } from './stageBg/types';
 import { renderNotesFrame } from './renderNotesFrame';
 import { renderEffectsAndCommitFrame, type ActiveBurstItem } from './renderEffectsFrame';
+import type { TimingBarOverlay } from './timingBarOverlay';
 
 export interface CreateRenderTickDeps {
   lastTickPerfRef: React.MutableRefObject<number>;
   sceneRef: React.MutableRefObject<THREE.Scene | null>;
   cameraRef: React.MutableRefObject<THREE.PerspectiveCamera | null>;
   rendererRef: React.MutableRefObject<THREE.WebGLRenderer | null>;
+  containerRectRef: React.MutableRefObject<DOMRect | null>;
   isPlayingRef: React.MutableRefObject<boolean>;
   isPausedRef: React.MutableRefObject<boolean>;
   gameTimeRef: React.MutableRefObject<number>;
@@ -158,6 +160,9 @@ export interface CreateRenderTickDeps {
   stageBgControllerRef: React.MutableRefObject<StageBgController | null>;
   shatterSystemsRef: React.MutableRefObject<ShatterSystemItem[]>;
   bloomComposerRef: React.MutableRefObject<BloomComposerState | null>;
+  timingBarOverlayRef: React.MutableRefObject<TimingBarOverlay | null>;
+  showTimingBarRef: React.MutableRefObject<boolean>;
+  showTimingBackdropRef: React.MutableRefObject<boolean>;
   songEndedRef: React.MutableRefObject<boolean>;
   totalNotesRef: React.MutableRefObject<number>;
   judgedCountRef: React.MutableRefObject<number>;
@@ -191,6 +196,7 @@ export interface CreateRenderTickDeps {
   mkTap: (c: string) => THREE.Group;
   mkTouch: (c: string) => THREE.Group;
   mkProj: (type: NoteType, c: string) => THREE.Group;
+  acquireNoteEntry?: (type: 'tap' | 'touch', colorHex: string) => { group: THREE.Group; projectionGroup: THREE.Group };
   commitJudgement: (note: PreparedNote, judgement: JudgementType, dtMs: number) => void;
   touchEnv: TouchJudgeEnv<PreparedNote>;
 }
@@ -201,6 +207,7 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
     sceneRef,
     cameraRef,
     rendererRef,
+    containerRectRef,
     isPlayingRef,
     isPausedRef,
     gameTimeRef,
@@ -274,6 +281,9 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
     stageBgControllerRef,
     shatterSystemsRef,
     bloomComposerRef,
+    timingBarOverlayRef,
+    showTimingBarRef,
+    showTimingBackdropRef,
     songEndedRef,
     totalNotesRef,
     judgedCountRef,
@@ -302,6 +312,7 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
     mkTap,
     mkTouch,
     mkProj,
+    acquireNoteEntry,
     commitJudgement,
     touchEnv,
   } = deps;
@@ -313,6 +324,12 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
     const camera = cameraRef.current;
     const renderer = rendererRef.current;
     if (!scene || !camera || !renderer) return;
+    const groups = groupsRef.current;
+    if (groups) {
+      const ed = isEditorModeRef.current;
+      groups.editor.visible = ed;
+      groups.editor.matrixWorldAutoUpdate = ed;
+    }
 
     const playing = isPlayingRef.current && !isPausedRef.current && globalAudio.isRunning();
     const curTime = playing ? globalAudio.getCurrentTime() : gameTimeRef.current;
@@ -813,6 +830,7 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
       mkTap,
       mkTouch,
       mkProj,
+      acquireNoteEntry,
       commitJudgement,
       touchEnv,
       retireNoteMeshes,
@@ -849,6 +867,10 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
       shatterSystems: shatterSystemsRef.current,
       bloomComposer: bloomComposerRef.current,
       noteGlowStrength: noteGlowStrengthRef.current,
+      timingBarOverlay: timingBarOverlayRef.current,
+      showTimingBar: showTimingBarRef.current,
+      showTimingBackdrop: showTimingBackdropRef.current,
+      viewportCssHeight: containerRectRef.current?.height ?? 0,
       songEndedRef,
       isEditorModeRef,
       totalNotesRef,

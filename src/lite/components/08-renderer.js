@@ -1,16 +1,22 @@
 /* === 5. Renderer — full perspective projection (mirrors Three.js camera) === */
   var canvas = document.getElementById('game-canvas');
-  /* 拿不到 2d context 时不要在加载阶段抛错（否则整页白屏，菜单也一起废掉） */
-  var ctx = (canvas && canvas.getContext) ? canvas.getContext('2d') : null;
+  /* 拿不到 2d context 时不要在加载阶段抛错（否则整页白屏，菜单也一起废掉）。
+   * 与完整版 GameCanvas2D 对齐：不透明画布跳过整屏 alpha 合成，desynchronized
+   * 走低延迟提交；?nodesync=1 保留给不支持该选项的设备兜底。 */
+  var _liteDesyncDisabled = false;
+  try { _liteDesyncDisabled = /[?&]nodesync=1/.test(window.location.search || ''); } catch (eSearch) {}
+  var ctx = null;
+  if (canvas && canvas.getContext) {
+    try {
+      ctx = canvas.getContext('2d', {
+        alpha: false,
+        desynchronized: !_liteDesyncDisabled
+      });
+    } catch (eCtx) { ctx = null; }
+    if (!ctx) ctx = canvas.getContext('2d');
+  }
   if (ctx) {
     ctx.imageSmoothingEnabled = false;
-    /* Safari 419's canvas predates the text API. Keep rendering alive; only
-     * canvas-drawn feedback text disappears, while all DOM HUD text remains. */
-    if (typeof ctx.fillText !== 'function') ctx.fillText = function () {};
-    if (typeof ctx.strokeText !== 'function') ctx.strokeText = function () {};
-    if (typeof ctx.measureText !== 'function') {
-      ctx.measureText = function () { return { width: 0 }; };
-    }
   }
   var view = { w: 0, h: 0, aspect: 1, cd: 4.96, dpr: 1, pxPerUnit: 0 };
 
@@ -25,6 +31,10 @@
     var rs = (typeof settings !== 'undefined' && settings) ? parseFloat(settings.renderScale) : 1;
     if (!isFinite(rs) || rs <= 0) rs = 1;
     view.dpr = Math.max(0.25, Math.min(2, rs));
+    /* renderScale 相对 CSS 逻辑像素；真实采样比 = view.dpr / devicePixelRatio。
+     * 只有 backing store 比物理像素更密时才让浏览器平滑缩小，其余保持最近邻。 */
+    var screenDpr = (typeof window !== 'undefined' && window.devicePixelRatio) ? window.devicePixelRatio : 1;
+    canvas.style.imageRendering = view.dpr > screenDpr ? 'auto' : 'pixelated';
     view.w = w; view.h = h; view.aspect = w / h;
     view.cd = fitCameraDistance(view.aspect);
     view.pxPerUnit = h / (2 * TAN_HALF_FOV * view.cd); /* world→px at z=0 */
@@ -154,7 +164,6 @@
     projectInto(_planePts[2],  PLANE_HALF_X,  PLANE_HALF_Y, 0, -1000);
     projectInto(_planePts[3], -PLANE_HALF_X,  PLANE_HALF_Y, 0, -1000);
     if (!ok) return;
-    ctx.save();
     ctx.globalAlpha = 0.4;
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 2;
@@ -163,25 +172,24 @@
     for (var i = 1; i < 4; i++) ctx.lineTo(_planePts[i].x, _planePts[i].y);
     ctx.closePath();
     ctx.stroke();
-    ctx.restore();
+    ctx.globalAlpha = 1;
   }
   /* Tunnel: 4 perspective lines from far (z=-spawnLimit) converging to plane corners. */
   function drawTunnel(spawnLimit) {
     var farZ = spawnLimit;
-    ctx.save();
     ctx.globalAlpha = 0.18;
     ctx.strokeStyle = Theme.accent(); /* 与完整版隧道线同色（accentColor） */
     ctx.lineWidth = 1;
+    ctx.beginPath();
     for (var i = 0; i < 4; i++) {
       var okN = projectInto(_p2a, _tunnelCorners[i][0], _tunnelCorners[i][1], 0, -1000);
       var okF = projectInto(_p2b, _tunnelCorners[i][0], _tunnelCorners[i][1], farZ, -100000);
       if (!okN || !okF) continue;
-      ctx.beginPath();
       ctx.moveTo(_p2b.x, _p2b.y);
       ctx.lineTo(_p2a.x, _p2a.y);
-      ctx.stroke();
     }
-    ctx.restore();
+    ctx.stroke();
+    ctx.globalAlpha = 1;
   }
   /* 背景渐变：使用 game.bgStart / game.bgEnd 这一「当前背景」可变状态，
    * 使 bg_change 事件能在游戏过程中实时切换渐变（与完整版行为一致）。

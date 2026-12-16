@@ -5,7 +5,7 @@ import { useMods, getEffectiveMods } from '../stores/modsStore';
 import type { ChartData } from '../types/game';
 import { adjustBrightness, FALLBACK_BG, withAlpha } from '../utils/appHelpers';
 import { hudAccentVars } from '../utils/style';
-import { TimingBar, type TimingBarHandle } from './TimingBar';
+import type { TimingBarHandle } from './TimingBar';
 
 type HudCssVars = React.CSSProperties & { [k: `--${string}`]: string };
 
@@ -102,11 +102,11 @@ export const GameplayHud: React.FC<GameplayHudProps> = React.memo((p) => {
         <div
           ref={p.comboWrapRef}
           className="flex flex-col items-center select-none"
-          style={{ visibility: 'hidden' }}
+          style={{ visibility: 'hidden', contain: 'layout style paint', transform: 'translateZ(0)' }}
         >
           <div
             ref={p.comboNumRef}
-            className="text-[12rem] leading-none font-black font-orbitron text-white/[0.07] tracking-tighter"
+            className="text-[12rem] leading-none font-black font-orbitron text-white/[0.07] tracking-tighter tabular-nums min-w-[3.5ch] text-center"
             style={{ textShadow: 'none' }}
           >
             0
@@ -119,11 +119,11 @@ export const GameplayHud: React.FC<GameplayHudProps> = React.memo((p) => {
           ref={p.comboBurstRef}
           aria-hidden="true"
           className="absolute flex items-center justify-center pointer-events-none"
-          style={{ display: 'none' }}
+          style={{ visibility: 'hidden', opacity: 0, contain: 'layout style paint', willChange: 'transform, opacity' }}
         >
           <div
             ref={p.comboBurstNumRef}
-            className="text-[10rem] font-black font-orbitron text-transparent tracking-tighter"
+            className="text-[10rem] font-black font-orbitron text-transparent tracking-tighter tabular-nums"
             style={{ WebkitTextStroke: `2px ${pal.comboBurstStroke}` }}
           >
             0
@@ -132,20 +132,8 @@ export const GameplayHud: React.FC<GameplayHudProps> = React.memo((p) => {
       </div>
       )}
 
-      {/* Top HUD overlay */}
-      <div
-        className={`absolute inset-x-0 top-0 z-10 pointer-events-none bg-gradient-to-b ${
-          p.isLiteRenderer || p.isVisualSettingsMode
-            ? 'from-transparent to-transparent'
-            : 'from-black/55 via-black/15 to-transparent'
-        }`}
-      >
-        {!p.isLiteRenderer && (
-          <div className="absolute inset-x-0 top-0">
-            <TimingBar ref={p.timingBarRef} key={p.playSession} accentColor={pal.accent} />
-          </div>
-        )}
-
+      {/* Top HUD overlay（顶部黑色渐变已随 TimingBar 一并移至主画布下层，避免压暗彩虹条） */}
+      <div className="absolute inset-x-0 top-0 z-10 pointer-events-none">
         {!p.isVisualSettingsMode && (
         <div className="flex items-start justify-between px-4 pt-2">
           <div data-tutorial-anchor="song">
@@ -169,16 +157,20 @@ export const GameplayHud: React.FC<GameplayHudProps> = React.memo((p) => {
               {p.currentChart.metadata.title}
             </h2>
           </div>
-          <div data-tutorial-anchor="score" className="text-right">
+          <div
+            data-tutorial-anchor="score"
+            className="text-right min-w-[180px]"
+            style={{ contain: 'layout style paint', transform: 'translateZ(0)' }}
+          >
             <div className="text-[10px] font-bold uppercase tracking-widest text-white/50">Score</div>
             <div
               ref={p.scoreRef}
-              className="text-3xl font-black font-orbitron tracking-tight gradient-text"
+              className="text-3xl font-black font-orbitron tracking-tight gradient-text tabular-nums"
               style={{ backgroundImage: `linear-gradient(90deg, #ffffff 0%, ${pal.hudAccentBright} 55%, #fcd34d 100%)` }}
             >
               00000000
             </div>
-            <div ref={p.accRankRef} style={{ color: pal.hudAccentLight }} className="text-xs font-mono">
+            <div ref={p.accRankRef} style={{ color: pal.hudAccentLight }} className="text-xs font-mono tabular-nums">
               ACC: 100.00% | RANK: --
             </div>
           </div>
@@ -313,6 +305,7 @@ export const GameplayHud: React.FC<GameplayHudProps> = React.memo((p) => {
                   background: pal.progressGradient,
                   boxShadow: `0 0 12px ${pal.hudAccent60}`,
                   transform: 'scaleX(0)',
+                  transition: 'transform 80ms linear',
                 }}
               />
             </div>

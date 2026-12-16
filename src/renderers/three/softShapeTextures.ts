@@ -167,11 +167,14 @@ export function makeRingMesh(
       map: rec.texture,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     }),
   );
   mesh.scale.set(rec.size, rec.size, 1);
   if (isBorder) mesh.userData.isBorder = isBorder;
   if (isBorder === 'outer') mesh.layers.enable(OUTLINE_BLOOM_LAYER);
+  mesh.updateMatrix();
+  mesh.matrixAutoUpdate = false;
   return mesh;
 }
 
@@ -191,11 +194,14 @@ export function makeSoftFillMesh(
       map: rec.texture,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     }),
   );
   mesh.scale.set(rec.size, rec.size, 1);
   mesh.position.z = FILL_Z;
   mesh.userData.defaultFill = true;
+  mesh.updateMatrix();
+  mesh.matrixAutoUpdate = false;
   return mesh;
 }
 

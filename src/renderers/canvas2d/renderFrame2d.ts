@@ -130,6 +130,7 @@ export interface RenderFrame2DDeps {
 export function createRenderFrame2D(deps: RenderFrame2DDeps): () => void {
   let cachedSelIds: readonly string[] | null = null;
   let cachedSelSet: Set<string> | null = null;
+  const _tpPos = { x: 0, y: 0 };
   const {
     ctx,
     view,
@@ -307,25 +308,52 @@ export function createRenderFrame2D(deps: RenderFrame2DDeps): () => void {
           const visHi = Math.min(1, tauBandHi);
           if (visLo >= visHi) continue;
 
-          /* Fixed sample count. Adaptive SEGS re-spaced the ribbon whenever the
-           * projected chord crossed 6/16 thresholds; speed changes move that
-           * chord every frame, so the pipe fill visibly flickered. */
-          const SEGS = 16;
+          const isLinearStraight = !midSpeed && (!nodeB.easing || nodeB.easing === 'linear');
           const samples = _samples;
           samples.length = 0;
-          for (let sk = 0; sk <= SEGS; sk++) {
-            const tt = visLo + (visHi - visLo) * (sk / SEGS);
-            const wx = nodeA.x + easeX(tt) * ex;
-            const wy = nodeA.y + easeY(tt) * ey;
-            const wz = zAtTau(tt);
-            const sp = sampleAt(samples.length);
+          if (isLinearStraight) {
+            const zFade = spawnLimit + FADE_ZONE;
+            const wzLo = zAtTau(visLo);
+            const wzHi = zAtTau(visHi);
+            let tFade = -1;
             if (
-              !projectInto(sp, wx, wy, wz, spawnLimit) &&
-              !projectInto(sp, wx, wy, Math.max(spawnLimit, wz), spawnLimit)
-            )
-              continue;
-            sp.alpha = Math.max(0.1, Math.min(1, (wz - spawnLimit) / FADE_ZONE));
-            samples.push(sp);
+              Math.abs(dz) > 1e-6 &&
+              ((wzLo > zFade && wzHi < zFade) || (wzLo < zFade && wzHi > zFade))
+            ) {
+              const tf = (zFade - zA) / dz;
+              if (tf > visLo + 1e-5 && tf < visHi - 1e-5) tFade = tf;
+            }
+            const tCount = tFade >= 0 ? 3 : 2;
+            for (let sk = 0; sk < tCount; sk++) {
+              const tt = sk === 0 ? visLo : sk === 1 && tFade >= 0 ? tFade : visHi;
+              const wx = nodeA.x + tt * ex;
+              const wy = nodeA.y + tt * ey;
+              const wz = zAtTau(tt);
+              const sp = sampleAt(samples.length);
+              if (
+                !projectInto(sp, wx, wy, wz, spawnLimit) &&
+                !projectInto(sp, wx, wy, Math.max(spawnLimit, wz), spawnLimit)
+              )
+                continue;
+              sp.alpha = Math.max(0.1, Math.min(1, (wz - spawnLimit) / FADE_ZONE));
+              samples.push(sp);
+            }
+          } else {
+            const SEGS = 8;
+            for (let sk = 0; sk <= SEGS; sk++) {
+              const tt = visLo + (visHi - visLo) * (sk / SEGS);
+              const wx = nodeA.x + easeX(tt) * ex;
+              const wy = nodeA.y + easeY(tt) * ey;
+              const wz = zAtTau(tt);
+              const sp = sampleAt(samples.length);
+              if (
+                !projectInto(sp, wx, wy, wz, spawnLimit) &&
+                !projectInto(sp, wx, wy, Math.max(spawnLimit, wz), spawnLimit)
+              )
+                continue;
+              sp.alpha = Math.max(0.1, Math.min(1, (wz - spawnLimit) / FADE_ZONE));
+              samples.push(sp);
+            }
           }
           if (samples.length < 2) continue;
 
@@ -421,9 +449,8 @@ export function createRenderFrame2D(deps: RenderFrame2DDeps): () => void {
         const tz = noteZPos(baseSpeed, note.scrollDist, layerCurDist[note.layerIdx]);
         const off = offOf2D(note);
         const ent = toDrawAt(toDraw.length);
-        const tpPos = { x: 0, y: 0 };
-        applyLayerTransform(note.x, note.y, off, tpPos);
-        if (projectInto(ent.p, tpPos.x, tpPos.y, tz, spawnLimit)) {
+        applyLayerTransform(note.x, note.y, off, _tpPos);
+        if (projectInto(ent.p, _tpPos.x, _tpPos.y, tz, spawnLimit)) {
           ent.kind = note.type;
           ent.color = nc;
           ent.id = note.id;

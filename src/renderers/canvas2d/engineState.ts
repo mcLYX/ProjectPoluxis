@@ -4,6 +4,7 @@ import type { SpeedPoint } from '../../utils/beatTime';
 import { globalAudio } from '../../audio/AudioManager';
 import { isAnswerSoundEnabled } from '../../utils/answerSound';
 import { applyJudgeOffset } from '../../stores/judgeOffsetStore';
+import { isInputDebugEnabled, logInputDebug } from '../../utils/inputDebug';
 import { HIT_WINDOW_MS } from '../../gameplayConstants';
 import { calculateNoteScore } from '../../utils/scoring';
 import { EASING_FNS } from '../../utils/easing';
@@ -293,7 +294,7 @@ export function createEngineState2D(deps: EngineState2DDeps) {
     game.maxSlideSpan = rt.maxSlideSpan;
   }
 
-  function resetGame(chart: ChartData): void {
+  function resetGame(chart: ChartData, startSecOverride?: number): void {
     renderState.dirty = true;
     firstFrameReportedRef.current = false;
     clearJudgeMarks();
@@ -335,9 +336,11 @@ export function createEngineState2D(deps: EngineState2DDeps) {
     else setBgMedia2D(null);
     const p = getProps();
     const startSec =
-      !p.isEditorMode && typeof p.gameTime === 'number' && Number.isFinite(p.gameTime) && p.gameTime > 0
-        ? p.gameTime
-        : 0;
+      typeof startSecOverride === 'number' && Number.isFinite(startSecOverride) && startSecOverride >= 0
+        ? startSecOverride
+        : !p.isEditorMode && typeof p.gameTime === 'number' && Number.isFinite(p.gameTime) && p.gameTime > 0
+          ? p.gameTime
+          : 0;
     game.totalNotes = rt.totalNotes;
     game.lastNoteTime = rt.lastNoteTime;
     game.maxSlideSpan = rt.maxSlideSpan;
@@ -859,6 +862,25 @@ export function createEngineState2D(deps: EngineState2DDeps) {
     const judgeTime = applyJudgeOffset(curTime);
     recordPointerSample(pointerTimeline, pid, w.x, w.y, true, true, judgeTime);
     const win = timeWindowOf(tapNotes, curTime, -game.renderDist);
+    const debugTap = isInputDebugEnabled();
+    const nearby = debugTap
+      ? tapNotes
+          .filter((n) => n.type === 'tap' && !n.fake && Math.abs((judgeTime - n.timeSec) * 1000) <= 400)
+          .slice(0, 16)
+          .map((n) => {
+            const ep = effectivePos2D(n);
+            return {
+              id: n.id,
+              timeSec: n.timeSec,
+              dtMs: Math.round((judgeTime - n.timeSec) * 1000),
+              x: ep.x,
+              y: ep.y,
+              dx: Math.round((w.x - ep.x) * 1000) / 1000,
+              dy: Math.round((w.y - ep.y) * 1000) / 1000,
+              judged: game.judged[n.id],
+            };
+          })
+      : [];
     const dec = judgeTapCore(
       tapNotes.slice(win.first, win.last),
       w.x,
@@ -867,6 +889,27 @@ export function createEngineState2D(deps: EngineState2DDeps) {
       tapEnv2D,
       tapJudgeDeps,
     );
+    if (debugTap) {
+      const pointers: Record<string, unknown> = {};
+      for (const key of Object.keys(game.pointers)) {
+        const p = game.pointers[key];
+        pointers[key] = { x: p.x, y: p.y, down: p.down, active: p.active, type: p.type };
+      }
+      logInputDebug('2d-tap-decision', {
+        pid,
+        type,
+        eventTimeStamp,
+        rawChartTime: curTime,
+        judgeTime,
+        worldX: w.x,
+        worldY: w.y,
+        screenX: sx,
+        screenY: sy,
+        pointers,
+        nearby,
+        hit: dec ? { id: dec.note.id, judgement: dec.judgement, dtMs: dec.dtMs } : null,
+      });
+    }
     if (!dec) return;
     commitJudge(dec.note.id, dec.judgement, dec.dtMs);
     if (!isAnswerSoundEnabled()) globalAudio.playHitSound('tap');

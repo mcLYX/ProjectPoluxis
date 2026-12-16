@@ -56,12 +56,13 @@ import {
   type TimePlaneFrame,
 } from '../renderers/three/timePlane';
 import { setupThreeScene, syncStageBgLayer, setClassicBgColors, type BloomComposerState, type ClassicBgState } from '../renderers/three/sceneSetup';
+import type { TimingBarOverlay } from '../renderers/three/timingBarOverlay';
+import type { TimingMarker } from './timingBarShared';
 import {
   resetAmbientBg as resetAmbientBgHelper,
   applyBgEvent as applyBgEventHelper,
 } from '../renderers/three/ambientBg';
 import {
-  retireNoteMeshes as retireNoteMeshesHelper,
   createNoteMeshFactory,
 } from '../renderers/three/noteMeshFactory';
 import { createRenderTick } from '../renderers/three/renderTick';
@@ -77,8 +78,15 @@ import {
   eventToChartTime,
   recordPointerSample,
   findPointerHitTimeInWindow,
+  observeInputEventTimeStamp,
+  isStaleInputEventTimeStamp,
 } from '../shared/inputTimeline';
 import { applyJudgeOffset } from '../stores/judgeOffsetStore';
+import {
+  installInputDebugGlobalEvents,
+  isInputDebugEnabled,
+  logInputDebug,
+} from '../utils/inputDebug';
 export type { SlideRt };
 export { _unitGeo, makeSoftRingTexture };
 
@@ -183,6 +191,14 @@ interface GameCanvasProps {
   disableExtraContent?: boolean;
   /** 当前游玩曲目 ID（用于识别内置曲目）。 */
   songId?: string;
+  /** 是否在主 WebGL 画布顶部叠加渲染 TimingBar（playing / paused）。 */
+  showTimingBar?: boolean;
+  /** 是否在 TimingBar 下层渲染顶部半透明黑色渐变（VisualSettings 标定模式下关闭）。 */
+  showTimingBackdrop?: boolean;
+  /** 注册/注销顶部判定条的命令式 push 回调。 */
+  onRegisterJudgeSink?: (push: ((marker: TimingMarker) => void) | null) => void;
+  appFrameTickRef?: React.RefObject<(() => void) | null>;
+  threeLoopActiveRef?: React.MutableRefObject<boolean>;
 }
 
 // 共享游戏常数（TAP_SIZE/SLIDE_HALF/OUTLINE_BLOOM_LAYER/JUDGE_Z/判定窗口/ring 外观等）
@@ -237,6 +253,11 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   bgTheme = DEFAULT_BG_THEME,
   disableExtraContent = false,
   songId,
+  showTimingBar = false,
+  showTimingBackdrop = true,
+  onRegisterJudgeSink,
+  appFrameTickRef,
+  threeLoopActiveRef,
 }) => {
   const hasAuthoredBg = Boolean(hasStoryboard || bgMedia?.image || bgMedia?.video);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -379,6 +400,13 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   const composerRef = useRef<EffectComposer | null>(null);
   /** 描边专属 Bloom：半分辨率离屏 + 双向模糊 + 按强度加色合成。 */
   const bloomComposerRef = useRef<BloomComposerState | null>(null);
+  const timingBarOverlayRef = useRef<TimingBarOverlay | null>(null);
+  const showTimingBarRef = useRef(showTimingBar);
+  showTimingBarRef.current = showTimingBar;
+  const showTimingBackdropRef = useRef(showTimingBackdrop);
+  showTimingBackdropRef.current = showTimingBackdrop;
+  const onRegisterJudgeSinkRef = useRef(onRegisterJudgeSink);
+  onRegisterJudgeSinkRef.current = onRegisterJudgeSink;
   /** Ambient particle field for allowDynamicBackground when chart.effectToggles.dynamicBg. */
   const particleFieldRef = useRef<THREE.Points | null>(null);
   /** Particle velocity buffer (one vec3 per point) for the ambient field. */
@@ -598,8 +626,9 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     },
   );
   const eventByIdRef = useRef<Map<string, ResolvedEvent>>(new Map());
-  const retireNoteMeshes = (note: PreparedNote) =>
-    retireNoteMeshesHelper(note, noteMeshesRef.current, slideMeshesRef.current);
+  const retireNoteMeshesRef = useRef<(note: PreparedNote) => void>(() => {});
+  const clearPoolsRef = useRef<() => void>(() => {});
+  const retireNoteMeshes = (note: PreparedNote) => retireNoteMeshesRef.current(note);
   const { rebuildEventState, resetPlayState, syncEditorChartState, handleEvent, dispatchNoteTrigger } = createPlayStateController({
     eventsRef, nextEventIdxRef, currentTextRef, currentNoteColorRef, currentBgRef,
     noteMeshesRef, slideMeshesRef, activeBurstsRef, judgedNotesRef, songEndedRef,
@@ -616,6 +645,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     noteMeshesRef.current.clear();
     slideMeshesRef.current.forEach(disposeSlideMeshSet);
     slideMeshesRef.current.clear();
+    clearPoolsRef.current();
   }, [skinTextures]);
 
   // 默认皮肤自定义项：同步到 ref（颜色/透明度/开关每帧实时读取，不销毁网格）。
@@ -635,6 +665,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       noteMeshesRef.current.clear();
       slideMeshesRef.current.forEach(disposeSlideMeshSet);
       slideMeshesRef.current.clear();
+      clearPoolsRef.current();
     }
   }, [defaultSkinOuterWidth, defaultSkinJudgeWidth]);
   useEffect(() => {
@@ -666,7 +697,20 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       syncEditorChartStateRef.current(noteIndexRef.current);
       return;
     }
-    resetPlayStateRef.current();
+    /* 同一局内切谱（如校准向导第 3 步切纯 tap）时 gameTime prop 不会随游玩
+     * 实时更新；必须用当前音频谱面时间预标记新谱面里已过去的音符，否则下一帧
+     * 会把它们批量判成 Miss。新开局 playSession 已变化，仍走 gameTime 起点。 */
+    const liveStart =
+      prev !== null &&
+      prev.playSession === playSession &&
+      !isEditorMode &&
+      isPlaying &&
+      !isPaused &&
+      globalAudio.isRunning()
+        ? Math.max(0, globalAudio.getCurrentTime())
+        : undefined;
+    resetPlayStateRef.current(liveStart);
+    timingBarOverlayRef.current?.reset();
     judgeCursorRef.current = 0;
     clearPointerTimeline(pointerTimelineRef.current);
     firstFrameReportedRef.current = false; // 新的一局：重新等待首帧上报
@@ -765,10 +809,10 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
 
   useEffect(() => {
     if (!containerRef.current) return;
-    return setupThreeScene({
+    const cleanup = setupThreeScene({
       container: containerRef.current,
       chart, projectorRef, storyboardBridge, gameCanvasRef, hasAuthoredBg, hasStoryboard, hasCustomAudio,
-      sceneRef, cameraRef, rendererRef, groupsRef, composerRef, bloomComposerRef,
+      sceneRef, cameraRef, rendererRef, groupsRef, composerRef, bloomComposerRef, timingBarOverlayRef, onRegisterJudgeSinkRef,
       particleFieldRef, particleVelRef, particleSpriteRef, classicBgRef, stageBgControllerRef, ultraWallsRef, ultraLightPoolRef,
       shatterSystemsRef, selectionGizmoRef, beatPlaneFillRef, timePlaneEdgeRef, timePlaneFillRef,
       timePlaneCandidatesRef, multiGizmosRef, planeHintGizmosRef,
@@ -776,10 +820,23 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       bgThemeRef, disableExtraContentRef, songIdRef,
       renderDistRef, containerRectRef, resizeRendererRef, viewportActiveRef, runningRef,
       animIdRef, lastTickPerfRef, startLoopRef, songEndTimerRef,
+      appFrameTickRef, threeLoopActiveRef,
       tick, resetPlayState,
     });
+    return () => {
+      cleanup();
+      clearPoolsRef.current();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [antialias, allowDynamicLighting]);
+  }, [antialias, allowDynamicLighting, hasAuthoredBg, hasStoryboard]);
+
+  useEffect(() => {
+    const sink = timingBarOverlayRef.current?.push ?? null;
+    onRegisterJudgeSink?.(sink);
+    return () => {
+      onRegisterJudgeSink?.(null);
+    };
+  }, [onRegisterJudgeSink]);
 
   // 3D 动态背景主题/开关热切换：仅替换背景层，不重建 WebGL 上下文。
   useEffect(() => {
@@ -978,11 +1035,14 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   // 默认皮肤：为音符添加 内框(紧贴音符、跟随音符色，Line 恒 1px) + 外框(软边纹理，
   // 颜色/粗细/透明度可调)。外框内径 = 内框外径（视觉上附着在内框上）；颜色/透明度
   // 逐帧由渲染循环设置，粗细在创建时烘焙纹理、设置变更时经 effect 重建网格。
-  const { mkTap, mkTouch, pickProj, projSize, mkProj, ensureSlideMeshes } = createNoteMeshFactory({
+  const { mkTap, mkTouch, pickProj, projSize, mkProj, ensureSlideMeshes, acquireNoteEntry, retireNoteMeshesPooled, clearPools } = createNoteMeshFactory({
     sceneRef, groupsRef, slideMeshesRef, skinTexturesRef,
     defaultSkinOuterWidthRef, defaultSkinOuterColorRef, defaultSkinJudgeWidthRef,
     isEditorModeRef, autoPlayRef,
   });
+  retireNoteMeshesRef.current = (note: PreparedNote) =>
+    retireNoteMeshesPooled(note, noteMeshesRef.current, slideMeshesRef.current);
+  clearPoolsRef.current = clearPools;
   const getAllNodesEff = (note: PreparedNote) => {
     const arr = getAllNodes(note);
     const off = offOf(note);
@@ -1129,7 +1189,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   };
 
   const tick = createRenderTick({
-    lastTickPerfRef, sceneRef, cameraRef, rendererRef,
+    lastTickPerfRef, sceneRef, cameraRef, rendererRef, containerRectRef,
     isPlayingRef, isPausedRef, gameTimeRef, lastTickTimeRef,
     eventsRef, nextEventIdxRef, runtimeRef, speedRef, editorDepthRef,
     isEditorModeRef, activeToolRef, resolvedRef, currentNoteColorRef, currentBgRef,
@@ -1146,14 +1206,14 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     defaultSkinInnerEnabledRef, defaultSkinOuterEnabledRef,
     defaultSkinOuterColorRef, defaultSkinOuterAlphaRef, projectionLeadRef, noteGlowStrengthRef,
     effectTogglesRef, ultraWallsRef, ultraLightPoolRef, activeBurstsRef, particleFieldRef,
-    particleVelRef, classicBgRef, stageBgControllerRef, shatterSystemsRef, bloomComposerRef, songEndedRef,
+    particleVelRef, classicBgRef, stageBgControllerRef, shatterSystemsRef, bloomComposerRef, timingBarOverlayRef, showTimingBarRef, showTimingBackdropRef, songEndedRef,
     totalNotesRef, judgedCountRef, lastNoteTimeRef, songEndTimerRef,
     onSongEndRef, firstFrameReportedRef, onFirstFrameRef,
     rebuildEventState, handleEvent, computeTimePlaneFrame,
     updateBeatGuide, updateTimePlanePreview, updatePlaneHintGizmos,
     pointerAtDepth, noteDepthAt, layerIdxOf, offOf, layerOffAtIdx,
     landingOffOfInto, retireNoteMeshes, getAllNodesEff, processSlide,
-    ensureSlideMeshes, getSlideRt, mkTap, mkTouch, mkProj, commitJudgement, touchEnv,
+    ensureSlideMeshes, getSlideRt, mkTap, mkTouch, mkProj, acquireNoteEntry, commitJudgement, touchEnv,
   });
   renderOnceRef.current = tick;
 
@@ -1162,18 +1222,363 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
 
   /* 手势分类与落音已迁至 ../systems/quickCreate（3D/2D 共用）；本文件仅保留事件接线。 */
 
+  // 高频指针事件直接绑定原生 DOM 监听器（绕开 React 合成事件派发开销），
+  // 通过 ref 持有最新回调，避免频繁解绑/重绑。
+  const pointerHandlersRef = useRef<{
+    down: (e: PointerEvent, host: HTMLElement) => void;
+    move: (e: PointerEvent) => void;
+    up: (e: PointerEvent, host: HTMLElement) => void;
+    cancel: (e: PointerEvent, host: HTMLElement) => void;
+    leave: (e: PointerEvent) => void;
+  }>({
+    down: () => {},
+    move: () => {},
+    up: () => {},
+    cancel: () => {},
+    leave: () => {},
+  });
+
+  pointerHandlersRef.current.down = (e: PointerEvent, host: HTMLElement) => {
+    /* 编辑器右键 = 取消选中（单选 / 放置工具）；在 updatePointer 之前返回，
+       右键既不进入判定/放置/quick-create 任何分支，也不写入 pointersRef
+       （否则没有配对的 pointerup，悬停态与 QC 轨迹会残留）。 */
+    if (shouldDeselectOnRightClick(e.button, !!isEditorModeRef.current, activeToolRef.current)) {
+      e.preventDefault();
+      /* 时间平面选择模式：没有选中音符时右键 = 退回「选择平面」阶段
+       *（与点击平面右上角的 × 等效）。 */
+      const tp = timePlaneStore.getSnapshot();
+      if (tp.enabled && tp.beat !== null && selectionStore.getSnapshot().focus === null) {
+        timePlaneStore.setBeat(null);
+      }
+      onSelectEditorNoteRef.current?.(null);
+      return;
+    }
+    /* 触摸显式阻止默认行为（与 Lite 的 handleTapInput 同口径）：iOS Safari 里
+     * pointerdown 的 preventDefault 能压掉「把后续手指识别成缩放手势」的分支，
+     * 否则第二指落下时浏览器可能给触点发 pointercancel —— 该触点会立刻从判定表
+     * 里消失，同样表现为双 slide 断一条。此处挂载为 { passive: false }。 */
+    if (e.pointerType !== 'mouse') e.preventDefault();
+    updatePointer(e.pointerId, e.clientX, e.clientY, true, e.pointerType);
+    const p = pointersRef.current.get(e.pointerId);
+    if (!p) return;
+    recordGameplaySample(e.pointerId, e.timeStamp);
+    const inQC = isEditorModeRef.current && activeToolRef.current === 'quick-create';
+    if (inQC) {
+      // Read audio time so the gesture beat is precise.
+      const playing = isPlayingRef.current && !isPausedRef.current;
+      const tSec = playing ? globalAudio.getCurrentTime() : gameTimeRef.current;
+      const beat = chartTimeToBeat(tSec);
+      const track: QCTrack = {
+        pointerId: e.pointerId,
+        pressTimeSec: tSec,
+        pressBeat: beat,
+        pressX: p.x,
+        pressY: p.y,
+        trajectory: [{ tSec, beat, x: p.x, y: p.y }],
+        lastPlacedBeat: null,
+        gesture: 'undecided',
+      };
+      qcTracksRef.current.set(e.pointerId, track);
+      // capture the pointer so drags outside the viewport still produce
+      // pointerup events on this element.
+      host.setPointerCapture?.(e.pointerId);
+      e.preventDefault();
+      return;
+    }
+    /* 捕获指针：编辑器拖拽 / 游玩手势可能在画布外的其它控件上松开，没有
+     * capture 时 pointerup 不会回到本容器，pointersRef 里的 down 会一直残留
+     * （表现为「还按着，要再点一下才恢复」）。QC 分支已单独捕获，这里补全。 */
+    host.setPointerCapture?.(e.pointerId);
+    /* pointerId 透传给判定层：故事板的判定拦截（§3.7 v3）在 tap 判定入口收口，
+       指针本身仍留在 pointersRef 里（故事板要靠它画反馈），过滤只发生在判定侧。 */
+    handlePointerInteraction(p.x, p.y, e.pointerId, e.timeStamp);
+  };
+
+  pointerHandlersRef.current.move = (e: PointerEvent) => {
+    const inQC = isEditorModeRef.current && activeToolRef.current === 'quick-create';
+    if (inQC) {
+      // Quick-create 手势需要即时高精度采样（分类速度/位移），不走节流。
+      const existing = pointersRef.current.get(e.pointerId);
+      const down = existing ? existing.down : false;
+      updatePointer(e.pointerId, e.clientX, e.clientY, down, e.pointerType);
+      const track = qcTracksRef.current.get(e.pointerId);
+      const p = pointersRef.current.get(e.pointerId);
+      if (!track || !p) return;
+      const playing = isPlayingRef.current && !isPausedRef.current;
+      const tSec = playing ? globalAudio.getCurrentTime() : gameTimeRef.current;
+      const beat = chartTimeToBeat(tSec);
+      qc.pushSample(track, tSec, beat, p.x, p.y);
+      qc.move(track, beat);
+      return;
+    }
+    if (!isEditorModeRef.current && isPlayingRef.current && !isPausedRef.current) {
+      // 游玩态立即记录带真实硬件时间戳的轨迹，避免 rAF 节流丢弃帧间扫过坐标。
+      const existing = pointersRef.current.get(e.pointerId);
+      const down = existing ? existing.down : false;
+      updatePointer(e.pointerId, e.clientX, e.clientY, down, e.pointerType);
+      recordGameplaySample(e.pointerId, e.timeStamp);
+      return;
+    }
+    // 编辑器非 QC：rAF 节流合并同帧多次 move，避免触摸拖动时的高频分配 + layout 读。
+    pendingMoveRef.current.set(e.pointerId, { cx: e.clientX, cy: e.clientY, pointerType: e.pointerType });
+    if (moveRafRef.current === null) {
+      moveRafRef.current = requestAnimationFrame(() => {
+        moveRafRef.current = null;
+        const pending = pendingMoveRef.current;
+        if (pending.size === 0) return;
+        for (const [pid, m] of pending) {
+          const existing = pointersRef.current.get(pid);
+          const down = existing ? existing.down : false;
+          updatePointer(pid, m.cx, m.cy, down, m.pointerType);
+        }
+        pending.clear();
+      });
+    }
+  };
+
+  pointerHandlersRef.current.up = (e: PointerEvent, host: HTMLElement) => {
+    /* 时间平面选择模式：抬起那一刻确定所指平面（抬起而非按下，兼容触屏）。
+     * 只在该模式的选择阶段 + 放置工具下生效。 */
+    {
+      const tp = timePlaneStore.getSnapshot();
+      if (
+        isEditorModeRef.current && tp.enabled &&
+        activeToolRef.current !== 'quick-create' &&
+        tp.beat === null && tp.previewBeat !== null
+      ) {
+        timePlaneStore.setBeat(tp.previewBeat);
+      }
+    }
+    const inQC = isEditorModeRef.current && activeToolRef.current === 'quick-create';
+    const track = inQC ? qcTracksRef.current.get(e.pointerId) : undefined;
+    if (track) {
+      // Append release-time sample for final classification.
+      const playing = isPlayingRef.current && !isPausedRef.current;
+      const tSec = playing ? globalAudio.getCurrentTime() : gameTimeRef.current;
+      const beat = chartTimeToBeat(tSec);
+      const p = pointersRef.current.get(e.pointerId);
+      if (p) qc.pushSample(track, tSec, beat, p.x, p.y);
+      qc.up(track);
+      qcTracksRef.current.delete(e.pointerId);
+    }
+    if (isPlayingRef.current && !isPausedRef.current && !isEditorModeRef.current) {
+      const p = pointersRef.current.get(e.pointerId);
+      if (p) {
+        const rawT = eventToChartTime(
+          e.timeStamp,
+          performance.now(),
+          globalAudio.getCurrentTime(),
+          globalAudio.getPlaybackRate(),
+        );
+        recordPointerSample(
+          pointerTimelineRef.current,
+          e.pointerId,
+          p.x,
+          p.y,
+          false,
+          e.pointerType === 'mouse',
+          applyJudgeOffset(rawT),
+        );
+      }
+    }
+    removePointer(e.pointerId);
+    // pointerup 后浏览器通常已自动释放；只在仍捕获时显式释放，避免抛 NotFoundError。
+    if (host.hasPointerCapture?.(e.pointerId)) host.releasePointerCapture(e.pointerId);
+  };
+
+  pointerHandlersRef.current.cancel = (e: PointerEvent, host: HTMLElement) => {
+    qcTracksRef.current.delete(e.pointerId);
+    if (isPlayingRef.current && !isPausedRef.current && !isEditorModeRef.current) {
+      const p = pointersRef.current.get(e.pointerId);
+      if (p) {
+        const rawT = eventToChartTime(
+          e.timeStamp,
+          performance.now(),
+          globalAudio.getCurrentTime(),
+          globalAudio.getPlaybackRate(),
+        );
+        recordPointerSample(
+          pointerTimelineRef.current,
+          e.pointerId,
+          p.x,
+          p.y,
+          false,
+          e.pointerType === 'mouse',
+          applyJudgeOffset(rawT),
+        );
+      }
+    }
+    removePointer(e.pointerId);
+    if (host.hasPointerCapture?.(e.pointerId)) host.releasePointerCapture(e.pointerId);
+  };
+
+  pointerHandlersRef.current.leave = (e: PointerEvent) => {
+    /* 触摸/笔一律不靠 leave 收尾（防止多指触点间误判离开导致滑条断触）；
+     * 鼠标只在「未按下」时清理悬停残留。 */
+    if (e.pointerType !== 'mouse') return;
+    if (pointersRef.current.get(e.pointerId)?.down) return;
+    if (dragPointerIdRef.current === e.pointerId) return;
+    qcTracksRef.current.delete(e.pointerId);
+    if (isPlayingRef.current && !isPausedRef.current && !isEditorModeRef.current) {
+      const p = pointersRef.current.get(e.pointerId);
+      if (p) {
+        const rawT = eventToChartTime(
+          e.timeStamp,
+          performance.now(),
+          globalAudio.getCurrentTime(),
+          globalAudio.getPlaybackRate(),
+        );
+        recordPointerSample(
+          pointerTimelineRef.current,
+          e.pointerId,
+          p.x,
+          p.y,
+          false,
+          e.pointerType === 'mouse',
+          applyJudgeOffset(rawT),
+        );
+      }
+    }
+    removePointer(e.pointerId);
+  };
+
   // iOS Safari 15+ shows a text-selection "loupe" (magnifier) on double-tap +
   // hold that CSS alone cannot suppress. The only reliable fix is preventDefault
   // on the native touchstart — and it MUST be non-passive, because React's
   // onTouchStart is registered passively and its preventDefault() is ignored.
-  // Pointer events (used for gameplay/editor input) still fire normally, so note
-  // tapping and editor dragging are completely unaffected.
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const onTouchStart = (e: TouchEvent) => { e.preventDefault(); };
+    installInputDebugGlobalEvents();
+    const stopInGameplay = (e: Event) => {
+      if (!isEditorModeRef.current && isPlayingRef.current && !isPausedRef.current) {
+        e.stopPropagation();
+      }
+    };
+    const onTouchStart = (e: TouchEvent) => {
+      observeInputEventTimeStamp(e.timeStamp);
+      if (isInputDebugEnabled()) {
+        logInputDebug('container-touchstart', {
+          playing: isPlayingRef.current,
+          paused: isPausedRef.current,
+          editor: isEditorModeRef.current,
+          changed: e.changedTouches.length,
+          touches: e.touches.length,
+        });
+      }
+      e.preventDefault();
+      stopInGameplay(e);
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      stopInGameplay(e);
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      observeInputEventTimeStamp(e.timeStamp);
+      stopInGameplay(e);
+    };
+    const onDown = (e: PointerEvent) => {
+      observeInputEventTimeStamp(e.timeStamp);
+      if (isInputDebugEnabled()) {
+        const cached = containerRectRef.current;
+        const live = el.getBoundingClientRect();
+        const raw = globalAudio.getCurrentTime();
+        const chartTime = eventToChartTime(
+          e.timeStamp,
+          performance.now(),
+          raw,
+          globalAudio.getPlaybackRate(),
+        );
+        logInputDebug('container-pointerdown', {
+          pointerId: e.pointerId,
+          pointerType: e.pointerType,
+          isPrimary: e.isPrimary,
+          clientX: e.clientX,
+          clientY: e.clientY,
+          rawChartTime: raw,
+          eventChartTime: chartTime,
+          judgeTime: applyJudgeOffset(chartTime),
+          staleTimeStamp: isStaleInputEventTimeStamp(e.timeStamp),
+          playing: isPlayingRef.current,
+          paused: isPausedRef.current,
+          editor: isEditorModeRef.current,
+          rectDrift: cached
+            ? { left: live.left - cached.left, top: live.top - cached.top, width: live.width - cached.width, height: live.height - cached.height }
+            : null,
+        });
+      }
+      stopInGameplay(e);
+      pointerHandlersRef.current.down(e, el);
+    };
+    const onMove = (e: PointerEvent) => {
+      stopInGameplay(e);
+      pointerHandlersRef.current.move(e);
+    };
+    const onUp = (e: PointerEvent) => {
+      observeInputEventTimeStamp(e.timeStamp);
+      if (isInputDebugEnabled()) {
+        logInputDebug('container-pointerup', {
+          pointerId: e.pointerId,
+          pointerType: e.pointerType,
+          rawChartTime: globalAudio.getCurrentTime(),
+          playing: isPlayingRef.current,
+          paused: isPausedRef.current,
+        });
+      }
+      stopInGameplay(e);
+      pointerHandlersRef.current.up(e, el);
+    };
+    const onCancel = (e: PointerEvent) => {
+      observeInputEventTimeStamp(e.timeStamp);
+      if (isInputDebugEnabled()) {
+        logInputDebug('container-pointercancel', {
+          pointerId: e.pointerId,
+          pointerType: e.pointerType,
+          rawChartTime: globalAudio.getCurrentTime(),
+          playing: isPlayingRef.current,
+          paused: isPausedRef.current,
+        });
+      }
+      stopInGameplay(e);
+      pointerHandlersRef.current.cancel(e, el);
+    };
+    const onLeave = (e: PointerEvent) => {
+      observeInputEventTimeStamp(e.timeStamp);
+      if (isInputDebugEnabled() && e.pointerType !== 'mouse') {
+        logInputDebug('container-pointerleave-ignored', {
+          pointerId: e.pointerId,
+          pointerType: e.pointerType,
+        });
+      }
+      pointerHandlersRef.current.leave(e);
+    };
     el.addEventListener('touchstart', onTouchStart, { passive: false });
-    return () => el.removeEventListener('touchstart', onTouchStart);
+    el.addEventListener('touchmove', onTouchMove, { passive: true });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    el.addEventListener('pointerdown', onDown, { passive: false });
+    el.addEventListener('pointermove', onMove, { passive: true });
+    el.addEventListener('pointerup', onUp, { passive: true });
+    el.addEventListener('pointercancel', onCancel, { passive: true });
+    el.addEventListener('pointerover', stopInGameplay, { passive: true });
+    el.addEventListener('pointerout', stopInGameplay, { passive: true });
+    el.addEventListener('gotpointercapture', stopInGameplay, { passive: true });
+    el.addEventListener('lostpointercapture', stopInGameplay, { passive: true });
+    el.addEventListener('pointerleave', onLeave, { passive: true });
+    return () => {
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
+      el.removeEventListener('pointerdown', onDown);
+      el.removeEventListener('pointermove', onMove);
+      el.removeEventListener('pointerup', onUp);
+      el.removeEventListener('pointercancel', onCancel);
+      el.removeEventListener('pointerover', stopInGameplay);
+      el.removeEventListener('pointerout', stopInGameplay);
+      el.removeEventListener('gotpointercapture', stopInGameplay);
+      el.removeEventListener('lostpointercapture', stopInGameplay);
+      el.removeEventListener('pointerleave', onLeave);
+    };
   }, []);
 
   return (
@@ -1182,229 +1587,10 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       className={`relative w-full h-full select-none touch-none overflow-hidden ${
         isEditorMode ? (activeEditorTool === 'select' ? 'cursor-move' : activeEditorTool === 'quick-create' ? 'cursor-grab' : 'cursor-crosshair') : 'cursor-crosshair'
       }`}
-      onPointerDown={(e) => {
-        /* 编辑器右键 = 取消选中（单选 / 放置工具）；在 updatePointer 之前返回，
-           右键既不进入判定/放置/quick-create 任何分支，也不写入 pointersRef
-           （否则没有配对的 pointerup，悬停态与 QC 轨迹会残留）。 */
-        if (shouldDeselectOnRightClick(e.button, !!isEditorModeRef.current, activeToolRef.current)) {
-          e.preventDefault();
-          /* 时间平面选择模式：没有选中音符时右键 = 退回「选择平面」阶段
-           *（与点击平面右上角的 × 等效）。 */
-          const tp = timePlaneStore.getSnapshot();
-          if (tp.enabled && tp.beat !== null && selectionStore.getSnapshot().focus === null) {
-            timePlaneStore.setBeat(null);
-          }
-          onSelectEditorNoteRef.current?.(null);
-          return;
-        }
-        /* 触摸显式阻止默认行为（与 Lite 的 handleTapInput 同口径）：iOS Safari 里
-         * pointerdown 的 preventDefault 能压掉「把后续手指识别成缩放手势」的分支，
-         * 否则第二指落下时浏览器可能给触点发 pointercancel —— 该触点会立刻从判定表
-         * 里消失，同样表现为双 slide 断一条。React 的 pointerdown 监听不是 passive，
-         * 这里的 preventDefault 有效（touchstart 上那层非被动监听只兜 loupe）。 */
-        if (e.pointerType !== 'mouse') e.preventDefault();
-        updatePointer(e.pointerId, e.clientX, e.clientY, true, e.pointerType);
-        const p = pointersRef.current.get(e.pointerId);
-        if (!p) return;
-        recordGameplaySample(e.pointerId, e.timeStamp);
-        const inQC = isEditorModeRef.current && activeToolRef.current === 'quick-create';
-        if (inQC) {
-          // Read audio time so the gesture beat is precise.
-          const playing = isPlayingRef.current && !isPausedRef.current;
-          const tSec = playing ? globalAudio.getCurrentTime() : gameTimeRef.current;
-          const beat = chartTimeToBeat(tSec);
-          const track: QCTrack = {
-            pointerId: e.pointerId,
-            pressTimeSec: tSec,
-            pressBeat: beat,
-            pressX: p.x,
-            pressY: p.y,
-            trajectory: [{ tSec, beat, x: p.x, y: p.y }],
-            lastPlacedBeat: null,
-            gesture: 'undecided',
-          };
-          qcTracksRef.current.set(e.pointerId, track);
-          // capture the pointer so drags outside the viewport still produce
-          // onpointerup events on this element.
-          (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
-          e.preventDefault();
-          return;
-        }
-        /* 捕获指针：编辑器拖拽 / 游玩手势可能在画布外的其它控件上松开，没有
-         * capture 时 pointerup 不会回到本容器，pointersRef 里的 down 会一直残留
-         * （表现为「还按着，要再点一下才恢复」）。QC 分支已单独捕获，这里补全。 */
-        (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
-        /* pointerId 透传给判定层：故事板的判定拦截（§3.7 v3）在 tap 判定入口收口，
-           指针本身仍留在 pointersRef 里（故事板要靠它画反馈），过滤只发生在判定侧。 */
-        handlePointerInteraction(p.x, p.y, e.pointerId, e.timeStamp);
-      }}
       onContextMenu={(e) => {
         /* 编辑器内屏蔽系统右键菜单：右键已被赋予「取消选中」语义。
            非编辑（游玩）态仍放行系统菜单。 */
         if (isEditorModeRef.current) e.preventDefault();
-      }}
-      onPointerMove={(e) => {
-        const inQC = isEditorModeRef.current && activeToolRef.current === 'quick-create';
-        if (inQC) {
-          // Quick-create 手势需要即时高精度采样（分类速度/位移），不走节流。
-          const existing = pointersRef.current.get(e.pointerId);
-          const down = existing ? existing.down : false;
-          updatePointer(e.pointerId, e.clientX, e.clientY, down, e.pointerType);
-          const track = qcTracksRef.current.get(e.pointerId);
-          const p = pointersRef.current.get(e.pointerId);
-          if (!track || !p) return;
-          const playing = isPlayingRef.current && !isPausedRef.current;
-          const tSec = playing ? globalAudio.getCurrentTime() : gameTimeRef.current;
-          const beat = chartTimeToBeat(tSec);
-          qc.pushSample(track, tSec, beat, p.x, p.y);
-          qc.move(track, beat);
-          return;
-        }
-        if (!isEditorModeRef.current && isPlayingRef.current && !isPausedRef.current) {
-          // 游玩态立即记录带真实硬件时间戳的轨迹，避免 rAF 节流丢弃帧间扫过坐标。
-          const existing = pointersRef.current.get(e.pointerId);
-          const down = existing ? existing.down : false;
-          updatePointer(e.pointerId, e.clientX, e.clientY, down, e.pointerType);
-          recordGameplaySample(e.pointerId, e.timeStamp);
-          return;
-        }
-        // 编辑器非 QC：rAF 节流合并同帧多次 move，避免触摸拖动时的高频分配 + layout 读。
-        // 判定（tap 在 down 同步处理）不受影响；slide 链在 tick 读 pointersRef，
-        // move 延迟一帧（≤16ms）对判定窗口无感知差异。
-        pendingMoveRef.current.set(e.pointerId, { cx: e.clientX, cy: e.clientY, pointerType: e.pointerType });
-        if (moveRafRef.current === null) {
-          moveRafRef.current = requestAnimationFrame(() => {
-            moveRafRef.current = null;
-            const pending = pendingMoveRef.current;
-            if (pending.size === 0) return;
-            for (const [pid, m] of pending) {
-              // 允许悬停（未按下）的指针也进入 pointersRef：touch 音符是悬停触发，
-              // 若仅更新已存在的指针，未按下过的鼠标/触摸永远不会被记录，悬停判定失效。
-              // 已 up/removePointer 删除的幽灵指针由 removePointer 负责，此处无需跳过。
-              const existing = pointersRef.current.get(pid);
-              const down = existing ? existing.down : false;
-              updatePointer(pid, m.cx, m.cy, down, m.pointerType);
-            }
-            pending.clear();
-          });
-        }
-      }}
-      onPointerUp={(e) => {
-        /* 时间平面选择模式：抬起那一刻确定所指平面（抬起而非按下，兼容触屏）。
-         * 只在该模式的选择阶段 + 放置工具下生效。 */
-        {
-          const tp = timePlaneStore.getSnapshot();
-          /* 放置工具与选择工具都要能选平面（快速制谱除外）—— 之前只放行放置工具，
-           * 导致选择工具下「松手没反应」，只能看不能选。 */
-          if (
-            isEditorModeRef.current && tp.enabled &&
-            activeToolRef.current !== 'quick-create' &&
-            tp.beat === null && tp.previewBeat !== null
-          ) {
-            timePlaneStore.setBeat(tp.previewBeat);
-          }
-        }
-        const inQC = isEditorModeRef.current && activeToolRef.current === 'quick-create';
-        const track = inQC ? qcTracksRef.current.get(e.pointerId) : undefined;
-        if (track) {
-          // Append release-time sample for final classification.
-          const playing = isPlayingRef.current && !isPausedRef.current;
-          const tSec = playing ? globalAudio.getCurrentTime() : gameTimeRef.current;
-          const beat = chartTimeToBeat(tSec);
-          const p = pointersRef.current.get(e.pointerId);
-          if (p) qc.pushSample(track, tSec, beat, p.x, p.y);
-          qc.up(track);
-          qcTracksRef.current.delete(e.pointerId);
-        }
-        if (isPlayingRef.current && !isPausedRef.current && !isEditorModeRef.current) {
-          const p = pointersRef.current.get(e.pointerId);
-          if (p) {
-            const rawT = eventToChartTime(
-              e.timeStamp,
-              performance.now(),
-              globalAudio.getCurrentTime(),
-              globalAudio.getPlaybackRate(),
-            );
-            recordPointerSample(
-              pointerTimelineRef.current,
-              e.pointerId,
-              p.x,
-              p.y,
-              false,
-              e.pointerType === 'mouse',
-              applyJudgeOffset(rawT),
-            );
-          }
-        }
-        removePointer(e.pointerId);
-        const host = e.currentTarget as HTMLElement;
-        // pointerup 后浏览器通常已自动释放；只在仍捕获时显式释放，避免抛 NotFoundError。
-        if (host.hasPointerCapture?.(e.pointerId)) host.releasePointerCapture(e.pointerId);
-      }}
-      onPointerCancel={(e) => {
-        qcTracksRef.current.delete(e.pointerId);
-        if (isPlayingRef.current && !isPausedRef.current && !isEditorModeRef.current) {
-          const p = pointersRef.current.get(e.pointerId);
-          if (p) {
-            const rawT = eventToChartTime(
-              e.timeStamp,
-              performance.now(),
-              globalAudio.getCurrentTime(),
-              globalAudio.getPlaybackRate(),
-            );
-            recordPointerSample(
-              pointerTimelineRef.current,
-              e.pointerId,
-              p.x,
-              p.y,
-              false,
-              e.pointerType === 'mouse',
-              applyJudgeOffset(rawT),
-            );
-          }
-        }
-        removePointer(e.pointerId);
-        const host = e.currentTarget as HTMLElement;
-        if (host.hasPointerCapture?.(e.pointerId)) host.releasePointerCapture(e.pointerId);
-      }}
-      onPointerLeave={(e) => {
-        /* ⚠️ iOS Safari「多指断触」的根因就在这里。
-         *
-         * 触摸没有鼠标那样的「悬停离开」语义 —— 真正结束一定走 pointerup /
-         * pointercancel。而 WebKit 在多指触摸时会在触点之间派发 pointerout /
-         * pointerover，React 的 enter/leave 插件正是用 pointerout + relatedTarget
-         * 合成 onPointerLeave，于是**仍在按住的**触点被判成「离开元素」→
-         * removePointer → 它从判定表里消失：两条 slide 必断一条。
-         * tap 不受影响（它在 pointerdown 里已同步判定完），所以表现成
-         * 「两个 tap 正常、双 slide 必红一个」。
-         * Lite 画质用原生 addEventListener('pointerleave')，没有这层合成，故正常。
-         *
-         * 处理：触摸/笔一律不靠 leave 收尾；鼠标只在「未按下」时清理悬停残留。 */
-        if (e.pointerType !== 'mouse') return;
-        if (pointersRef.current.get(e.pointerId)?.down) return;
-        if (dragPointerIdRef.current === e.pointerId) return;
-        qcTracksRef.current.delete(e.pointerId);
-        if (isPlayingRef.current && !isPausedRef.current && !isEditorModeRef.current) {
-          const p = pointersRef.current.get(e.pointerId);
-          if (p) {
-            const rawT = eventToChartTime(
-              e.timeStamp,
-              performance.now(),
-              globalAudio.getCurrentTime(),
-              globalAudio.getPlaybackRate(),
-            );
-            recordPointerSample(
-              pointerTimelineRef.current,
-              e.pointerId,
-              p.x,
-              p.y,
-              false,
-              e.pointerType === 'mouse',
-              applyJudgeOffset(rawT),
-            );
-          }
-        }
-        removePointer(e.pointerId);
       }}
     >
       <div

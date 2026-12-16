@@ -4,6 +4,23 @@
    * leadMs is configurable via settings.projectionLeadMs (0 = disabled).
    * If chart.metadata.effectToggles.projection === false, the projection guide
    * is forcibly disabled regardless of the user's leadMs setting. */
+  var _projPos = { x: 0, y: 0 };
+  var _tPos = { x: 0, y: 0 };
+  var _slideProjNote = { type: 'slide', timeSec: 0, x: 0, y: 0, angle: 0 };
+  var _toDrawNotes = [];
+  var _toDrawPool = [];
+  function _toDrawAt(i) {
+    var e = _toDrawPool[i];
+    if (!e) {
+      e = {
+        p: { x: 0, y: 0, scale: 0, alpha: 0 },
+        kind: 'tap', color: '', isHead: false, noteId: '', nodeIdx: 0,
+        wx: 0, wy: 0, timeSec: 0, angle: 0
+      };
+      _toDrawPool[i] = e;
+    }
+    return e;
+  }
   function drawProjection(note, color, vScale, curTime) {
     /* game.chart is the global chart reference (render() uses a local `chart`
      * shadow which we cannot see here — must access via game.chart). */
@@ -20,7 +37,6 @@
     /* 投影引导 = 落点提示，钉在「最终落位」（base + 音符自己 timeSec 的图层偏移），
      * 不随播放中的整列平移跑动（与完整版一致）。 */
     landingOffOfLiteInto(note, _projOffLite);
-    var _projPos = { x: 0, y: 0 };
     applyLayerTransform(note.x, note.y, _projOffLite, _projPos);
     if (!projectInto(_projP2, _projPos.x, _projPos.y, 0, -1000)) return;
     var _projAngle = (note.angle || 0) + _projOffLite.angle;
@@ -32,29 +48,47 @@
         color, po, _projAngle * Math.PI / 180);
       return;
     }
-    ctx.save();
     ctx.globalAlpha = po;
     ctx.strokeStyle = color;
     ctx.lineWidth = 2;
-    /* Rotate the projection guide to match the note's direction (angle in
-     * degrees, +angle = clockwise) so the player can read the orientation
-     * before the note falls. */
-    ctx.translate(_projP2.x, _projP2.y);
-    if (_projAngle) ctx.rotate(_projAngle * Math.PI / 180);
-    if (note.type === 'tap') {
-      var sz = TAP_SIZE * view.pxPerUnit * _projP2.scale * vScale;
-      ctx.strokeRect(-sz / 2, -sz / 2, sz, sz);
-    } else if (note.type === 'touch') {
-      var r = (TOUCH_SIZE / 2) * view.pxPerUnit * _projP2.scale * vScale;
-      ctx.beginPath(); ctx.arc(0, 0, r * 0.92, 0, Math.PI * 2); ctx.stroke();
+    if (_projAngle) {
+      ctx.save();
+      /* Rotate the projection guide to match the note's direction (angle in
+       * degrees, +angle = clockwise) so the player can read the orientation
+       * before the note falls. */
+      ctx.translate(_projP2.x, _projP2.y);
+      ctx.rotate(_projAngle * Math.PI / 180);
+      if (note.type === 'tap') {
+        var szR = TAP_SIZE * view.pxPerUnit * _projP2.scale * vScale;
+        ctx.strokeRect(-szR / 2, -szR / 2, szR, szR);
+      } else if (note.type === 'touch') {
+        var rR = (TOUCH_SIZE / 2) * view.pxPerUnit * _projP2.scale * vScale;
+        ctx.beginPath(); ctx.arc(0, 0, rR * 0.92, 0, Math.PI * 2); ctx.stroke();
+      } else {
+        var halfR = SLIDE_HALF * view.pxPerUnit * _projP2.scale * vScale;
+        ctx.beginPath();
+        ctx.moveTo(0, -halfR); ctx.lineTo(halfR, 0);
+        ctx.lineTo(0, halfR); ctx.lineTo(-halfR, 0); ctx.closePath();
+        ctx.stroke();
+      }
+      ctx.restore();
     } else {
-      var half = SLIDE_HALF * view.pxPerUnit * _projP2.scale * vScale;
-      ctx.beginPath();
-      ctx.moveTo(0, -half); ctx.lineTo(half, 0);
-      ctx.lineTo(0, half); ctx.lineTo(-half, 0); ctx.closePath();
-      ctx.stroke();
+      var px = _projP2.x, py = _projP2.y;
+      if (note.type === 'tap') {
+        var sz = TAP_SIZE * view.pxPerUnit * _projP2.scale * vScale;
+        ctx.strokeRect(px - sz / 2, py - sz / 2, sz, sz);
+      } else if (note.type === 'touch') {
+        var r = (TOUCH_SIZE / 2) * view.pxPerUnit * _projP2.scale * vScale;
+        ctx.beginPath(); ctx.arc(px, py, r * 0.92, 0, Math.PI * 2); ctx.stroke();
+      } else {
+        var half = SLIDE_HALF * view.pxPerUnit * _projP2.scale * vScale;
+        ctx.beginPath();
+        ctx.moveTo(px, py - half); ctx.lineTo(px + half, py);
+        ctx.lineTo(px, py + half); ctx.lineTo(px - half, py); ctx.closePath();
+        ctx.stroke();
+      }
     }
-    ctx.restore();
+    ctx.globalAlpha = 1;
   }
   function render() {
     var chart = game.chart;
@@ -99,7 +133,8 @@
     var _ord = win.order;
 
     /* Two-pass: pipes + projections first (behind), then notes (front). */
-    var toDrawNotes = [];
+    var toDrawNotes = _toDrawNotes;
+    toDrawNotes.length = 0;
     for (var i = win.first; i < win.last; i++) {
       var note = _ord === null ? game.notes[i] : game.notes[_ord[i]];
       /* 有效音符色：note.color → 图层色（就近继承 / 图层内 note_color_change）→ 全局 */
@@ -223,32 +258,47 @@
           var visHi = Math.min(1, tauBandHi);
           if (visLo >= visHi) continue;
 
-          /* Sample the eased curve within the visible band. Adaptive: short
-           * on-screen segments need fewer samples; long segments keep 16. */
-          /* Fixed sample count. Adaptive SEGS re-spaced the ribbon whenever the
-           * projected chord crossed 6/16 thresholds; speed changes move that
-           * chord every frame, so the pipe fill visibly flickered. */
-          var SEGS = 16;
+          /* Sample the eased curve within the visible band. Adaptive: linear straight
+           * segments need only 2 endpoints (or 3 when straddling the far fade knee);
+           * curved or midSpeed segments keep 8 samples. */
+          var isLinearStraight = !midSpeed && (!nodeB.easing || nodeB.easing === 'linear');
           /* 采样点复用缓冲（每段重置；drawPipeCurve 即时消费，可跨段复用）。 */
           var samples = _samples;
           samples.length = 0;
-          for (var sk = 0; sk <= SEGS; sk++) {
-            var tt = visLo + (visHi - visLo) * (sk / SEGS);
-            var wx = nodeA.x + easeX(tt) * ex;
-            var wy = nodeA.y + easeY(tt) * ey;
-            var wz = zAtTau(tt);
-            /* Tail node not yet visible → visible band ends exactly at the far
-             * plane (spawnLimit). Floating-point error makes zAtTau(visHi) fall
-             * marginally below spawnLimit on some frames, so project() rejects
-             * it and the sample count flickers 16↔17. That re-spaces the
-             * k/(n-1) gradient stops in drawPipeCurve → the whole pipe gradient
-             * twinkles. Clamp out-of-range samples to the plane (never skip) so
-             * the sample count — and the gradient — stays stable. */
-            var sp = _sampleAt(samples.length);
-            if (!projectInto(sp, wx, wy, wz, spawnLimit)
-              && !projectInto(sp, wx, wy, Math.max(spawnLimit, wz), spawnLimit)) continue;
-            sp.alpha = Math.max(0.1, Math.min(1, (wz - spawnLimit) / FADE_ZONE));
-            samples.push(sp);
+          if (isLinearStraight) {
+            var zFade = spawnLimit + FADE_ZONE;
+            var wzLo = zAtTau(visLo);
+            var wzHi = zAtTau(visHi);
+            var tFade = -1;
+            if (Math.abs(dz) > 1e-6 && ((wzLo > zFade && wzHi < zFade) || (wzLo < zFade && wzHi > zFade))) {
+              var tfKnee = (zFade - zA) / dz;
+              if (tfKnee > visLo + 1e-5 && tfKnee < visHi - 1e-5) tFade = tfKnee;
+            }
+            var tCount = tFade >= 0 ? 3 : 2;
+            for (var sk = 0; sk < tCount; sk++) {
+              var tt = sk === 0 ? visLo : ((sk === 1 && tFade >= 0) ? tFade : visHi);
+              var wx = nodeA.x + tt * ex;
+              var wy = nodeA.y + tt * ey;
+              var wz = zAtTau(tt);
+              var sp = _sampleAt(samples.length);
+              if (!projectInto(sp, wx, wy, wz, spawnLimit)
+                && !projectInto(sp, wx, wy, Math.max(spawnLimit, wz), spawnLimit)) continue;
+              sp.alpha = Math.max(0.1, Math.min(1, (wz - spawnLimit) / FADE_ZONE));
+              samples.push(sp);
+            }
+          } else {
+            var SEGS = 8;
+            for (var sk = 0; sk <= SEGS; sk++) {
+              var tt = visLo + (visHi - visLo) * (sk / SEGS);
+              var wx = nodeA.x + easeX(tt) * ex;
+              var wy = nodeA.y + easeY(tt) * ey;
+              var wz = zAtTau(tt);
+              var sp = _sampleAt(samples.length);
+              if (!projectInto(sp, wx, wy, wz, spawnLimit)
+                && !projectInto(sp, wx, wy, Math.max(spawnLimit, wz), spawnLimit)) continue;
+              sp.alpha = Math.max(0.1, Math.min(1, (wz - spawnLimit) / FADE_ZONE));
+              samples.push(sp);
+            }
           }
           if (samples.length < 2) continue;
 
@@ -322,11 +372,21 @@
           var slideNodeKey = note.id + '#' + nj;
           if (game.judged[slideNodeKey]) continue;
           var nz = noteZPos(allNodes[nj].timeSec, curTime, baseSpeed, allNodes[nj].scrollDist, layerCurDistOf(note));
-          var np = project(allNodes[nj].x, allNodes[nj].y, nz, spawnLimit);
-          if (np) toDrawNotes.push({ p: np, kind: 'slide', color: nc, isHead: nj === 0, noteId: note.id, nodeIdx: nj, angle: allNodes[nj].angle });
+          var slideEnt = _toDrawAt(toDrawNotes.length);
+          if (projectInto(slideEnt.p, allNodes[nj].x, allNodes[nj].y, nz, spawnLimit)) {
+            slideEnt.kind = 'slide'; slideEnt.color = nc; slideEnt.isHead = nj === 0;
+            slideEnt.noteId = note.id; slideEnt.nodeIdx = nj; slideEnt.angle = allNodes[nj].angle;
+            toDrawNotes.push(slideEnt);
+          }
           /* Projection guide for slide head only (children inherit head's path).
            * 传头节点原始 base（allNodes 已嵌入 curTime 偏移），由 drawProjection 内部钉落位。 */
-          if (nj === 0) drawProjection({ type: 'slide', timeSec: note.timeSec, x: note.x, y: note.y, angle: note.angle }, nc, vScale, curTime);
+          if (nj === 0) {
+            _slideProjNote.timeSec = note.timeSec;
+            _slideProjNote.x = note.x;
+            _slideProjNote.y = note.y;
+            _slideProjNote.angle = note.angle;
+            drawProjection(_slideProjNote, nc, vScale, curTime);
+          }
         }
       } else {
         /* tap / touch */
@@ -334,11 +394,13 @@
         if (game.judged[tkey]) continue;
         var tz = noteZPos(note.timeSec, curTime, baseSpeed, note.scrollDist, layerCurDistOf(note));
         var tOff = offOfLite(note);
-        var _tPos = { x: 0, y: 0 };
         applyLayerTransform(note.x, note.y, tOff, _tPos);
-        var tp = project(_tPos.x, _tPos.y, tz, spawnLimit);
-        if (tp) {
-          toDrawNotes.push({ p: tp, kind: note.type, color: nc, noteId: note.id, wx: note.x, wy: note.y, timeSec: note.timeSec, angle: (note.angle || 0) + tOff.angle });
+        var noteEnt = _toDrawAt(toDrawNotes.length);
+        if (projectInto(noteEnt.p, _tPos.x, _tPos.y, tz, spawnLimit)) {
+          noteEnt.kind = note.type; noteEnt.color = nc; noteEnt.noteId = note.id;
+          noteEnt.wx = note.x; noteEnt.wy = note.y; noteEnt.timeSec = note.timeSec;
+          noteEnt.angle = (note.angle || 0) + tOff.angle;
+          toDrawNotes.push(noteEnt);
           /* Landing projection guide at the judge plane. */
           drawProjection(note, nc, vScale, curTime);
         }
@@ -363,7 +425,7 @@
     drawTimingBar();
 
     /* Event text display (mirrors GameCanvas event text overlay) */
-    if (game.currentText) {
+    if (game.currentText && typeof ctx.fillText === 'function') {
       ctx.save();
       var fontSize = Math.round(view.h * 0.05);
       ctx.font = 'bold ' + fontSize + 'px "Rajdhani", sans-serif';
@@ -392,7 +454,26 @@
    * （10-ui.js 只增删 #hud 的 .active class 与 #hud-chart-info 的内容，不重建这些节点），
    * 故引用可缓存；值未变时跳过写入。 */
   var _hudEl = null;
-  var _hudPrev = { score: '', acc: '', rank: '', pct: -1 };
+  var _hudPrev = { score: '', scoreVal: -1, acc: '', rank: '', judged: -1, totalNotes: -1, pct: -1 };
+  var _hudProgressNextMs = 0;
+  function _writeHudProgress(el, ratio, immediate) {
+    var tr = 'scaleX(' + ratio + ')';
+    if (immediate) {
+      var oldT = el.style.transition;
+      var oldWT = el.style.webkitTransition;
+      el.style.transition = 'none';
+      el.style.webkitTransition = 'none';
+      el.style.transform = tr;
+      el.style.webkitTransform = tr;
+      /* 强制一次样式落地再恢复 80ms 补间，避免归零/Seek 倒滑。 */
+      void el.offsetWidth;
+      el.style.transition = oldT || '';
+      el.style.webkitTransition = oldWT || '';
+    } else {
+      el.style.transform = tr;
+      el.style.webkitTransform = tr;
+    }
+  }
   function updateHUD() {
     if (!_hudEl) {
       _hudEl = {
@@ -402,28 +483,41 @@
         fill: document.getElementById('hud-progress-fill'),
       };
     }
-    var scoreTxt = formatInt(game.score);
-    if (scoreTxt !== _hudPrev.score) { _hudEl.score.textContent = scoreTxt; _hudPrev.score = scoreTxt; }
+    if (game.score !== _hudPrev.scoreVal) {
+      var scoreTxt = formatInt(game.score);
+      if (scoreTxt !== _hudPrev.score) { _hudEl.score.textContent = scoreTxt; _hudPrev.score = scoreTxt; }
+      _hudPrev.scoreVal = game.score;
+    }
     var judged = game.judgedCount;
-    var acc = judged > 0
-      ? ((game.counts['S-Perfect'] + game.counts['Perfect'] + game.counts['Good'] * 0.5) / judged) * 100
-      : 100;
-    /* ACC 保留 2 位小数，与完整版 App 同口径。 */
-    var accTxt = acc.toFixed(2) + '%';
-    if (accTxt !== _hudPrev.acc) { _hudEl.acc.textContent = accTxt; _hudPrev.acc = accTxt; }
-    /* RANK: shows the HIGHEST rank still achievable, not current rank.
-     * Assumes all remaining notes will be S-Perfect — 与完整版 App 的 potentialRank 同口径：
-     *   potentialRank = calculateRank(score + remainingNotes * sPerfectScore) */
     var totalNotes = game.totalNotes || 1;
-    var remaining = Math.max(0, totalNotes - judged);
-    var sPerfectScore = calculateNoteScore('S-Perfect', Math.max(1, totalNotes));
-    var potentialScore = game.score + remaining * sPerfectScore;
-    var rankTxt = calculateRank(potentialScore);
-    if (rankTxt !== _hudPrev.rank) { _hudEl.rank.textContent = rankTxt; _hudPrev.rank = rankTxt; }
-    /* Progress bar — mirrors full version's TimingBar */
+    /* 只有判定数 / 总音符数变化时才重算 ACC 与潜在 RANK。 */
+    if (judged !== _hudPrev.judged || totalNotes !== _hudPrev.totalNotes) {
+      var acc = judged > 0
+        ? ((game.counts['S-Perfect'] + game.counts['Perfect'] + game.counts['Good'] * 0.5) / judged) * 100
+        : 100;
+      /* ACC 保留 2 位小数，与完整版 App 同口径。 */
+      var accTxt = acc.toFixed(2) + '%';
+      if (accTxt !== _hudPrev.acc) { _hudEl.acc.textContent = accTxt; _hudPrev.acc = accTxt; }
+      /* RANK: shows the HIGHEST rank still achievable, not current rank.
+       * Assumes all remaining notes will be S-Perfect — 与完整版 App 的 potentialRank 同口径：
+       *   potentialRank = calculateRank(score + remainingNotes * sPerfectScore) */
+      var remaining = Math.max(0, totalNotes - judged);
+      var sPerfectScore = calculateNoteScore('S-Perfect', Math.max(1, totalNotes));
+      var rankTxt = calculateRank(game.score + remaining * sPerfectScore);
+      if (rankTxt !== _hudPrev.rank) { _hudEl.rank.textContent = rankTxt; _hudPrev.rank = rankTxt; }
+      _hudPrev.judged = judged;
+      _hudPrev.totalNotes = totalNotes;
+    }
+    /* Progress bar — mirrors full version's TimingBar: 66ms 更新 + CSS 80ms 补间。 */
     var dur = game.lastNoteTime + 1.5;
-    var pct = dur > 0 ? Math.max(0, Math.min(1, game.curTime / dur)) * 100 : 0;
-    if (pct !== _hudPrev.pct) { _hudEl.fill.style.width = pct + '%'; _hudPrev.pct = pct; }
+    var ratio = dur > 0 ? Math.max(0, Math.min(1, game.curTime / dur)) : 0;
+    var nowMs = now();
+    var rewound = ratio < _hudPrev.pct - 0.002;
+    if (rewound || (nowMs >= _hudProgressNextMs && Math.round(ratio * 10000) !== Math.round(_hudPrev.pct * 10000))) {
+      _writeHudProgress(_hudEl.fill, Math.round(ratio * 10000) / 10000, rewound);
+      _hudPrev.pct = ratio;
+      _hudProgressNextMs = nowMs + 66;
+    }
     if (game.fastForwardActive && (game.firstNoteTime - game.curTime <= 2)) {
       game.fastForwardActive = false;
       if (fastForwardBtn) removeClass(fastForwardBtn, 'active');

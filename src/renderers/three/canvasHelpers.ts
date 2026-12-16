@@ -148,6 +148,8 @@ export function makeOutlineLine(
   const line = new THREE.Line(geo, mat);
   line.userData.isBorder = isBorder;
   line.layers.enable(OUTLINE_BLOOM_LAYER);
+  line.updateMatrix();
+  line.matrixAutoUpdate = false;
   return line;
 }
 

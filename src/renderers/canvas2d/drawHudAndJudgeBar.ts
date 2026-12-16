@@ -15,8 +15,6 @@ export function createHudAndJudgeBar(opts: {
 
   let judgeBarCache: HTMLCanvasElement | null = null;
   let judgeBarCacheW = 0;
-  let judgeRimCache: CanvasGradient | null = null;
-  let judgeRimW = 0;
   let hudShadeKey = '';
   let hudShadeTop: CanvasGradient | null = null;
   let hudShadeBottom: CanvasGradient | null = null;
@@ -29,7 +27,7 @@ export function createHudAndJudgeBar(opts: {
       birth: performance.now(),
       color: JUDGEMENT_COLORS[m.type]?.hex ?? '#ffffff',
     });
-    if (judgeMarks.length > 12) judgeMarks.splice(0, judgeMarks.length - 12);
+    if (judgeMarks.length > 8) judgeMarks.splice(0, judgeMarks.length - 8);
     onDirty();
   };
 
@@ -42,7 +40,6 @@ export function createHudAndJudgeBar(opts: {
     const w = view.w;
     const h = view.h;
     if (w <= 0 || h <= 0) return;
-    ctx.save();
     const topH = Math.min(96, h * 0.2);
     const botH = Math.min(76, h * 0.16);
     const key = `${w}|${h}`;
@@ -65,7 +62,6 @@ export function createHudAndJudgeBar(opts: {
       ctx.fillStyle = hudShadeBottom;
       ctx.fillRect(0, h - botH, w, botH);
     }
-    ctx.restore();
   }
 
   let lastBandSig = '';
@@ -107,6 +103,18 @@ export function createHudAndJudgeBar(opts: {
     g.globalCompositeOperation = 'destination-in';
     g.fillStyle = vg;
     g.fillRect(0, 0, c.width, c.height);
+    // 将顶部 1px 亮边直接烘焙进缓存纹理，避免每帧额外切 lighter 通道绘制
+    const rim = g.createLinearGradient(0, 0, c.width, 0);
+    rim.addColorStop(0, 'rgba(255,255,255,0)');
+    rim.addColorStop(0.24, 'rgba(255,255,255,0.24)');
+    rim.addColorStop(0.5, 'rgba(255,255,255,0.32)');
+    rim.addColorStop(0.76, 'rgba(255,255,255,0.24)');
+    rim.addColorStop(1, 'rgba(255,255,255,0)');
+    g.globalCompositeOperation = 'lighter';
+    g.globalAlpha = 0.5 / 0.78;
+    g.fillStyle = rim;
+    g.fillRect(0, 0, c.width, 1);
+    g.globalAlpha = 1;
     g.globalCompositeOperation = 'source-over';
     judgeBarCache = c;
     judgeBarCacheW = c.width;
@@ -116,13 +124,18 @@ export function createHudAndJudgeBar(opts: {
   function getJudgeMarkSprite(color: string): HTMLCanvasElement | null {
     const cached = judgeMarkSpriteCache.get(color);
     if (cached) return cached;
-    const R = 48;
+    /* 保持与旧版相同的有效半径：源 32px，绘制时横向 ×1.5、纵向 ×34/32。
+     * 只缓存下半圈，避免每帧 save/translate/scale。 */
+    const R = 32;
     const c = document.createElement('canvas');
     c.width = R * 2;
-    c.height = R * 2;
+    c.height = 16;
     const g = c.getContext('2d');
     if (!g) return null;
-    const rg = g.createRadialGradient(R, 0, 0, R, 0, R);
+    g.save();
+    g.translate(R, 0);
+    g.scale(1, 0.5);
+    const rg = g.createRadialGradient(0, 0, 0, 0, 0, R);
     rg.addColorStop(0, 'rgba(255,255,255,1)');
     rg.addColorStop(0.2, 'rgba(255,255,255,1)');
     rg.addColorStop(0.4, mixWhite(color, 0.55, 0.9));
@@ -131,7 +144,8 @@ export function createHudAndJudgeBar(opts: {
     rg.addColorStop(0.86, rgbaHex(color, 0.05));
     rg.addColorStop(1, rgbaHex(color, 0));
     g.fillStyle = rg;
-    g.fillRect(0, 0, c.width, c.height);
+    g.fillRect(-R, 0, R * 2, R * 2);
+    g.restore();
     judgeMarkSpriteCache.set(color, c);
     return c;
   }
@@ -140,29 +154,12 @@ export function createHudAndJudgeBar(opts: {
     if (isEditorMode()) return;
     const w = view.w;
     if (w <= 0) return;
-    ctx.save();
     const cache = getJudgeBarCache(Math.max(1, Math.round(w * view.dpr)));
     if (cache) {
       ctx.globalAlpha = 0.78;
       ctx.drawImage(cache, 0, 0, w, BAR_HEIGHT_PX);
       ctx.globalAlpha = 1;
     }
-    if (!judgeRimCache || judgeRimW !== w) {
-      const rim = ctx.createLinearGradient(0, 0, w, 0);
-      rim.addColorStop(0, 'rgba(255,255,255,0)');
-      rim.addColorStop(0.24, 'rgba(255,255,255,0.24)');
-      rim.addColorStop(0.5, 'rgba(255,255,255,0.32)');
-      rim.addColorStop(0.76, 'rgba(255,255,255,0.24)');
-      rim.addColorStop(1, 'rgba(255,255,255,0)');
-      judgeRimCache = rim;
-      judgeRimW = w;
-    }
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.globalAlpha = 0.5;
-    ctx.fillStyle = judgeRimCache;
-    ctx.fillRect(0, 0, w, 1);
-    ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = 'source-over';
 
     if (judgeMarks.length > 0) {
       const now = performance.now();
@@ -174,17 +171,10 @@ export function createHudAndJudgeBar(opts: {
         const fade = 1 - t;
         const alpha = Math.min(1, fade * fade * 1.05);
         const cx = mk.x * w;
-        const R = 48;
-        const sy = 0.74;
-        const CY = -12;
         const sprite = getJudgeMarkSprite(mk.color);
         if (!sprite) continue;
-        ctx.save();
-        ctx.translate(cx, CY);
-        ctx.scale(1, sy);
         ctx.globalAlpha = alpha;
-        ctx.drawImage(sprite, -R, 0, R * 2, (BAR_HEIGHT_PX + 24 - CY) / sy);
-        ctx.restore();
+        ctx.drawImage(sprite, cx - 48, -12, 96, 34);
       }
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = 'source-over';
@@ -192,7 +182,6 @@ export function createHudAndJudgeBar(opts: {
         if ((now - judgeMarks[i].birth) / 1000 > JUDGE_MARK_LIFE) judgeMarks.splice(i, 1);
       }
     }
-    ctx.restore();
   }
 
   return {

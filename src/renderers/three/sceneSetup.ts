@@ -23,6 +23,8 @@ import { PLANE_HALF_X, PLANE_HALF_Y, TIME_PLANE_MAX_STEPS, TP_RECT_EDGES } from 
 import type { BgThemeId } from '../../stores/themeStore';
 import { createStageBgController } from './stageBg/StageBgController';
 import { resolveStageBgMode, type StageBgController } from './stageBg/types';
+import { createTimingBarOverlay, type TimingBarOverlay } from './timingBarOverlay';
+import type { TimingMarker } from '../../components/timingBarShared';
 
 export interface BloomComposerState {
   bloomCam: THREE.PerspectiveCamera;
@@ -241,6 +243,9 @@ export function syncStageBgLayer(opts: SyncStageBgLayerOpts): void {
     const field = new THREE.Points(pGeo, pMat);
     field.userData.particleRenderDist = renderDist;
     field.userData.particleActiveCount = activeCount;
+    field.updateMatrix();
+    field.matrixAutoUpdate = false;
+    field.matrixWorldAutoUpdate = false;
     groups.fx.add(field);
     particleFieldRef.current = field;
     particleVelRef.current = vel;
@@ -296,6 +301,9 @@ export function syncStageBgLayer(opts: SyncStageBgLayerOpts): void {
     const classicMesh = new THREE.Mesh(classicGeo, classicMat);
     classicMesh.frustumCulled = false;
     classicMesh.renderOrder = -50;
+    classicMesh.updateMatrix();
+    classicMesh.matrixAutoUpdate = false;
+    classicMesh.matrixWorldAutoUpdate = false;
     groups.bg.add(classicMesh);
     const state: ClassicBgState = {
       mesh: classicMesh,
@@ -391,15 +399,23 @@ for (int i = 0; i < 8; i++) {
     room.renderOrder = -20;
     walls.userData.pipeLights = pipeLights;
     walls.add(room);
+    walls.updateMatrixWorld(true);
+    walls.traverse((o) => {
+      o.matrixAutoUpdate = false;
+    });
+    walls.matrixWorldAutoUpdate = false;
     groups.gameplay.add(walls);
     ultraWallsRef.current = walls;
 
-    groups.lighting.add(new THREE.AmbientLight(0x3a4870, 0.6));
+    const ambient = new THREE.AmbientLight(0x3a4870, 0.6);
+    ambient.layers.enable(OUTLINE_BLOOM_LAYER);
+    groups.lighting.add(ambient);
 
     const lightPool: THREE.PointLight[] = [];
     for (let i = 0; i < 8; i++) {
       const pl = new THREE.PointLight(0xffffff, 0, 1800, 1.6);
       pl.position.set(0, 0, -100);
+      pl.layers.enable(OUTLINE_BLOOM_LAYER);
       groups.lighting.add(pl);
       lightPool.push(pl);
     }
@@ -426,6 +442,8 @@ export interface SetupThreeSceneDeps {
   groupsRef: React.MutableRefObject<SceneGroups | null>;
   composerRef: React.MutableRefObject<EffectComposer | null>;
   bloomComposerRef: React.MutableRefObject<BloomComposerState | null>;
+  timingBarOverlayRef: React.MutableRefObject<TimingBarOverlay | null>;
+  onRegisterJudgeSinkRef?: React.MutableRefObject<((push: ((marker: TimingMarker) => void) | null) => void) | undefined>;
   particleFieldRef: React.MutableRefObject<THREE.Points | null>;
   particleVelRef: React.MutableRefObject<Float32Array | null>;
   particleSpriteRef: React.MutableRefObject<THREE.CanvasTexture | null>;
@@ -458,6 +476,8 @@ export interface SetupThreeSceneDeps {
   lastTickPerfRef: React.MutableRefObject<number>;
   startLoopRef: React.MutableRefObject<() => void>;
   songEndTimerRef: React.MutableRefObject<number | null>;
+  appFrameTickRef?: React.RefObject<(() => void) | null>;
+  threeLoopActiveRef?: React.MutableRefObject<boolean>;
 
   tick: () => void;
   resetPlayState: () => void;
@@ -479,6 +499,8 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     groupsRef,
     composerRef,
     bloomComposerRef,
+    timingBarOverlayRef,
+    onRegisterJudgeSinkRef,
     particleFieldRef,
     particleVelRef,
     particleSpriteRef,
@@ -510,6 +532,8 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     lastTickPerfRef,
     startLoopRef,
     songEndTimerRef,
+    appFrameTickRef,
+    threeLoopActiveRef,
     tick,
     resetPlayState,
   } = deps;
@@ -517,10 +541,17 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
   const w = container.clientWidth;
   const h = container.clientHeight;
   if (w <= 0 || h <= 0) return () => {};
+  containerRectRef.current = container.getBoundingClientRect();
 
   const scene = new THREE.Scene();
   sceneRef.current = scene;
   const groups = createSceneGroups();
+  for (const g of [groups.bg, groups.gameplay, groups.fx, groups.lighting, groups.editor]) {
+    g.updateMatrix();
+    g.matrixAutoUpdate = false;
+  }
+  groups.editor.visible = false;
+  groups.editor.matrixWorldAutoUpdate = false;
   groupsRef.current = groups;
   const camera = new THREE.PerspectiveCamera(CAMERA_VFOV, w / h, 0.1, 1000);
   const dist0 = fitCameraDistance(w / h);
@@ -547,11 +578,12 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
   const useAA = antialiasRef.current;
   const renderer = new THREE.WebGLRenderer({
     antialias: useAA,
-    alpha: true,
+    alpha: Boolean(hasAuthoredBg),
     preserveDrawingBuffer: Boolean(hasStoryboard),
     powerPreference: 'high-performance',
   });
-  renderer.setClearColor(0x000000, 0);
+  renderer.debug.checkShaderErrors = false;
+  renderer.setClearColor(hasAuthoredBg ? 0x000000 : 0x050816, hasAuthoredBg ? 0 : 1);
   renderer.localClippingEnabled = true;
   renderer.domElement.style.width = '100%';
   renderer.domElement.style.height = '100%';
@@ -659,6 +691,11 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
   judgeBorder.renderOrder = -10;
   tunnel.add(judgeBorder);
   tunnel.visible = toggles.gridLines !== false;
+  tunnel.updateMatrixWorld(true);
+  tunnel.traverse((o) => {
+    o.matrixAutoUpdate = false;
+  });
+  tunnel.matrixWorldAutoUpdate = false;
 
   const gizmoMat = new THREE.LineBasicMaterial({
     color: 0xffd700,
@@ -678,6 +715,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     transparent: true,
     opacity: 0.05,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     depthWrite: false,
   });
   const beatPlaneFill = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 5.0), beatPlaneFillMat);
@@ -706,6 +744,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     transparent: true,
     opacity: 0.14,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     depthWrite: false,
   });
   const timePlaneFill = new THREE.Mesh(
@@ -789,7 +828,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     const bw = Math.max(1, Math.floor(w / 2));
     const bh = Math.max(1, Math.floor(h / 2));
     const rtOptions: THREE.RenderTargetOptions = {
-      type: THREE.HalfFloatType,
+      type: THREE.UnsignedByteType,
       format: THREE.RGBAFormat,
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
@@ -897,6 +936,23 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     ultraLightPoolRef,
   });
 
+  const timingBarOverlay = createTimingBarOverlay();
+  timingBarOverlayRef.current = timingBarOverlay;
+  onRegisterJudgeSinkRef?.current?.(timingBarOverlay.push);
+
+  // 预编译主场景、Bloom 与 TimingBar 着色器，避免游玩中途首次遇到新材质时同步阻塞主线程。
+  try {
+    renderer.compile(scene, camera);
+    if (bloomComposerRef.current) {
+      const bc = bloomComposerRef.current;
+      renderer.compile(bc.blurScene, bc.blurCam);
+      renderer.compile(bc.overlayScene, bc.overlayCam);
+    }
+    renderer.compile(timingBarOverlay.scene, timingBarOverlay.camera);
+  } catch {
+    /* ignore driver precompile errors; fallback to lazy compile */
+  }
+
   let resizeDisposed = false;
   const applyViewportSize = () => {
     if (resizeDisposed || !rendererRef.current || !cameraRef.current) return;
@@ -948,9 +1004,11 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
   const loop = () => {
     if (!viewportActiveRef.current || !runningRef.current) {
       runningRef.current = false;
+      if (threeLoopActiveRef) threeLoopActiveRef.current = false;
       return;
     }
     animIdRef.current = requestAnimationFrame(loop);
+    appFrameTickRef?.current?.();
     if (!frameGate(performance.now(), qualityStore.getSnapshot().maxFps)) return;
     tick();
   };
@@ -958,6 +1016,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     if (!viewportActiveRef.current || runningRef.current) return;
     cancelAnimationFrame(animIdRef.current);
     runningRef.current = true;
+    if (threeLoopActiveRef) threeLoopActiveRef.current = true;
     animIdRef.current = requestAnimationFrame(loop);
   };
   startLoopRef.current();
@@ -979,6 +1038,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     cancelAnimationFrame(animIdRef.current);
     clearInterval(watchdog);
     runningRef.current = false;
+    if (threeLoopActiveRef) threeLoopActiveRef.current = false;
     window.removeEventListener('resize', onViewportChanged);
     window.removeEventListener('orientationchange', onViewportChanged);
     window.removeEventListener('pageshow', onViewportChanged);
@@ -990,6 +1050,11 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     if (composerRef.current) {
       composerRef.current.dispose();
       composerRef.current = null;
+    }
+    if (timingBarOverlayRef.current) {
+      onRegisterJudgeSinkRef?.current?.(null);
+      timingBarOverlayRef.current.dispose();
+      timingBarOverlayRef.current = null;
     }
     if (bloomComposerRef.current) {
       const bc = bloomComposerRef.current;

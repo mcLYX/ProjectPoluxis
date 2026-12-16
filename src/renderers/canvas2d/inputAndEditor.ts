@@ -18,6 +18,17 @@ import { selectionStore } from '../../stores/selectionStore';
 import { playheadStore } from '../../stores/playheadStore';
 import { timePlaneStore } from '../../stores/timePlaneStore';
 import { liveDragStore } from '../../stores/liveDragStore';
+import { applyJudgeOffset } from '../../stores/judgeOffsetStore';
+import {
+  eventToChartTime,
+  observeInputEventTimeStamp,
+  isStaleInputEventTimeStamp,
+} from '../../shared/inputTimeline';
+import {
+  installInputDebugGlobalEvents,
+  isInputDebugEnabled,
+  logInputDebug,
+} from '../../utils/inputDebug';
 import {
   isDepthInPickRange,
   pickPerspectiveNote,
@@ -243,6 +254,7 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
   }
 
   function bindInput(el: HTMLCanvasElement): () => void {
+    installInputDebugGlobalEvents();
     const removers: Array<() => void> = [];
     const add = (
       target: EventTarget,
@@ -270,18 +282,39 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
     el.style.userSelect = 'none';
     el.style.webkitUserSelect = 'none';
     (el.style as CSSStyleDeclaration & { webkitTouchCallout?: string }).webkitTouchCallout = 'none';
+    const stopInGameplay = (e: Event): void => {
+      const pr = getProps();
+      if (!pr.isEditorMode && pr.isPlaying) e.stopPropagation();
+    };
     add(
       el,
       'touchstart',
       (e) => {
+        observeInputEventTimeStamp(e.timeStamp);
+        if (isInputDebugEnabled()) {
+          const te = e as TouchEvent;
+          logInputDebug('2d-container-touchstart', {
+            playing: getProps().isPlaying,
+            editor: !!getProps().isEditorMode,
+            changed: te.changedTouches.length,
+            touches: te.touches.length,
+          });
+        }
         e.preventDefault();
+        stopInGameplay(e);
       },
       { passive: false },
     );
+    add(el, 'touchmove', stopInGameplay, { passive: true });
+    add(el, 'touchend', stopInGameplay, { passive: true });
+    add(el, 'touchcancel', stopInGameplay, { passive: true });
 
+    const _offsetTmp = { x: 0, y: 0 };
     const offset = (e: PointerEvent | MouseEvent): { x: number; y: number } => {
       const r = rect();
-      return { x: e.clientX - r.left, y: e.clientY - r.top };
+      _offsetTmp.x = e.clientX - r.left;
+      _offsetTmp.y = e.clientY - r.top;
+      return _offsetTmp;
     };
     const trackTpPointer = (sx: number, sy: number): void => {
       if (!getProps().isEditorMode) return;
@@ -305,9 +338,41 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
     };
 
     if (window.PointerEvent) {
-      add(el, 'pointerdown', (e) => {
-        const ev = e as PointerEvent;
+      add(
+        el,
+        'pointerdown',
+        (e) => {
+          stopInGameplay(e);
+          const ev = e as PointerEvent;
         const pr = getProps();
+        observeInputEventTimeStamp(ev.timeStamp);
+        if (isInputDebugEnabled()) {
+          const cached = cachedRect;
+          const live = el.getBoundingClientRect();
+          const raw = globalAudio.getCurrentTime();
+          const chartTime = eventToChartTime(
+            ev.timeStamp,
+            performance.now(),
+            raw,
+            globalAudio.getPlaybackRate(),
+          );
+          logInputDebug('2d-container-pointerdown', {
+            pointerId: ev.pointerId,
+            pointerType: ev.pointerType,
+            isPrimary: ev.isPrimary,
+            clientX: ev.clientX,
+            clientY: ev.clientY,
+            rawChartTime: raw,
+            eventChartTime: chartTime,
+            judgeTime: applyJudgeOffset(chartTime),
+            staleTimeStamp: isStaleInputEventTimeStamp(ev.timeStamp),
+            playing: pr.isPlaying,
+            editor: !!pr.isEditorMode,
+            rectDrift: cached
+              ? { left: live.left - cached.left, top: live.top - cached.top, width: live.width - cached.width, height: live.height - cached.height }
+              : null,
+          });
+        }
         if (shouldDeselectOnRightClick(ev.button, !!pr.isEditorMode, pr.activeEditorTool)) {
           if (ev.preventDefault) ev.preventDefault();
           const tpR = timePlaneStore.getSnapshot();
@@ -334,13 +399,17 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
           active: true,
           type: ev.pointerType || 'mouse',
         };
-      });
+      }, { passive: false });
       add(el, 'contextmenu', (e) => {
         const ev = e as MouseEvent;
         if (ev.preventDefault) ev.preventDefault();
       });
-      add(el, 'pointermove', (e) => {
-        const ev = e as PointerEvent;
+      add(
+        el,
+        'pointermove',
+        (e) => {
+          stopInGameplay(e);
+          const ev = e as PointerEvent;
         const p = offset(ev);
         trackTpPointer(p.x, p.y);
         const pr = getProps();
@@ -430,8 +499,16 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
           };
           recordMoveSample(p.x, p.y, String(ev.pointerId), false, active, ev.timeStamp);
         }
-      });
-      const release = (pid: number): void => {
+      }, { passive: true });
+      const release = (pid: number, eventTimeStamp?: number): void => {
+        observeInputEventTimeStamp(eventTimeStamp);
+        if (isInputDebugEnabled()) {
+          logInputDebug('2d-release', {
+            pointerId: pid,
+            rawChartTime: globalAudio.getCurrentTime(),
+            playing: getProps().isPlaying,
+          });
+        }
         try {
           el.releasePointerCapture(pid);
         } catch {
@@ -462,24 +539,54 @@ export function createInputAndEditor2D(deps: InputAndEditor2DDeps) {
         delete pendingMoves[String(pid)];
         handleReleaseInput(String(pid));
       };
-      add(el, 'pointerup', (e) => {
-        const pid = (e as PointerEvent).pointerId;
-        const qcTrack = qcTracks[String(pid)];
-        if (qcTrack) {
-          const last = qcTrack.trajectory[qcTrack.trajectory.length - 1];
-          if (last) qc.pushSample(qcTrack, editorCurTime(), editorCurBeat(), last.x, last.y);
-          qc.up(qcTrack);
-          delete qcTracks[String(pid)];
-        }
-        commitTimePlaneSelection();
-        release(pid);
-      });
-      add(el, 'pointercancel', (e) => release((e as PointerEvent).pointerId));
-      add(el, 'pointerleave', (e) => {
-        const pid = (e as PointerEvent).pointerId;
-        if (editorDragPid === String(pid)) return;
-        release(pid);
-      });
+      add(
+        el,
+        'pointerup',
+        (e) => {
+          stopInGameplay(e);
+          const pid = (e as PointerEvent).pointerId;
+          const qcTrack = qcTracks[String(pid)];
+          if (qcTrack) {
+            const last = qcTrack.trajectory[qcTrack.trajectory.length - 1];
+            if (last) qc.pushSample(qcTrack, editorCurTime(), editorCurBeat(), last.x, last.y);
+            qc.up(qcTrack);
+            delete qcTracks[String(pid)];
+          }
+          commitTimePlaneSelection();
+          release(pid, (e as PointerEvent).timeStamp);
+        },
+        { passive: true },
+      );
+      add(
+        el,
+        'pointercancel',
+        (e) => {
+          stopInGameplay(e);
+          release((e as PointerEvent).pointerId, (e as PointerEvent).timeStamp);
+        },
+        { passive: true },
+      );
+      add(el, 'pointerover', stopInGameplay, { passive: true });
+      add(el, 'pointerout', stopInGameplay, { passive: true });
+      add(el, 'gotpointercapture', stopInGameplay, { passive: true });
+      add(el, 'lostpointercapture', stopInGameplay, { passive: true });
+      add(
+        el,
+        'pointerleave',
+        (e) => {
+          const pid = (e as PointerEvent).pointerId;
+          if (isInputDebugEnabled() && (e as PointerEvent).pointerType !== 'mouse') {
+            logInputDebug('2d-pointerleave-ignored?', {
+              pointerId: pid,
+              pointerType: (e as PointerEvent).pointerType,
+              editorDragPid,
+            });
+          }
+          if (editorDragPid === String(pid)) return;
+          release(pid, (e as PointerEvent).timeStamp);
+        },
+        { passive: true },
+      );
       return () => removers.forEach((r) => r());
     }
 

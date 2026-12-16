@@ -35,9 +35,59 @@ export function clearPointerTimeline(tl: PointerTimeline): void {
 }
 
 /**
+ * WebKit 多指缺陷：新一指按下时，`gesturestart` / `pointerdown` / `touchstart`
+ * 可能复用上一组多指事件的时间戳，导致 eventToChartTime 把判定时间错误回推
+ * 数百毫秒。输入事件时间戳在同一页面内应单调；小于已见最大值即视为脏值。
+ * 同一批多指事件共用相同时间戳，因此允许相等（容差 2ms）。
+ */
+var _lastInputTimeStampMs = -Infinity;
+var _lastTimeStampFirstPerfMs = -Infinity;
+var STALE_TIME_STAMP_TOLERANCE_MS = 2;
+var MAX_EVENT_LAG_MS = 1000;
+/* WebKit 会把同一 gesture 内所有事件（包括后来加入的手指）都打上 gesture 开始时
+ * 的时间戳。同时间戳在短时间 reuse 合法（同批多指通常 0~4ms），超过该间隔就是脏值。 */
+var REUSED_TIME_STAMP_MAX_AGE_MS = 25;
+
+function validEventTimeStamp(value: unknown): value is number {
+  return typeof value === 'number' && isFinite(value) && value > 0;
+}
+
+function defaultNowPerfMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
+
+/** 观察任意输入事件时间戳，抬高水位；同时间戳不重置首次观察时间。
+ *  必须校验与当前 performance 时钟的差值，防止 epoch / 未来时间戳永久污染水位。 */
+export function observeInputEventTimeStamp(eventTimeStamp: unknown, nowPerfMs?: number): void {
+  if (!validEventTimeStamp(eventTimeStamp)) return;
+  var now = typeof nowPerfMs === 'number' && isFinite(nowPerfMs) ? nowPerfMs : defaultNowPerfMs();
+  var deltaMs = now - eventTimeStamp;
+  if (deltaMs < 0 || deltaMs > MAX_EVENT_LAG_MS) return;
+  if (eventTimeStamp > _lastInputTimeStampMs) {
+    _lastInputTimeStampMs = eventTimeStamp;
+    _lastTimeStampFirstPerfMs = now;
+  }
+}
+
+/** 测试 / 新页面重置时间戳水位。 */
+export function resetInputTimeStampWatermark(): void {
+  _lastInputTimeStampMs = -Infinity;
+  _lastTimeStampFirstPerfMs = -Infinity;
+}
+
+export function isStaleInputEventTimeStamp(eventTimeStamp: unknown, nowPerfMs?: number): boolean {
+  if (!validEventTimeStamp(eventTimeStamp)) return false;
+  if (eventTimeStamp < _lastInputTimeStampMs - STALE_TIME_STAMP_TOLERANCE_MS) return true;
+  if (Math.abs(eventTimeStamp - _lastInputTimeStampMs) > STALE_TIME_STAMP_TOLERANCE_MS) return false;
+  var now = typeof nowPerfMs === 'number' && isFinite(nowPerfMs) ? nowPerfMs : defaultNowPerfMs();
+  return now - _lastTimeStampFirstPerfMs > REUSED_TIME_STAMP_MAX_AGE_MS;
+}
+
+/**
  * 将事件发生时的硬件时间戳映射为谱面时间（秒）。
- * 仅在 `0 <= nowPerfMs - eventTimeStamp <= 1000` 时采用回推，防止部分老旧浏览器
- * 使用 epoch 时间戳而非 monotonic timeStamp 导致偏差。
+ * 仅在以下情况采用回推：
+ *   - 0 <= nowPerfMs - eventTimeStamp <= 1000
+ *   - 时间戳不早于已观察到的最新输入事件
  */
 export function eventToChartTime(
   eventTimeStamp: number | undefined,
@@ -45,11 +95,11 @@ export function eventToChartTime(
   currentChartTime: number,
   playbackRate?: number,
 ): number {
-  if (typeof eventTimeStamp !== 'number' || !isFinite(eventTimeStamp) || eventTimeStamp <= 0) {
-    return currentChartTime;
-  }
+  if (!validEventTimeStamp(eventTimeStamp)) return currentChartTime;
   var deltaMs = nowPerfMs - eventTimeStamp;
   if (deltaMs < 0 || deltaMs > 1000) return currentChartTime;
+  observeInputEventTimeStamp(eventTimeStamp, nowPerfMs);
+  if (isStaleInputEventTimeStamp(eventTimeStamp, nowPerfMs)) return currentChartTime;
   var rate = typeof playbackRate === 'number' && isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
   return currentChartTime - (deltaMs / 1000) * rate;
 }

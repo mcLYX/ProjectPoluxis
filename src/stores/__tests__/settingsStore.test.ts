@@ -84,6 +84,27 @@ describe('settingsStore enabledSkinIds', () => {
     expect((loaded as Record<string, unknown>).selectedSkinId).toBeUndefined();
   });
 
+  it('uses Web Audio latency as a one-time offset only when no value is saved', () => {
+    class FakeAudioContext {
+      baseLatency = 0.02;
+      outputLatency = 0.056;
+      close() { return Promise.resolve(); }
+    }
+    vi.stubGlobal('AudioContext', FakeAudioContext);
+    try {
+      storage.map.clear();
+      settingsStore.reloadForTest();
+      expect(loadSettings().audioOffsetMs).toBe(-76);
+
+      storage.map.set('poluxis-settings', JSON.stringify({ audioOffsetMs: 0 }));
+      settingsStore.reloadForTest();
+      expect(loadSettings().audioOffsetMs).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+      settingsStore.reloadForTest();
+    }
+  });
+
   it('sanitises the stored array: strings only, de-duplicated, order preserved', () => {
     storage.map.set('poluxis-settings', JSON.stringify({
       // 优先级顺序：b > a > c（不能因为去重/过滤被重排）。

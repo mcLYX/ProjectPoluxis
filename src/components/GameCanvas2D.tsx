@@ -74,13 +74,15 @@ export interface GameCanvas2DProps {
   defaultSkinOuterAlpha?: number;
   defaultSkinJudgeWidth?: number;
   onRegisterJudgeSink?: (push: ((marker: TimingMarker) => void) | null) => void;
+  appFrameTickRef?: React.RefObject<(() => void) | null>;
+  threeLoopActiveRef?: React.MutableRefObject<boolean>;
 }
 
 function GameCanvas2DImpl(props: GameCanvas2DProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const propsRef = useRef(props);
   propsRef.current = props;
-  const resetRef = useRef<((chart: ChartData) => void) | null>(null);
+  const resetRef = useRef<((chart: ChartData, startSecOverride?: number) => void) | null>(null);
   const syncChartRef = useRef<((chart: ChartData) => void) | null>(null);
   const ensureLoopRef = useRef<(() => void) | null>(null);
   const prevSessionRef = useRef<number | undefined>(props.playSession);
@@ -91,8 +93,19 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
     if (props.isEditorMode && props.playSession === prevSessionRef.current && syncChartRef.current) {
       syncChartRef.current(props.chart);
     } else {
+      const sameSession = prevSessionRef.current === props.playSession;
       prevSessionRef.current = props.playSession;
-      resetRef.current?.(props.chart);
+      /* 同一局内切谱且正在播放：gameTime prop 仍是旧起点，改用实时音频时间
+       * 预标记新谱面已过去的音符，避免切谱瞬间批量 Miss。 */
+      const liveStart =
+        sameSession &&
+        !props.isEditorMode &&
+        props.isPlaying &&
+        !props.isPaused &&
+        globalAudio.isRunning()
+          ? Math.max(0, globalAudio.getCurrentTime())
+          : undefined;
+      resetRef.current?.(props.chart, liveStart);
     }
   }, [props.playSession, props.chart, props.isEditorMode]);
 
@@ -109,6 +122,7 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    const canvasEl = canvas;
     const desyncDisabled =
       typeof window !== 'undefined' && /[?&]nodesync=1/.test(window.location.search);
     const ctx = canvas.getContext('2d', {
@@ -149,6 +163,10 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
         2,
         Math.max(0.25, typeof scale === 'number' && Number.isFinite(scale) ? scale : 1),
       );
+      /* renderScale 相对 CSS 逻辑像素；真实采样比 = view.dpr / devicePixelRatio。
+       * 只有 backing store 比物理像素更密时才让浏览器平滑缩小，其余保持最近邻。 */
+      const screenDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+      canvasEl.style.imageRendering = view.dpr > screenDpr ? 'auto' : 'pixelated';
       const sizeChanged = view.w !== w || view.h !== h;
       view.w = w;
       view.h = h;
@@ -376,9 +394,11 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
             ? 'edit'
             : 'idle';
       if (p.viewportActive === false) {
+        if (p.threeLoopActiveRef) p.threeLoopActiveRef.current = false;
         if (timePlaneStore.getSnapshot().previewBeat !== null) timePlaneStore.setPreview(null);
         return;
       }
+      p.appFrameTickRef?.current?.();
       if (!frameGate(performance.now(), qualityStore.getSnapshot().maxFps)) {
         raf = requestAnimationFrame(loop);
         return;
@@ -443,6 +463,7 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
     const ensureLoop = () => {
       if (viewportDisposed || raf !== 0) return;
       if (propsRef.current.viewportActive === false) return;
+      if (propsRef.current.threeLoopActiveRef) propsRef.current.threeLoopActiveRef.current = true;
       raf = requestAnimationFrame(loop);
     };
     ensureLoopRef.current = ensureLoop;
@@ -450,6 +471,7 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
 
     return () => {
       viewportDisposed = true;
+      if (propsRef.current.threeLoopActiveRef) propsRef.current.threeLoopActiveRef.current = false;
       setCanvasThumbnailCapturer(null);
       cancelAnimationFrame(raf);
       raf = 0;
@@ -477,7 +499,6 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
       ref={canvasRef}
       className="block h-full w-full touch-none"
       data-renderer="2d"
-      style={{ imageRendering: (props.renderScale ?? 1) < 1 ? 'pixelated' : 'auto' }}
     />
   );
 }

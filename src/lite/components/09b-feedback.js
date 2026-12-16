@@ -50,10 +50,12 @@
    *   baseSize * scaleTarget via sine curve (1.2× max for S-Perfect).
    *   与 GameCanvas 的命中爆发动画同口径。 */
   function drawBursts() {
+    var bursts = game.bursts;
+    if (bursts.length === 0) return;
     var t = now();
     /* 原地压缩（代替每帧 new kept 数组）——无 burst 时也零分配。 */
-    var bursts = game.bursts;
     var write = 0;
+    ctx.lineWidth = 3;
     for (var i = 0; i < bursts.length; i++) {
       var b = bursts[i];
       var prog = (t - b.start) / b.dur;
@@ -62,28 +64,40 @@
        * multiplier = 1 + (scaleTarget - 1) * sin(p * π / 2) */
       var multiplier = 1 + (b.scaleTarget - 1) * Math.sin(prog * Math.PI * 0.5);
       var r = b.baseSize * multiplier;
-      ctx.save();
       ctx.globalAlpha = (1 - prog) * 0.95;
       ctx.strokeStyle = b.color;
-      ctx.lineWidth = 3;
-      ctx.translate(b.x, b.y);
-      /* Rotate the burst outline to match the note's direction (angle in degrees,
-       * +angle = clockwise, consistent with the note visuals and full version). */
-      if (b.angle) ctx.rotate(b.angle * Math.PI / 180);
-      if (b.kind === 'touch') {
-        ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
-      } else if (b.kind === 'slide') {
-        /* diamond (45° square) */
-        ctx.beginPath();
-        ctx.moveTo(0, -r); ctx.lineTo(r, 0); ctx.lineTo(0, r); ctx.lineTo(-r, 0); ctx.closePath();
-        ctx.stroke();
+      if (b.angle) {
+        ctx.save();
+        ctx.translate(b.x, b.y);
+        /* Rotate the burst outline to match the note's direction (angle in degrees,
+         * +angle = clockwise, consistent with the note visuals and full version). */
+        ctx.rotate(b.angle * Math.PI / 180);
+        if (b.kind === 'touch') {
+          ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
+        } else if (b.kind === 'slide') {
+          /* diamond (45° square) */
+          ctx.beginPath();
+          ctx.moveTo(0, -r); ctx.lineTo(r, 0); ctx.lineTo(0, r); ctx.lineTo(-r, 0); ctx.closePath();
+          ctx.stroke();
+        } else {
+          /* tap: square */
+          ctx.strokeRect(-r, -r, r * 2, r * 2);
+        }
+        ctx.restore();
       } else {
-        /* tap: square */
-        ctx.strokeRect(-r, -r, r * 2, r * 2);
+        if (b.kind === 'touch') {
+          ctx.beginPath(); ctx.arc(b.x, b.y, r, 0, Math.PI * 2); ctx.stroke();
+        } else if (b.kind === 'slide') {
+          ctx.beginPath();
+          ctx.moveTo(b.x, b.y - r); ctx.lineTo(b.x + r, b.y); ctx.lineTo(b.x, b.y + r); ctx.lineTo(b.x - r, b.y); ctx.closePath();
+          ctx.stroke();
+        } else {
+          ctx.strokeRect(b.x - r, b.y - r, r * 2, r * 2);
+        }
       }
-      ctx.restore();
       bursts[write++] = b;
     }
+    ctx.globalAlpha = 1;
     bursts.length = write;
   }
 
@@ -138,47 +152,160 @@
   }
 
   /* === Combo 显示 + 线框爆发（与 App.tsx 的 combo 显示同口径） ===
-   * Large semi-transparent combo number drawn at screen center, BEHIND notes.
-   * Every 10 combo: a wireframe outline number scales up 1→1.8 and fades. */
+   * 不再依赖系统字体：用近 Orbitron 的闭合字形轮廓自绘。主数字 fill 字形，
+   * burst 对同一字形路径 stroke（描字体外轮廓），不会退化成线框放大。 */
   var comboBursts = [];
+  /* 字形坐标：高 100；数字宽 86，COMBO 字母宽 60。
+   * 每个字形是若干闭合轮廓（外轮廓顺时针，孔逆时针）。 */
+  var COMBO_DIGIT_GLYPHS = [
+    [ /* 0 */
+    [[14,0],[72,0],[86,14],[86,86],[72,100],[14,100],[0,86],[0,14]],
+      [[61,15],[20,15],[15,20],[15,73]],
+      [[71,27],[25,85],[66,85],[71,80]]
+  ],
+  [ /* 1 */
+    [[52,0],[67,0],[67,100],[52,100],[52,21],[42,31],[21,31]]
+  ],
+  [ /* 2 */
+    [[0,0],[72,0],[86,14],[86,43],[72,57],[20,57],[15,62],[15,85],[86,85],[86,100],[0,100],[0,56],[14,42],[66,42],[71,37],[71,20],[66,15],[0,15]]
+  ],
+  [ /* 3 */
+    [[0,0],[72,0],[86,14],[86,86],[72,100],[0,100],[0,85],[66,85],[71,80],[71,58],[22,58],[22,42],[71,42],[71,20],[66,15],[0,15]]
+  ],
+  [ /* 4 */
+    [[0,0],[15,0],[15,49],[20,54],[56,54],[56,0],[71,0],[71,54],[86,54],[86,69],[71,69],[71,100],[56,100],[56,69],[14,69],[0,55]]
+  ],
+  [ /* 5 */
+    [[0,0],[84,0],[84,15],[15,15],[15,42],[72,42],[86,56],[86,86],[72,100],[0,100],[0,85],[66,85],[71,80],[71,62],[66,57],[0,57]]
+  ],
+  [ /* 6 */
+    [[14,0],[78,0],[78,15],[20,15],[15,20],[15,42],[72,42],[86,56],[86,86],[72,100],[14,100],[0,86],[0,14]],
+    [[66,57],[15,57],[15,80],[20,85],[66,85],[71,80],[71,62]]
+    ],
+  [ /* 7 */
+    [[0,0],[72,0],[86,14],[86,100],[71,100],[71,20],[66,15],[0,15]]
+  ],
+  [ /* 8 */
+    [[14,0],[72,0],[86,14],[86,86],[72,100],[14,100],[0,86],[0,14]],
+    [[66,15],[20,15],[15,20],[15,42],[71,42],[71,20]],
+    [[71,58],[15,58],[15,80],[20,85],[66,85],[71,80]]
+    ],
+  [ /* 9 */
+    [[14,0],[72,0],[86,14],[86,86],[72,100],[8,100],[8,85],[66,85],[71,80],[71,58],[14,58],[0,44],[0,14]],
+    [[66,15],[20,15],[15,20],[15,38],[20,43],[71,43],[71,20]]
+  ]
+  ];
+  var COMBO_LETTER_GLYPHS = {
+    C: [[[0,12],[12,0],[48,0],[60,12],[60,30],[48,30],[48,14],[14,14],[14,86],[48,86],[48,70],[60,70],[60,88],[48,100],[12,100],[0,88]]],
+    O: [
+      [[12,0],[48,0],[60,12],[60,88],[48,100],[12,100],[0,88],[0,12]],
+      [[12,12],[12,88],[48,88],[48,12]]
+    ],
+    M: [[[0,100],[0,0],[12,0],[30,46],[48,0],[60,0],[60,100],[48,100],[48,34],[30,72],[12,34],[12,100]]],
+    B: [
+      [[0,12],[12,0],[48,0],[60,12],[60,36],[52,48],[60,60],[60,88],[48,100],[12,100],[0,88]],
+      [[12,12],[12,44],[48,44],[48,12]],
+      [[12,56],[12,88],[48,88],[48,56]]
+    ]
+  };
+  function drawComboGlyphs(g, text, glyphs, numberMode, glyphWidth, cx, cy, height, color, alpha, strokeOnly, strokeWidth) {
+    var len = text.length;
+    if (len <= 0) return;
+    var scale = height / 100;
+    var charW = glyphWidth * scale;
+    var gap = 12 * scale;
+    var totalW = len * charW + (len - 1) * gap;
+    var left = cx - totalW * 0.5;
+    var top = cy - height * 0.5;
+    g.save();
+    g.globalAlpha = alpha;
+    if (strokeOnly) {
+      g.strokeStyle = color;
+      g.lineWidth = strokeWidth;
+      g.lineJoin = 'round';
+      g.lineCap = 'round';
+    } else {
+      g.fillStyle = color;
+    }
+    g.beginPath();
+    for (var i = 0; i < len; i++) {
+      var glyph = numberMode ? glyphs[text.charCodeAt(i) - 48] : glyphs[text.charAt(i)];
+      if (!glyph) continue;
+      var ox = left + i * (charW + gap);
+      for (var gi = 0; gi < glyph.length; gi++) {
+        var pts = glyph[gi];
+        g.moveTo(ox + pts[0][0] * scale, top + pts[0][1] * scale);
+        for (var p = 1; p < pts.length; p++) {
+          g.lineTo(ox + pts[p][0] * scale, top + pts[p][1] * scale);
+        }
+        g.closePath();
+      }
+    }
+    if (strokeOnly) g.stroke(); else g.fill();
+    g.restore();
+  }
+  var _comboCache = null;
+  var _comboCacheKey = '';
+  var _comboCacheW = 0;
+  var _comboCacheH = 0;
   function drawCombo() {
     if (game.combo <= 0) return;
     var cx = view.w * 0.5, cy = view.h * 0.5;
     var size = Math.min(view.w, view.h) * 0.22;
-    ctx.save();
-    ctx.font = '900 ' + size + 'px Consolas, "Courier New", monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.globalAlpha = 0.07;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(String(game.combo), cx, cy);
-    ctx.globalAlpha = 0.12;
-    ctx.font = '700 ' + (size * 0.1) + 'px Consolas, "Courier New", monospace';
-    ctx.fillText('COMBO', cx, cy + size * 0.45);
-    ctx.restore();
+    var digitH = size * 0.82;
+    var labelH = size * 0.085;
+    var text = String(game.combo);
+    var dpr = view.dpr || 1;
+    var key = text + '|' + Math.round(size * 100) + '|' + Math.round(dpr * 100) + '|' + view.w + '|' + view.h;
+    if (key !== _comboCacheKey || !_comboCache) {
+      var dScale = digitH / 100;
+      var numW = text.length * 86 * dScale + (text.length - 1) * 12 * dScale;
+      var lScale = labelH / 100;
+      var labelW = 5 * 60 * lScale + 4 * 12 * lScale;
+      var logicalW = Math.max(numW, labelW);
+      var logicalH = digitH + labelH * 1.75;
+      var cw = Math.max(1, Math.ceil(logicalW * dpr));
+      var ch = Math.max(1, Math.ceil(logicalH * dpr));
+      var c = _comboCache || document.createElement('canvas');
+      if (c.width !== cw) c.width = cw;
+      if (c.height !== ch) c.height = ch;
+      var g = c.getContext('2d');
+      if (!g) {
+        _comboCache = null; _comboCacheKey = '';
+        /* 极端环境无二级 canvas：退回直接绘制。 */
+        drawComboGlyphs(ctx, text, COMBO_DIGIT_GLYPHS, true, 86, cx, cy, digitH, '#ffffff', 0.07, false, 0);
+        drawComboGlyphs(ctx, 'COMBO', COMBO_LETTER_GLYPHS, false, 60, cx, cy + digitH * 0.5 + labelH * 1.25, labelH, '#ffffff', 0.12, false, 0);
+        return;
+      }
+      g.clearRect(0, 0, cw, ch);
+      drawComboGlyphs(g, text, COMBO_DIGIT_GLYPHS, true, 86, cw * 0.5, digitH * dpr * 0.5, digitH * dpr, '#ffffff', 0.07, false, 0);
+      drawComboGlyphs(g, 'COMBO', COMBO_LETTER_GLYPHS, false, 60, cw * 0.5, (digitH + labelH * 1.25) * dpr, labelH * dpr, '#ffffff', 0.12, false, 0);
+      _comboCache = c;
+      _comboCacheKey = key;
+      _comboCacheW = logicalW;
+      _comboCacheH = logicalH;
+    }
+    ctx.drawImage(_comboCache, cx - _comboCacheW * 0.5, cy - digitH * 0.5, _comboCacheW, _comboCacheH);
   }
   function drawComboBursts() {
     var t = now();
     /* 原地压缩（代替每帧 new kept 数组）。 */
     var cx = view.w * 0.5, cy = view.h * 0.5;
-    var baseSize = Math.min(view.w, view.h) * 0.18;
+    var baseHeight = Math.min(view.w, view.h) * 0.18 * 0.82;
     var write = 0;
     for (var i = 0; i < comboBursts.length; i++) {
       var b = comboBursts[i];
       var prog = (t - b.start) / b.dur;
       if (prog >= 1) continue;
-      var scale = 1 + 0.8 * prog;            /* 1 → 1.8 (mirrors comboBurstAnim) */
-      var alpha = 0.7 * (1 - prog);
-      var sz = baseSize * scale;
-      ctx.save();
-      ctx.font = '900 ' + sz + 'px Consolas, "Courier New", monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.globalAlpha = alpha;
-      ctx.strokeStyle = withAlpha(Theme.accent(), 0.85); /* follows chart accentColor */
-      ctx.lineWidth = 2;
-      ctx.strokeText(String(b.value), cx, cy);
-      ctx.restore();
+      /* 对齐完整版 WAAPI：ease-out，scale 1→1.8，外层 opacity 0.7→0；
+       * 描边色本身为 accent alpha 0.6（完整版 pal.comboBurstStroke）。 */
+      var eased = 1 - (1 - prog) * (1 - prog);
+      var scale = 1 + 0.8 * eased;
+      var alpha = 0.7 * (1 - eased);
+      drawComboGlyphs(
+        ctx, String(b.value), COMBO_DIGIT_GLYPHS, true, 86, cx, cy, baseHeight * scale,
+        withAlpha(Theme.accent(), 0.6), alpha, true, 2
+      );
       comboBursts[write++] = b;
     }
     comboBursts.length = write;
@@ -194,13 +321,11 @@
   var timingMarkers = [];
   var timingBarCache = null;
   var timingBarCacheW = 0;
-  var _timingRimCache = null;
-  var _timingRimW = 0;
   var timingMarkSprites = {};
   function addTimingMarker(j, dt) {
     timingMarkers.push({ x: timingMarkerX(j, dt), color: JUDGE_COLORS[j] || '#ffffff', birth: now() });
     /* 上限保护：长曲子里不能无限增长。 */
-    if (timingMarkers.length > 16) timingMarkers.shift();
+    if (timingMarkers.length > 8) timingMarkers.shift();
   }
   /** 语义色带（横向渐变 × 纵向羽化 × 顶边加法高光），按宽度缓存。 */
   function getTimingBarCache(w) {
@@ -238,23 +363,38 @@
     g.globalCompositeOperation = 'destination-in';
     g.fillStyle = vg;
     g.fillRect(0, 0, c.width, c.height);
+    /* 将顶部 1px 亮边直接烘焙进缓存纹理，避免每帧额外切 lighter 通道绘制。 */
+    var rim = g.createLinearGradient(0, 0, c.width, 0);
+    rim.addColorStop(0, 'rgba(255,255,255,0)');
+    rim.addColorStop(0.24, 'rgba(255,255,255,0.24)');
+    rim.addColorStop(0.5, 'rgba(255,255,255,0.32)');
+    rim.addColorStop(0.76, 'rgba(255,255,255,0.24)');
+    rim.addColorStop(1, 'rgba(255,255,255,0)');
+    g.globalCompositeOperation = 'lighter';
+    g.globalAlpha = 0.5 / 0.78;
+    g.fillStyle = rim;
+    g.fillRect(0, 0, c.width, 1);
+    g.globalAlpha = 1;
     g.globalCompositeOperation = 'source-over';
     timingBarCache = c;
     timingBarCacheW = c.width;
     return c;
   }
-  /** 命中光点预渲染精灵：按判定色缓存，避免每帧每 marker 重建径向渐变。 */
+  /** 命中光点预渲染精灵：按判定色缓存，预压缩 sy=0.5，避免每帧 save/translate/scale。
+   *  绘制时横向 ×1.5、纵向 ×34/32，保持优化前的有效半径。 */
   function getTimingMarkSprite(color) {
     var cached = timingMarkSprites[color];
     if (cached) return cached;
-    var R = 48;
+    var R = 32;
     var c = document.createElement('canvas');
     c.width = R * 2;
-    c.height = R * 2;
+    c.height = 16;
     var g = c.getContext('2d');
     if (!g) return null;
-    /* 圆心在顶边中点：只画下半圈，和原 fillRect(-R, 0, ...) 同形。 */
-    var rg = g.createRadialGradient(R, 0, 0, R, 0, R);
+    g.save();
+    g.translate(R, 0);
+    g.scale(1, 0.5);
+    var rg = g.createRadialGradient(0, 0, 0, 0, 0, R);
     rg.addColorStop(0, 'rgba(255,255,255,1)');
     rg.addColorStop(0.2, 'rgba(255,255,255,1)');
     rg.addColorStop(0.4, mixWhite(color, 0.55, 0.9));
@@ -263,7 +403,8 @@
     rg.addColorStop(0.86, withAlpha(color, 0.05));
     rg.addColorStop(1, withAlpha(color, 0));
     g.fillStyle = rg;
-    g.fillRect(0, 0, c.width, c.height);
+    g.fillRect(-R, 0, R * 2, R * 2);
+    g.restore();
     timingMarkSprites[color] = c;
     return c;
   }
@@ -271,31 +412,14 @@
   function drawTimingBar() {
     var w = view.w;
     if (w <= 0) return;
-    ctx.save();
-    /* 语义色带（横向渐变 × 纵向羽化），按宽度缓存 */
-    var cache = getTimingBarCache(w);
+    /* 语义色带按 backing-store 像素宽度缓存，再 1:1 拷回逻辑宽度；避免高
+     * renderScale 下每帧把低分辨率纹理放大采样。 */
+    var cache = getTimingBarCache(Math.max(1, Math.round(w * view.dpr)));
     if (cache) {
       ctx.globalAlpha = 0.78;
-      ctx.drawImage(cache, 0, 0);
+      ctx.drawImage(cache, 0, 0, w, TIMING_BAR_H);
       ctx.globalAlpha = 1;
     }
-    /* 顶边亮脊：加法提亮，不盖成纯白；按宽度缓存渐变对象。 */
-    if (!_timingRimCache || _timingRimW !== w) {
-      var rim = ctx.createLinearGradient(0, 0, w, 0);
-      rim.addColorStop(0, 'rgba(255,255,255,0)');
-      rim.addColorStop(0.24, 'rgba(255,255,255,0.24)');
-      rim.addColorStop(0.5, 'rgba(255,255,255,0.32)');
-      rim.addColorStop(0.76, 'rgba(255,255,255,0.24)');
-      rim.addColorStop(1, 'rgba(255,255,255,0)');
-      _timingRimCache = rim;
-      _timingRimW = w;
-    }
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.globalAlpha = 0.5;
-    ctx.fillStyle = _timingRimCache;
-    ctx.fillRect(0, 0, w, 1);
-    ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = 'source-over';
 
     if (timingMarkers.length > 0) {
       var t = now();
@@ -308,18 +432,10 @@
         var fade = 1 - age;
         var alpha = Math.min(1, fade * fade * 1.05);
         var cx = mk.x * w;
-        var R = 48;
-        var sy = 0.74;
-        var CY = -12;
         var sprite = getTimingMarkSprite(mk.color);
         if (!sprite) continue;
-        ctx.save();
-        ctx.translate(cx, CY);
-        ctx.scale(1, sy);
         ctx.globalAlpha = alpha;
-        /* 预渲染精灵只含下半圈，高度按原 fillRect 的覆盖范围缩放。 */
-        ctx.drawImage(sprite, -R, 0, R * 2, (TIMING_BAR_H + 24 - CY) / sy);
-        ctx.restore();
+        ctx.drawImage(sprite, cx - 48, -12, 96, 34);
       }
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = 'source-over';
@@ -332,5 +448,4 @@
       }
       timingMarkers.length = write;
     }
-    ctx.restore();
   }

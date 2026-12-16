@@ -19,9 +19,12 @@ const Editor2DCanvas = lazy(() => import('./Editor2DCanvas').then((m) => ({ defa
 
 export interface GameStageViewportsProps {
   quality: ReturnType<typeof useQuality>;
+  appFrameTickRef?: React.RefObject<(() => void) | null>;
+  threeLoopActiveRef?: React.MutableRefObject<boolean>;
   show3D: boolean;
   show2D: boolean;
   viewportActive: boolean;
+  isVisualSettingsMode?: boolean;
   gameState: 'menu' | 'playing' | 'paused' | 'editor';
   editorViewMode: '3d' | '2d';
   editorPreview3D: boolean;
@@ -175,6 +178,11 @@ export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
               defaultSkinOuterColor={p.defaultSkinOuterColor}
               defaultSkinOuterAlpha={p.defaultSkinOuterAlpha}
               defaultSkinJudgeWidth={p.defaultSkinJudgeWidth}
+              showTimingBar={gameState === 'playing' || gameState === 'paused'}
+              showTimingBackdrop={!p.isVisualSettingsMode}
+              onRegisterJudgeSink={p.onRegisterJudgeSink}
+              appFrameTickRef={p.appFrameTickRef}
+              threeLoopActiveRef={p.threeLoopActiveRef}
               bgTheme={bgTheme}
               disableExtraContent={p.disableExtraContent}
               songId={p.songId}
@@ -224,6 +232,8 @@ export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
               defaultSkinOuterAlpha={p.defaultSkinOuterAlpha}
               defaultSkinJudgeWidth={p.defaultSkinJudgeWidth}
               onRegisterJudgeSink={p.onRegisterJudgeSink}
+              appFrameTickRef={p.appFrameTickRef}
+              threeLoopActiveRef={p.threeLoopActiveRef}
             />
           </Suspense>
         </div>
@@ -258,6 +268,8 @@ export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
               onSelectNotes={p.onSelectNotes}
               onMarqueeSelect={p.onMarqueeSelect}
               onMoveNotes={p.onMoveEditorNotes}
+              appFrameTickRef={p.appFrameTickRef}
+              threeLoopActiveRef={p.threeLoopActiveRef}
             />
           </Suspense>
         </div>

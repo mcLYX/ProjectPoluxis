@@ -3,6 +3,8 @@ import { safeStorage } from '../utils/storage';
 
 const STORAGE_KEY = 'poluxis-settings';
 const SAVE_DEBOUNCE_MS = 200;
+const AUDIO_OFFSET_MIN_MS = -600;
+const AUDIO_OFFSET_MAX_MS = 400;
 
 export const DEFAULT_SETTINGS = {
   speedMultiplier: 1.0,
@@ -48,12 +50,52 @@ function sanitizeSkinIds(value: unknown): string[] {
   return out;
 }
 
+/** 无存档时从 AudioContext 延迟生成一次性初值；不创建常驻上下文。 */
+function initialAudioOffsetMs(): number {
+  const host = typeof window !== 'undefined'
+    ? window
+    : typeof globalThis !== 'undefined'
+      ? globalThis
+      : null;
+  if (!host) return DEFAULT_SETTINGS.audioOffsetMs;
+  const AudioHost = host as typeof globalThis & {
+    AudioContext?: typeof AudioContext;
+    webkitAudioContext?: typeof AudioContext;
+  };
+  const AudioCtor = AudioHost.AudioContext || AudioHost.webkitAudioContext;
+  if (!AudioCtor) return DEFAULT_SETTINGS.audioOffsetMs;
+  let ctx: AudioContext | null = null;
+  try {
+    ctx = new AudioCtor();
+    const ext = ctx as AudioContext & { baseLatency?: number; outputLatency?: number };
+    const base = ext.baseLatency;
+    const out = ext.outputLatency;
+    if (
+      typeof base !== 'number' || !Number.isFinite(base) || base < 0 ||
+      typeof out !== 'number' || !Number.isFinite(out) || out < 0
+    ) return DEFAULT_SETTINGS.audioOffsetMs;
+    const ms = Math.round((base + out) * 1000);
+    if (!Number.isFinite(ms) || ms <= 0) return DEFAULT_SETTINGS.audioOffsetMs;
+    return Math.max(AUDIO_OFFSET_MIN_MS, Math.min(AUDIO_OFFSET_MAX_MS, -ms));
+  } catch {
+    return DEFAULT_SETTINGS.audioOffsetMs;
+  } finally {
+    if (ctx) {
+      try { void ctx.close().catch(() => {}); } catch { /* ignore */ }
+    }
+  }
+}
+
+function initialSettings(): AppSettings {
+  return { ...DEFAULT_SETTINGS, audioOffsetMs: initialAudioOffsetMs() };
+}
+
 export function loadSettings(): AppSettings {
   try {
     const saved = safeStorage.getItem(STORAGE_KEY);
-    if (!saved) return { ...DEFAULT_SETTINGS };
+    if (!saved) return initialSettings();
     const parsed: unknown = JSON.parse(saved);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ...DEFAULT_SETTINGS };
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return initialSettings();
     const source = parsed as Record<string, unknown>;
     const result: AppSettings = { ...DEFAULT_SETTINGS, enabledSkinIds: sanitizeSkinIds(source.enabledSkinIds) };
     const r = result as Record<SettingKey, unknown>;
@@ -69,7 +111,7 @@ export function loadSettings(): AppSettings {
     }
     return result;
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    return initialSettings();
   }
 }
 
