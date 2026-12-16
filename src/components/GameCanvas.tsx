@@ -875,6 +875,14 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
         currentBgRef.current.gradientEnd,
       );
     }
+    // 热切换背景/内置曲目后预编译新挂载的着色器，避免开局首帧同步编译卡顿。
+    if (rendererRef.current && sceneRef.current && cameraRef.current) {
+      try {
+        rendererRef.current.compile(sceneRef.current, cameraRef.current);
+      } catch {
+        /* ignore driver precompile errors; fallback to lazy compile */
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stageBgModeKey, hasAuthoredBg]);
 
