@@ -60,6 +60,9 @@ import { ArrowLeft, Home, ClipboardPaste, Loader2, X } from 'lucide-react';
 /** Default accent color used when a beatmap item defines none. */
 const DEFAULT_ACCENT = '#0ea5e9';
 
+/** 通用构建开关：移除歌曲创建/修改入口（右下角浮动操作栏）。公开源码不含平台名。 */
+const NO_UGC = import.meta.env.VITE_NO_UGC === 'true';
+
 /** Visible fade delay for the full-screen backdrop. The new image commit is
  *  deferred by the same amount so background decode/blur stays off the click's
  *  first-frame path. */
@@ -764,6 +767,7 @@ export const SongSelect: React.FC<SongSelectProps> = React.memo(({
 
   // 编辑谱面：加载当前选中难度进入编辑器；若歌曲无难度则现场新建一个再进入。
   const handleEditChart = () => {
+    if (NO_UGC) return;
     const it = expandedItem;
     if (!it || it.type !== 'song') return;
     const idx =
@@ -791,6 +795,7 @@ export const SongSelect: React.FC<SongSelectProps> = React.memo(({
 
   // 新建谱面：重用卡片信息，并以内置 Neon Cyberspace 的 note 序列作为模板。
   const handleNewChart = () => {
+    if (NO_UGC) return;
     const it = expandedItem;
     if (!it || it.type !== 'song') return;
     onLaunchChartEditor({
@@ -848,7 +853,7 @@ export const SongSelect: React.FC<SongSelectProps> = React.memo(({
         if (albumId) await updateSong(albumId, it.id, patch);
         else await updateSongById(it.id, patch);
 
-        if (draft.openInEditorAfterSave) {
+        if (!NO_UGC && draft.openInEditorAfterSave) {
           const nextAudio = audioRef ?? it.audio;
           const nextCover = coverRef ?? it.cover;
           setCreatingDraftId(null);
@@ -1033,7 +1038,7 @@ export const SongSelect: React.FC<SongSelectProps> = React.memo(({
   } else if (currentAllowsEdit) {
     fabMode = 'add';
   }
-  const fabVisible = fabMode !== 'none' && !result;
+  const fabVisible = !NO_UGC && fabMode !== 'none' && !result;
 
   // 剪贴板内容标题，用于在左侧"粘贴"按钮上显示是什么（跨整个 manifest 查找，不受当前视图限制）。
   const clipboardItem: BeatmapItem | null = (() => {

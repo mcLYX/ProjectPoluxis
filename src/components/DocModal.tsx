@@ -21,7 +21,10 @@ import {
   type EnvironmentInfo,
 } from '../utils/environmentInfo';
 
-export const GITHUB_URL = 'https://github.com/mcLYX/ProjectPoluxis';
+const NO_EXTERNAL_LINKS = import.meta.env.VITE_NO_EXTERNAL_LINKS === 'true';
+
+/** 禁用站外链接的构建不带任何外跳地址。 */
+const GITHUB_URL = NO_EXTERNAL_LINKS ? '' : 'https://github.com/mcLYX/ProjectPoluxis';
 
 interface LicenseItem {
   name: string;
@@ -37,35 +40,35 @@ const RUNTIME_COMPONENTS: LicenseItem[] = [
     version: DEP_VERSIONS.react,
     license: 'MIT',
     roleKey: 'about.lic.role.react',
-    url: 'https://react.dev/',
+    url: NO_EXTERNAL_LINKS ? '' : 'https://react.dev/',
   },
   {
     name: 'Three.js',
     version: DEP_VERSIONS.three,
     license: 'MIT',
     roleKey: 'about.lic.role.three',
-    url: 'https://threejs.org/',
+    url: NO_EXTERNAL_LINKS ? '' : 'https://threejs.org/',
   },
   {
     name: 'Lucide Icons',
     version: DEP_VERSIONS.lucideReact,
     license: 'ISC',
     roleKey: 'about.lic.role.lucide',
-    url: 'https://lucide.dev/',
+    url: NO_EXTERNAL_LINKS ? '' : 'https://lucide.dev/',
   },
   {
     name: 'fflate',
     version: DEP_VERSIONS.fflate,
     license: 'MIT',
     roleKey: 'about.lic.role.fflate',
-    url: 'https://github.com/101arrowz/fflate',
+    url: NO_EXTERNAL_LINKS ? '' : 'https://github.com/101arrowz/fflate',
   },
   {
     name: 'Capacitor',
     version: DEP_VERSIONS.capacitor,
     license: 'MIT',
     roleKey: 'about.lic.role.capacitor',
-    url: 'https://capacitorjs.com/',
+    url: NO_EXTERNAL_LINKS ? '' : 'https://capacitorjs.com/',
   },
   {
     name: 'Orbitron / Rajdhani / Inter',
@@ -81,35 +84,35 @@ const BUILD_TOOLS: LicenseItem[] = [
     version: DEP_VERSIONS.tailwindcss,
     license: 'MIT',
     roleKey: 'about.lic.role.tailwind',
-    url: 'https://tailwindcss.com/',
+    url: NO_EXTERNAL_LINKS ? '' : 'https://tailwindcss.com/',
   },
   {
     name: 'Vite',
     version: DEP_VERSIONS.vite,
     license: 'MIT',
     roleKey: 'about.lic.role.vite',
-    url: 'https://vite.dev/',
+    url: NO_EXTERNAL_LINKS ? '' : 'https://vite.dev/',
   },
   {
     name: 'vite-plugin-pwa & Workbox',
     version: DEP_VERSIONS.vitePluginPwa,
     license: 'MIT',
     roleKey: 'about.lic.role.pwa',
-    url: 'https://vite-pwa-org.netlify.app/',
+    url: NO_EXTERNAL_LINKS ? '' : 'https://vite-pwa-org.netlify.app/',
   },
   {
     name: 'TypeScript',
     version: DEP_VERSIONS.typescript,
     license: 'Apache-2.0',
     roleKey: 'about.lic.role.typescript',
-    url: 'https://www.typescriptlang.org/',
+    url: NO_EXTERNAL_LINKS ? '' : 'https://www.typescriptlang.org/',
   },
   {
     name: 'esbuild',
     version: DEP_VERSIONS.esbuild,
     license: 'MIT',
     roleKey: 'about.lic.role.esbuild',
-    url: 'https://esbuild.github.io/',
+    url: NO_EXTERNAL_LINKS ? '' : 'https://esbuild.github.io/',
   },
 ];
 
@@ -127,34 +130,41 @@ const GithubIcon: React.FC<{ size?: number; className?: string }> = ({ size = 16
   </svg>
 );
 
-const LicenseRow: React.FC<{ item: LicenseItem; roleText: string }> = ({ item, roleText }) => (
-  <a
-    href={item.url}
-    target="_blank"
-    rel="noopener noreferrer"
-    className="group flex items-center justify-between gap-3 rounded-lg border border-white/8 bg-white/[0.03] px-3 py-2 transition hover:border-cyan-400/35 hover:bg-white/[0.06]"
-  >
-    <div className="min-w-0">
-      <div className="flex items-center gap-1.5">
-        <span className="truncate text-xs font-bold text-white/90 group-hover:text-cyan-200 transition">
-          {item.name}
-        </span>
-        {item.version && (
-          <span className="shrink-0 font-mono text-[10px] text-white/40">v{item.version}</span>
-        )}
-        <ExternalLink
-          size={11}
-          className="shrink-0 text-white/30 opacity-0 transition group-hover:opacity-100"
-          aria-hidden="true"
-        />
+const LicenseRow: React.FC<{ item: LicenseItem; roleText: string }> = ({ item, roleText }) => {
+  const className =
+    'group flex items-center justify-between gap-3 rounded-lg border border-white/8 bg-white/[0.03] px-3 py-2 transition hover:border-cyan-400/35 hover:bg-white/[0.06]';
+  const content = (
+    <>
+      <div className="min-w-0">
+        <div className="flex items-center gap-1.5">
+          <span className="truncate text-xs font-bold text-white/90 group-hover:text-cyan-200 transition">
+            {item.name}
+          </span>
+          {item.version && (
+            <span className="shrink-0 font-mono text-[10px] text-white/40">v{item.version}</span>
+          )}
+          {item.url && (
+            <ExternalLink
+              size={11}
+              className="shrink-0 text-white/30 opacity-0 transition group-hover:opacity-100"
+              aria-hidden="true"
+            />
+          )}
+        </div>
+        <div className="truncate text-[11px] text-white/50">{roleText}</div>
       </div>
-      <div className="truncate text-[11px] text-white/50">{roleText}</div>
-    </div>
-    <span className="shrink-0 rounded-md border border-cyan-400/25 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-cyan-200/90">
-      {item.license}
-    </span>
-  </a>
-);
+      <span className="shrink-0 rounded-md border border-cyan-400/25 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-cyan-200/90">
+        {item.license}
+      </span>
+    </>
+  );
+  if (!item.url) return <div className={className}>{content}</div>;
+  return (
+    <a href={item.url} target="_blank" rel="noopener noreferrer" className={className}>
+      {content}
+    </a>
+  );
+};
 
 const EnvField: React.FC<{ label: string; value: string; fullWidth?: boolean }> = ({
   label,
@@ -296,15 +306,17 @@ export const DocContent: React.FC<{ onReplayOnboarding?: () => void }> = ({ onRe
               {t('doc.replayOnboarding')}
             </button>
           )}
-          <a
-            href={GITHUB_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={actionBtnClass}
-          >
-            <GithubIcon size={14} />
-            GitHub
-          </a>
+          {!NO_EXTERNAL_LINKS && (
+            <a
+              href={GITHUB_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={actionBtnClass}
+            >
+              <GithubIcon size={14} />
+              GitHub
+            </a>
+          )}
         </div>
 
       {/* 2. 运行环境（整块默认折叠） */}
@@ -423,15 +435,17 @@ export const DocContent: React.FC<{ onReplayOnboarding?: () => void }> = ({ onRe
       {/* 4. 页面底部：项目本身版权与许可证 */}
       <footer className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10 text-[11px] text-white/45">
         <span>Project:Poluxis © 2026 mcLYX</span>
-        <a
-          href={`${GITHUB_URL}/blob/main/LICENSE`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-1 text-cyan-300/80 hover:text-cyan-200 transition"
-        >
-          <span>MIT License</span>
-          <ExternalLink size={11} aria-hidden="true" />
-        </a>
+        {!NO_EXTERNAL_LINKS && (
+          <a
+            href={`${GITHUB_URL}/blob/main/LICENSE`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-cyan-300/80 hover:text-cyan-200 transition"
+          >
+            <span>MIT License</span>
+            <ExternalLink size={11} aria-hidden="true" />
+          </a>
+        )}
       </footer>
     </div>
   );

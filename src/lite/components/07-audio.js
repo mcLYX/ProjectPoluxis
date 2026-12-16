@@ -388,7 +388,7 @@
    * No external audio assets: synthesize a 4-beat click loop in JS, wrap it in
    * WAV for normal browsers and only load lamejs for IE (which wants MP3).
    * IE9 has no Blob, so it stays silent; IE10+ can use this path. */
-  var LAMEJS_CDNS = [
+  var LAMEJS_CDNS = window.__NO_REMOTE_SCRIPTS__ ? [] : [
     'https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js',
     'https://unpkg.com/lamejs@1.2.1/lame.min.js'
   ];

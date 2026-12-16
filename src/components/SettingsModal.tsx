@@ -34,6 +34,9 @@ import {
   VolumeControlSection,
 } from './settings/SettingsSections';
 
+/** 通用构建开关：移除 UGC 相关设置（存储 / 网络 / 皮肤包导入），公开源码不含平台名。 */
+const NO_UGC = import.meta.env.VITE_NO_UGC === 'true';
+
 /** 自定义档位下的单项开关（抗锯齿 / Bloom / 粒子）。 */
 const QualityToggle: React.FC<{ label: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }> = ({
   label,
@@ -196,9 +199,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { key: 'skin', label: t('settings.tab.skin'), icon: Palette },
     { key: 'account', label: t('settings.tab.account'), icon: User },
     { key: 'sound', label: t('settings.tab.sound'), icon: Volume2 },
-    { key: 'storage', label: t('settings.tab.storage'), icon: HardDrive },
+    // no-ugc 构建不提供谱面/皮肤包的本地存储管理。
+    ...(NO_UGC ? [] : [{ key: 'storage' as SettingsTab, label: t('settings.tab.storage'), icon: HardDrive }]),
     // 「网络」（自选服务器）仅在非平台版提供；平台版由平台侧统一托管内容。
-    ...(canLink ? [] : [{ key: 'network' as SettingsTab, label: t('settings.tab.network'), icon: Globe }]),
+    ...(NO_UGC || canLink || import.meta.env.VITE_NO_EXTERNAL_LINKS === 'true'
+      ? []
+      : [{ key: 'network' as SettingsTab, label: t('settings.tab.network'), icon: Globe }]),
     { key: 'language', label: t('settings.tab.language'), icon: Languages },
     { key: 'about', label: t('settings.tab.about'), icon: Info },
   ];
@@ -432,13 +438,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const renderSkinContent = () => (
     <div className="space-y-5">
-      <section className="space-y-1.5">
-        <div className="flex items-center gap-2 text-sm font-bold text-cyan-300">
-          <Palette size={16} /> {t('skin.title')}
-        </div>
-        <SkinManager enabledSkinIds={enabledSkinIds} onEnabledSkinIdsChange={setEnabledSkinIds} />
-        <p className="text-[11px] text-white/50 leading-relaxed">{t('skin.tabHint')}</p>
-      </section>
+      {/* 皮肤包（导入/启用/排序）属于 UGC，no-ugc 构建整段移除；只保留下方的默认皮肤自定义。 */}
+      {!NO_UGC && (
+        <section className="space-y-1.5">
+          <div className="flex items-center gap-2 text-sm font-bold text-cyan-300">
+            <Palette size={16} /> {t('skin.title')}
+          </div>
+          <SkinManager enabledSkinIds={enabledSkinIds} onEnabledSkinIdsChange={setEnabledSkinIds} />
+          <p className="text-[11px] text-white/50 leading-relaxed">{t('skin.tabHint')}</p>
+        </section>
+      )}
 
       {/* 默认皮肤自定义面板：常驻显示。默认皮肤是**最低优先级**兜底层 ——
           只有所有已启用皮肤包都缺某个槽位时才会轮到它。 */}
@@ -810,10 +819,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {tab === 'skin' && renderSkinContent()}
             {tab === 'account' && renderAccountContent()}
             {tab === 'sound' && renderSoundContent()}
-            {tab === 'storage' && (
+            {tab === 'storage' && !NO_UGC && (
               <StorageSettings enabledSkinIds={enabledSkinIds} onEnabledSkinIdsChange={setEnabledSkinIds} />
             )}
-            {tab === 'network' && !canLink && <NetworkSettings />}
+            {tab === 'network' && !NO_UGC && !canLink && <NetworkSettings />}
             {tab === 'language' && renderLanguageContent()}
             {tab === 'about' && <DocContent onReplayOnboarding={onReplayOnboarding} />}
           </div>

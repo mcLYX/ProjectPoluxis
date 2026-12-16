@@ -58,12 +58,14 @@
     if (!url) url = defaultServerBaseUrl(); /* 留空 = 默认 */
     connectServer(url);
   };
+/* LITE_UGC_BEGIN */
   var btnEditor = document.getElementById('btn-editor');
   var btnEditorClose = document.getElementById('btn-editor-close');
   var btnEditorStart = document.getElementById('btn-editor-start');
   if (btnEditor) btnEditor.onclick = openEditor;
   if (btnEditorClose) btnEditorClose.onclick = closeEditor;
   if (btnEditorStart) btnEditorStart.onclick = startFromEditor;
+/* LITE_UGC_END */
 
   /* Android 2.3 的 WebKit 只支持整页触摸滚动，overflow 容器拖不动。
    * 只在 legacy 下补拖拽（否则和原生滚动打架），且只在真的滚动时才 preventDefault。 */
@@ -176,6 +178,7 @@
   applyI18n();
   highlightLang();
 
+/* LITE_UGC_BEGIN */
   /* --- In-memory skin pack import (About pane, next to language) --- */
   var skinImportBtn = document.getElementById('set-skin-import');
   var skinImportInput = document.getElementById('skin-import-file');
@@ -196,16 +199,23 @@
       });
     };
   }
+/* LITE_UGC_END */
 
   /* --- Keyboard shortcuts --- */
   document.addEventListener('keydown', function (e) {
     /* Escape / 'P' toggles pause during gameplay. Modals (settings/editor)
      * swallow Escape themselves via their close buttons, so only act when no
      * modal is active. Enter starts a game from the menu. */
-    var modalActive = hasClass(settingsModal, 'active') || hasClass(editorModal, 'active');
+    var modalActive = hasClass(settingsModal, 'active');
+/* LITE_UGC_BEGIN */
+    modalActive = modalActive || hasClass(editorModal, 'active');
+/* LITE_UGC_END */
     if (modalActive) {
       if (e.key === 'Escape' || e.keyCode === 27) {
-        closeSettings(); closeEditor();
+        closeSettings();
+/* LITE_UGC_BEGIN */
+        closeEditor();
+/* LITE_UGC_END */
       }
       return;
     }

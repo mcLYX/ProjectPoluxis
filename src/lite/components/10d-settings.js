@@ -243,7 +243,7 @@
       for (var i = 0; i < tools.length; i++) {
         var row = document.createElement('a');
         row.className = 'about-tool-row';
-        row.href = tools[i].url;
+        if (tools[i].url) row.href = tools[i].url;
         row.target = '_blank';
         row.rel = 'noopener noreferrer';
         var left = document.createElement('span');

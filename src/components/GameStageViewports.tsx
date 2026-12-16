@@ -15,7 +15,11 @@ export const loadRenderer2D = (): Promise<typeof import('./GameCanvas2D')> => im
 
 const GameCanvas = lazy(() => loadRenderer3D().then((m) => ({ default: m.GameCanvas })));
 const GameCanvas2D = lazy(() => loadRenderer2D().then((m) => ({ default: m.GameCanvas2D })));
-const Editor2DCanvas = lazy(() => import('./Editor2DCanvas').then((m) => ({ default: m.Editor2DCanvas })));
+/* no-ugc 构建不生成编辑器专用 chunk（运行时也不会进入 editor 视图）。 */
+// eslint-disable-next-line @typescript-eslint/no-non-null-assertion
+const Editor2DCanvas = (import.meta.env.VITE_NO_UGC === 'true'
+  ? null
+  : lazy(() => import('./Editor2DCanvas').then((m) => ({ default: m.Editor2DCanvas }))))!;
 
 export interface GameStageViewportsProps {
   quality: ReturnType<typeof useQuality>;
@@ -239,7 +243,7 @@ export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
         </div>
       )}
 
-      {gameState === 'editor' && p.editorViewMode === '2d' && (
+      {import.meta.env.VITE_NO_UGC !== 'true' && gameState === 'editor' && p.editorViewMode === '2d' && (
         <div className="absolute inset-0 z-0" data-viewport="2d">
           <Suspense fallback={null}>
             <Editor2DCanvas

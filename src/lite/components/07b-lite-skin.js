@@ -5,12 +5,15 @@
  * A refresh returns to the built-in look. ZIP parsing reuses liteUnzip.
  * Syntax stays ES3/ES5-friendly: var only, explicit loops, no Map/Set/Promise. */
   var LiteSkin = (function () {
+/* LITE_UGC_BEGIN */
     var IMAGE_EXT = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'];
     var AUDIO_EXT = ['mp3', 'ogg', 'm4a', 'wav'];
     var MAP_KEYS = ['tap', 'touch', 'slide', 'projTap', 'projTouch', 'projSlide', 'projection'];
     var SOUND_KEYS = ['tap', 'touch', 'slide'];
+/* LITE_UGC_END */
     var currentSkin = { maps: {}, sounds: {} };
 
+/* LITE_UGC_BEGIN */
     function normPath(name) {
       return String(name).replace(/\\/g, '/');
     }
@@ -165,6 +168,7 @@
       };
       fr.readAsArrayBuffer(file);
     }
+/* LITE_UGC_END */
 
     function image(slot) { return currentSkin.maps[slot] || null; }
     function projection(type) {
@@ -173,7 +177,9 @@
     function soundBlob(slot) { return currentSkin.sounds[slot] || null; }
 
     return {
+/* LITE_UGC_BEGIN */
       importZip: importZip,
+/* LITE_UGC_END */
       image: image,
       projection: projection,
       soundBlob: soundBlob,

@@ -2,7 +2,12 @@ import { useState, useEffect, useRef, useCallback, useMemo, lazy, Suspense } fro
 // 重度/非首屏组件按需懒加载，降低菜单首屏 JS 体积（three 等仅在使用时下载）。
 /* 渲染器代码块加载器：lazy 挂载与开局预热共用同一 promise（模块去重），
  * 开局流程用它确保 chunk 下载+解析完成后才启动游戏时钟，消除首局黑屏竞走。 */
-const VisualChartEditor = lazy(() => import('./components/VisualChartEditor').then(m => ({ default: m.VisualChartEditor })));
+/* no-ugc 构建：连动态 import 本身都不要生成（Rollup 会把死分支里的 chunk 整块删掉）。
+ * 非 no-ugc 构建保持原样；`!` 非空断言只为满足 TS（该分支在运行时永不渲染）。 */
+// eslint-disable-next-line @typescript-eslint/no-non-null-assertion
+const VisualChartEditor = (import.meta.env.VITE_NO_UGC === 'true'
+  ? null
+  : lazy(() => import('./components/VisualChartEditor').then(m => ({ default: m.VisualChartEditor }))))!;
 const VisualSettingsSidebar = lazy(() => import('./components/VisualSettingsSidebar').then(m => ({ default: m.VisualSettingsSidebar })));
 const SettingsModal = lazy(() => import('./components/SettingsModal').then(m => ({ default: m.SettingsModal })));
 import { createVisualSettingsChart } from './utils/visualSettingsChart';
@@ -69,6 +74,9 @@ import { useCalibrationWizard } from './hooks/useCalibrationWizard';
 import { useEditorShortcuts } from './hooks/useEditorShortcuts';
 import { useGameplaySession } from './hooks/useGameplaySession';
 import { useTutorialSession } from './hooks/useTutorialSession';
+
+/** 通用构建开关：移除 UGC 入口（编辑器、谱面创建/修改入口等）。公开源码不含平台名。 */
+const NO_UGC = import.meta.env.VITE_NO_UGC === 'true';
 
 function GlobalConfirmHost() {
   const req = useConfirmDialog();
@@ -1780,8 +1788,8 @@ export function App() {
         }}
       >
 
-      {/* Visual Chart Editor Overlay when in Editor Mode */}
-      {gameState === 'editor' && (
+      {/* Visual Chart Editor Overlay when in Editor Mode（no-ugc 构建不挂载编辑器） */}
+      {!NO_UGC && gameState === 'editor' && (
         <Suspense fallback={null}>
         <VisualChartEditor
           chart={currentChart}

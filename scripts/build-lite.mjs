@@ -86,12 +86,32 @@ async function minifyInlineScripts(html) {
  *  - --no-pwa    : drop the PWA manifest <link> and the service-worker registration.
  *  - --no-server : drop the user-facing "custom server" row from the Lite settings modal.
  *  - --no-editor : drop the "导入和编辑" entry (UGC text input not allowed on Toy).
- * Platform builds disable all three: no PWA artifacts, no user-entered server
- * endpoint, and no free-form chart editor entry. */
+ *  - --no-external : drop remote script URLs / external links.
+ *  - --no-ugc    : physically remove every UGC entry: the chart-editor modal + its
+ *                  import JS, the skin-ZIP import row + binding. The editor button
+ *                  is dropped as well (so --no-ugc alone is self-contained).
+ * Platform builds disable these: no PWA artifacts, no user-entered server endpoint,
+ * no free-form chart editor, no user-supplied packages/links. */
 const argv = process.argv.slice(2);
 const enablePwa = !argv.includes('--no-pwa') && process.env.LITE_PWA !== 'false';
 const enableServer = !argv.includes('--no-server') && process.env.LITE_SERVER !== 'false';
-const enableEditor = !argv.includes('--no-editor') && process.env.LITE_EDITOR !== 'false';
+const noExternalLinks = argv.includes('--no-external') || process.env.LITE_NO_EXTERNAL === 'true';
+const noUgc = argv.includes('--no-ugc') || process.env.LITE_NO_UGC === 'true';
+const enableEditor = !argv.includes('--no-editor') && process.env.LITE_EDITOR !== 'false' && !noUgc;
+
+/* UGC-only JS blocks are wrapped in LITE_UGC_BEGIN/END markers inside the
+ * component sources. no-ugc builds cut them out physically (not just hidden),
+ * so no editor/file-import code reaches the product. Balanced markers are
+ * enforced in every build. */
+const UGC_BLOCK_RE = /\/\* LITE_UGC_BEGIN \*\/([\s\S]*?)\/\* LITE_UGC_END \*\//g;
+function applyUgcMarkers(src, label) {
+  const begins = (src.match(/\/\* LITE_UGC_BEGIN \*\//g) || []).length;
+  const ends = (src.match(/\/\* LITE_UGC_END \*\//g) || []).length;
+  if (begins !== ends) {
+    throw new Error(label + ': unbalanced LITE_UGC_BEGIN/END markers (' + begins + '/' + ends + ')');
+  }
+  return noUgc ? src.replace(UGC_BLOCK_RE, '') : src;
+}
 
 /* 0. Shared modules — single source of truth shared by the full app and the
  *    Lite build. Each is transpiled to ES5, its `export` keywords stripped (so
@@ -287,8 +307,9 @@ let bundle =
   '\n';
 for (const f of files) {
   /* 启动断点：把"最后开始执行的组件文件"记到 window，供页面里的哨兵报告 */
+  const source = applyUgcMarkers(fs.readFileSync(path.join(COMP_DIR, f), 'utf8'), f);
   bundle += '\n/* ===== ' + f + ' ===== */\nwindow.__liteBootStep=' + JSON.stringify(f) + ';\n'
-    + fs.readFileSync(path.join(COMP_DIR, f), 'utf8');
+    + source;
 }
 /* IE9 / TheWorld 6 等目标内核没有 Map/Set/WeakMap/WeakSet。任何在主脚本
  * 求值阶段 new 这些内建都会直接中断启动（@ main-start），构建期拦下。 */
@@ -333,6 +354,19 @@ if (leftover) {
 /* Guard against a literal </script> inside the bundle breaking the HTML. */
 appJs = appJs.replace(/<\/script>/gi, '<\\/script>');
 
+/* 禁用外链的构建不加载远程脚本：构建期抹掉 URL 字面量，
+ * 运行期由 __NO_REMOTE_SCRIPTS__ 让 lamejs 候选列表为空。 */
+if (noExternalLinks) {
+  appJs =
+    'window.__NO_REMOTE_SCRIPTS__=true;' +
+    appJs
+      .replace(/url\s*:\s*(['"])https?:\/\/[^'"]+\1/g, "url: ''")
+      .replace(
+        /https:\/\/cdn\.jsdelivr\.net\/npm\/lamejs@1\.2\.1\/lame\.min\.js|https:\/\/unpkg\.com\/lamejs@1\.2\.1\/lame\.min\.js/g,
+        '',
+      );
+}
+
 /* 3. Read styles.
  * ie9.css is now plain, standard CSS whose every rule is scoped to `.ie9`
  * (the class the head script in the template adds to <html> for IE9). It is
@@ -356,6 +390,10 @@ const PLACEHOLDERS = [
   '<!--LITE_SERVER-->',
   '<!--LITE_EDITOR_BUTTON-->',
   '<!--LITE_EDITOR_BUTTON_END-->',
+  '<!--LITE_SKIN_IMPORT-->',
+  '<!--LITE_SKIN_IMPORT_END-->',
+  '<!--LITE_EDITOR_MODAL-->',
+  '<!--LITE_EDITOR_MODAL_END-->',
 ];
 for (const ph of PLACEHOLDERS) {
   if (!tpl.includes(ph)) throw new Error('template missing ' + ph + ' placeholder');
@@ -390,10 +428,35 @@ tpl = tpl.replace(
   /<!--LITE_EDITOR_BUTTON-->([\s\S]*?)<!--LITE_EDITOR_BUTTON_END-->/,
   (_match, inner) => (enableEditor ? inner : ''),
 );
+tpl = tpl.replace(
+  /<!--LITE_SKIN_IMPORT-->([\s\S]*?)<!--LITE_SKIN_IMPORT_END-->/,
+  (_match, inner) => (noUgc ? '' : inner),
+);
+tpl = tpl.replace(
+  /<!--LITE_EDITOR_MODAL-->([\s\S]*?)<!--LITE_EDITOR_MODAL_END-->/,
+  (_match, inner) => (noUgc ? '' : inner),
+);
+
+/* 禁用外链的构建：移除关于页里的 GitHub / License 跳转。 */
+if (noExternalLinks) {
+  tpl = tpl.replace(/<a\b[^>]*href="https:\/\/github\.com\/[^"]*"[^>]*>[\s\S]*?<\/a>/g, '');
+}
 
 /* Strip any remaining HTML comments (e.g. the ones baked into the PWA / server
  * row strings) so the product carries none. */
 tpl = tpl.replace(/<!--.*?-->/gs, '');
+
+/* no-ugc 硬卡口：产物中不得残留任何 UGC 入口或配套 JS。 */
+if (noUgc) {
+  const ugcMarkers = [
+    'id="btn-editor"', 'id="editor-modal"', 'id="editor-textarea"', 'id="editor-file"',
+    'id="set-skin-import"', 'id="skin-import-file"', 'LITE_UGC_BEGIN', 'LITE_UGC_END',
+  ];
+  const survivors = ugcMarkers.filter((m) => tpl.indexOf(m) >= 0 || appJs.indexOf(m) >= 0);
+  if (survivors.length) {
+    throw new Error('no-ugc build still contains UGC entries: ' + survivors.join(', '));
+  }
+}
 
 fs.writeFileSync(OUT, tpl);
 
@@ -402,4 +465,7 @@ console.log('build:lite complete');
 console.log('  out : ' + path.relative(root, OUT));
 console.log('  js  : ' + kb(appJs) + (debugLines ? ' (debug lines)' : (minify ? ' (minified)' : ' (unminified)')));
 console.log('  css : ' + kb(baseCss) + ' + ' + kb(ieCss) + ' (IE9, scoped)');
-console.log('  pwa : ' + (enablePwa ? 'on' : 'off') + ' | server row: ' + (enableServer ? 'on' : 'off'));
+console.log('  pwa : ' + (enablePwa ? 'on' : 'off') + ' | server row: ' + (enableServer ? 'on' : 'off')
+  + ' | editor: ' + (enableEditor ? 'on' : 'off')
+  + ' | external: ' + (noExternalLinks ? 'off' : 'on')
+  + ' | ugc: ' + (noUgc ? 'off' : 'on'));

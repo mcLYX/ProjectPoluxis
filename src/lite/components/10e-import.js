@@ -1,3 +1,4 @@
+/* LITE_UGC_BEGIN */
   /* --- Chart editor (text JSON) --- */
   /* Shared chart validator (single source of truth: src/shared/chartSchema.ts,
    * inlined into this build by scripts/build-lite.mjs). It mirrors the full
@@ -193,3 +194,4 @@
     editorImportFile(file);
     e.target.value = ''; /* allow re-selecting same file */
   });
+/* LITE_UGC_END */

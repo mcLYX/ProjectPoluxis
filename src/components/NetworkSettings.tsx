@@ -91,7 +91,7 @@ export const NetworkSettings: React.FC = () => {
                     className="w-full glass-input text-xs px-2 py-1.5 rounded"
                     value={formUrl}
                     onChange={(e) => setFormUrl(e.target.value)}
-                    placeholder="https://..."
+                    placeholder={import.meta.env.VITE_NO_EXTERNAL_LINKS === 'true' ? '' : 'https://...'}
                   />
                   <div className="flex gap-2">
                     <button className="glass-btn-primary text-xs px-3 py-1" onClick={saveEdit}>
