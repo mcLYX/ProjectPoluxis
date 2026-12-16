@@ -7,6 +7,8 @@ interface ImportMetaEnv {
   readonly VITE_NO_EXTERNAL_LINKS?: string;
   /** 构建风味：移除 UGC 入口（编辑器 / 歌曲增删改 / 存储与网络设置 / 皮肤包导入），值为 'true' 时生效。 */
   readonly VITE_NO_UGC?: string;
+  /** 构建风味：禁用一切 IndexedDB 读写（读返回空、写 no-op），值为 'true' 时生效。 */
+  readonly VITE_NO_IDB?: string;
 }
 
 interface ImportMeta {

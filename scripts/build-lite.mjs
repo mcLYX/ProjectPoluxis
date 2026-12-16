@@ -98,6 +98,11 @@ const enableServer = !argv.includes('--no-server') && process.env.LITE_SERVER !=
 const noExternalLinks = argv.includes('--no-external') || process.env.LITE_NO_EXTERNAL === 'true';
 const noUgc = argv.includes('--no-ugc') || process.env.LITE_NO_UGC === 'true';
 const enableEditor = !argv.includes('--no-editor') && process.env.LITE_EDITOR !== 'false' && !noUgc;
+/* 版本号后缀（通用）：平台构建脚本传 --version-suffix=_toy / c_toy，公开源码不含平台名。 */
+const versionSuffixArg = argv.find((a) => a.startsWith('--version-suffix='));
+const versionSuffix = versionSuffixArg
+  ? versionSuffixArg.slice('--version-suffix='.length)
+  : (process.env.LITE_VERSION_SUFFIX || '');
 
 /* UGC-only JS blocks are wrapped in LITE_UGC_BEGIN/END markers inside the
  * component sources. no-ugc builds cut them out physically (not just hidden),
@@ -234,11 +239,16 @@ if (!tutorialChart || !tutorialChart.notes || tutorialChart.notes.length === 0) 
   throw new Error('Tutorial chart generation returned no notes');
 }
 const liteMeta = {
-  version: rootPkg.version || '0.0.0',
+  version: (rootPkg.version || '0.0.0') + versionSuffix,
   esbuild: depVersions.esbuild || '',
   typescript: depVersions.typescript || '',
 };
-const litePlatform = (process.env.VITE_PLATFORM === 'toy' || argv.includes('--no-editor')) ? 'toy' : 'web';
+/* Lite 平台标记（通用）：由 --lite-platform=<name> 显式指定，不再依赖 --no-editor，
+ * 因为带 UGC 的平台构建要保留编辑器入口。缺省仍兼容旧推导（VITE_PLATFORM / --no-editor）。 */
+const litePlatformArg = argv.find((a) => a.startsWith('--lite-platform='));
+const litePlatform = litePlatformArg
+  ? litePlatformArg.slice('--lite-platform='.length)
+  : ((process.env.VITE_PLATFORM === 'toy' || argv.includes('--no-editor')) ? 'toy' : 'web');
 const chartFragment =
   'window.__LITE_META__=' + JSON.stringify(liteMeta) + ';\n' +
   'window.__LITE_PLATFORM__=' + JSON.stringify(litePlatform) + ';\n' +

@@ -11,6 +11,9 @@ import { getDisplayAccount, useAccount } from '../stores/accountStore';
 import { useAvatarUrl } from '../hooks/useAvatarUrl';
 import { GlassDropdown } from './GlassDropdown';
 
+/** 通用构建开关：no-ugc 构建不显示「编辑器」入口。公开源码不含平台名。 */
+const NO_UGC = import.meta.env.VITE_NO_UGC === 'true';
+
 export interface AccountMenuProps {
   onOpenSettings: () => void;
   onOpenEditor: () => void;
@@ -37,7 +40,8 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
 
   const items = [
     { key: 'settings', label: t('songselect.settings'), icon: Sliders, action: onOpenSettings },
-    { key: 'editor', label: t('songselect.edit'), icon: FileCode, action: onOpenEditor },
+    // no-ugc 构建没有编辑器，连带下拉项一并移除，避免露出无效入口。
+    ...(NO_UGC ? [] : [{ key: 'editor', label: t('songselect.edit'), icon: FileCode, action: onOpenEditor }]),
     { key: 'lite', label: t('songselect.lite'), icon: Smartphone, action: onSwitchLite, noSeamlessFullscreen: true },
   ];
 

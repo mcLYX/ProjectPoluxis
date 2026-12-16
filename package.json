@@ -8,14 +8,17 @@
     "build": "npm run build:lite && vite build",
     "build:lite": "node scripts/build-lite.mjs",
     "build:lite:lines": "node scripts/build-lite.mjs --lines",
-    "build:lite:toy": "node scripts/build-lite.mjs --no-pwa --no-server --no-editor --no-external --no-ugc",
+    "build:lite:toy": "node scripts/build-lite.mjs --no-pwa --no-server --no-external --lite-platform=toy --version-suffix=_toy",
+    "build:lite:toy-c": "node scripts/build-lite.mjs --no-pwa --no-server --no-editor --no-external --no-ugc --lite-platform=toy --version-suffix=c_toy",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",
     "test": "vitest run",
     "dev:toy": "vite --config vite.toy.config.ts --mode toy",
-    "build:toy": "npm run build:lite:toy && vite build --config vite.toy.config.ts --mode toy"
+    "dev:toy:c": "vite --config vite.toy.config.ts --mode toy-c",
+    "build:toy": "npm run build:lite:toy && vite build --config vite.toy.config.ts --mode toy",
+    "build:toy:c": "npm run build:lite:toy-c && vite build --config vite.toy.config.ts --mode toy-c"
   },
   "dependencies": {
     "@capacitor/android": "^8.5.2",
