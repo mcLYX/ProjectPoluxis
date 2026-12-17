@@ -93,7 +93,7 @@ export const GameplayHud: React.FC<GameplayHudProps> = React.memo((p) => {
     <div
       className={`absolute inset-0 pointer-events-none transition-opacity duration-300 ${
         p.transitionPhase === 'fade-out' ? 'opacity-0' : 'opacity-100'
-      }`}
+      } ${p.transitionPhase === 'fade-in' ? 'animate-opacity-fade-in' : ''}`}
       style={pal.hudCssVars}
     >
       {/* Background-layer Combo (hidden in Visual Settings calibration mode) */}
@@ -133,7 +133,10 @@ export const GameplayHud: React.FC<GameplayHudProps> = React.memo((p) => {
       )}
 
       {/* Top HUD overlay（顶部黑色渐变已随 TimingBar 一并移至主画布下层，避免压暗彩虹条） */}
-      <div className="absolute inset-x-0 top-0 z-10 pointer-events-none">
+      <div
+        className="absolute inset-x-0 top-0 z-10 pointer-events-none"
+        style={{ paddingTop: 'var(--safe-top-bar)', paddingLeft: 'var(--safe-left)', paddingRight: 'var(--safe-right)' }}
+      >
         {!p.isVisualSettingsMode && (
         <div className="flex items-start justify-between px-4 pt-2">
           <div data-tutorial-anchor="song">
@@ -160,9 +163,9 @@ export const GameplayHud: React.FC<GameplayHudProps> = React.memo((p) => {
           <div
             data-tutorial-anchor="score"
             className="text-right min-w-[180px]"
-            style={{ contain: 'layout style paint', transform: 'translateZ(0)' }}
+            style={{ contain: 'layout style paint', transform: 'translateZ(0)', paddingTop: 'var(--safe-top-corner)' }}
           >
-            <div className="text-[10px] font-bold uppercase tracking-widest text-white/50">Score</div>
+            <div className="hud-score-label text-[10px] font-bold uppercase tracking-widest text-white/50">Score</div>
             <div
               ref={p.scoreRef}
               className="text-3xl font-black font-orbitron tracking-tight gradient-text tabular-nums"

@@ -119,7 +119,7 @@ export const GameplayCoach: React.FC<GameplayCoachProps> = ({
           className={
             isHudTour && spotlightRect
               ? 'pointer-events-none fixed z-40'
-              : 'pointer-events-none fixed inset-x-0 bottom-[max(4.5rem,env(safe-area-inset-bottom))] z-40 flex justify-center px-4'
+              : 'pointer-events-none fixed inset-x-0 bottom-[max(4.5rem,var(--safe-bottom))] z-40 flex justify-center px-4'
           }
           style={spotlightStyle}
         >

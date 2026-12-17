@@ -154,7 +154,10 @@
        * some breathing room from the brand band / footer (no lift now). */
       /* 先给一条普通值做回退：max()/env() 需 Chrome 79/69，老内核会整条丢弃。 */
       padding: 12px;
-      padding: 12px max(12px, env(safe-area-inset-right, 0px)) 12px max(12px, env(safe-area-inset-left, 0px));
+      padding: 12px max(12px, env(safe-area-inset-right, 0px), var(--platform-safe-right, 0px)) 12px max(12px, env(safe-area-inset-left, 0px), var(--platform-safe-left, 0px));
+    }
+    @media (orientation: landscape) {
+      .hud-right { padding-top: var(--platform-safe-top, 0px); }
     }
     .chart-carousel::-webkit-scrollbar { width: 0; height: 0; }   /* WebKit / Blink */
     .chart-carousel::-webkit-scrollbar-thumb { background: transparent; }

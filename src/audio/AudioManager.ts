@@ -157,6 +157,12 @@ export class AudioManager {
     return this.ctx ? this.ctx.state : null;
   }
 
+  public suspendContext(): void {
+    if (this.ctx && this.ctx.state === 'running') {
+      void this.ctx.suspend().catch(() => {});
+    }
+  }
+
   /** 返回当前已加载的非合成器 BGM AudioBuffer（无真实音频时返回 null）。 */
   public getBgmBuffer(): AudioBuffer | null {
     return !this.forceSynth && this.hasUploadedAudio ? this.bgmBuffer : null;

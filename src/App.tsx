@@ -256,6 +256,7 @@ export function App() {
     setSongSelectState(state);
   }, []);
   const [transitionPhase, setTransitionPhase] = useState<'idle' | 'fade-out' | 'fade-in'>('idle');
+  const [isPreparingGame, setIsPreparingGame] = useState(false);
   const transitionTimerRef = useRef<number | null>(null);
 
   // Countdown State for Resuming Gameplay
@@ -768,7 +769,31 @@ export function App() {
     const p = pendingAudioStartRef.current;
     if (!p) return;
     clearPendingAudioStart();
+    if (gameStateRef.current === 'menu') {
+      setTransitionPhase('fade-out');
+      if (transitionTimerRef.current) window.clearTimeout(transitionTimerRef.current);
+      transitionTimerRef.current = window.setTimeout(() => {
+        setIsPreparingGame(false);
+        setGameState('playing');
+        globalAudio.play(p.startSec, p.leadIn);
+        setTransitionPhase('fade-in');
+        transitionTimerRef.current = window.setTimeout(() => {
+          setTransitionPhase('idle');
+          transitionTimerRef.current = null;
+        }, 300);
+      }, 300);
+      return;
+    }
     globalAudio.play(p.startSec, p.leadIn);
+    setTransitionPhase((prev) => {
+      if (prev !== 'fade-out') return prev;
+      if (transitionTimerRef.current) window.clearTimeout(transitionTimerRef.current);
+      transitionTimerRef.current = window.setTimeout(() => {
+        setTransitionPhase('idle');
+        transitionTimerRef.current = null;
+      }, 300);
+      return 'fade-in';
+    });
   }, [clearPendingAudioStart]);
   /**
    * 音频时钟的启动有两个前置条件：① 画布渲染出首帧；② 故事板重型初始化完成
@@ -893,6 +918,9 @@ export function App() {
   }, [songAssetBase, storyUrl]);
 
   useEffect(() => installSeamlessFullscreen(platformName), [platformName]);
+  useEffect(() => {
+    void getPlatform().then((p) => p.setContainerMode({ orientation: 'landscape', immersive: true }));
+  }, []);
 
   const handleStartGame = useCallback((chartData: ChartData = currentChartRef.current, useCustomAudio = hasCustomAudioRef.current, songId?: string, scoreKey?: string, diffName?: string, bgMedia?: { image?: string; video?: string }, storyboardUrl?: string, assetBase?: string, assets?: Record<string, string>, origin?: ChartOrigin) => {
     requestFullscreenOnGameplayStart(platformName);
@@ -952,9 +980,13 @@ export function App() {
       console.error('渲染器加载失败，仍尝试进入游戏', e);
     });
     const skinReady = ensureSkinAssets(lite).catch(() => { /* 皮肤加载失败：回退纯色渲染 */ });
-    setTransitionPhase('fade-out');
-    transitionTimerRef.current = window.setTimeout(() => {
-      void (async () => {
+    const fromMenu = gameStateRef.current === 'menu';
+    if (fromMenu) {
+      setIsPreparingGame(true);
+    } else {
+      setTransitionPhase('fade-out');
+    }
+    const prepareAndMount = async () => {
       await Promise.all([rendererReady, skinReady]);
       globalAudio.stop();
       if (countdownTimerRef.current) {
@@ -1008,14 +1040,17 @@ export function App() {
       // 也正好从同一位置开始 —— 两者无缝衔接，不再闪一帧 t=0 的帧。
       setGameTime(tutorialBootstrap ? startSec - leadIn : -leadIn);
       setPlaySession((s) => s + 1);
-      setGameState('playing');
-      setTransitionPhase('fade-in');
+      if (!fromMenu) {
+        setGameState('playing');
+      }
+    };
+    if (fromMenu) {
+      void prepareAndMount();
+    } else {
       transitionTimerRef.current = window.setTimeout(() => {
-        setTransitionPhase('idle');
-        transitionTimerRef.current = null;
+        void prepareAndMount();
       }, 300);
-      })();
-    }, 200);
+    }
   }, [audioOffsetMs, quality.qualityMode, ensureSkinAssets, resetComboBurst, setCurrentChart, startPendingAudio, prepareTutorialRun, isTutorialRun, setTutorialScore, platformName]);
   startGameRef.current = handleStartGame;
 
@@ -1030,7 +1065,16 @@ export function App() {
   const handleCloseSettings = useCallback(() => setShowSettings(false), []);
   const handleSongSelectSwitchLite = useCallback(() => {
     exitSeamlessFullscreen();
-    window.location.href = 'lite/index.html';
+    globalAudio.pause();
+    globalAudio.suspendContext();
+    void getPlatform().then(async (p) => {
+      if (p.navigateToVariant && await p.navigateToVariant('lite')) return;
+      const u = new URL(window.location.href);
+      if (!u.pathname.endsWith('/') && !/\.[a-z0-9]+$/i.test(u.pathname)) {
+        u.pathname += '/';
+      }
+      window.location.href = new URL('lite/index.html', u).href;
+    });
   }, []);
 
   /**
@@ -1685,14 +1729,14 @@ export function App() {
   // — never on a cold start at the menu. Once warmed it stays mounted so SongSelect
   // can sample the frozen last frame as a low-resolution menu backdrop. 'lite' never
   // loads three (uses GameCanvas2D instead).
-  const show3D = !isLiteRenderer && (gameState !== 'menu' || rendererWarmed.d3);
-  const show2D = isLiteRenderer && (gameState !== 'menu' || rendererWarmed.d2);
+  const show3D = !isLiteRenderer && (gameState !== 'menu' || isPreparingGame || rendererWarmed.d3);
+  const show2D = isLiteRenderer && (gameState !== 'menu' || isPreparingGame || rendererWarmed.d2);
   // Whether the perspective viewport is the active surface. In the menu the warmed
   // canvas only provides a static backdrop source; freeze its rAF loop so we never
   // pay for a live renderer behind the song-select UI.
   // In the editor the top-down 2D canvas takes over when viewMode === '2d' and
   // 3D preview is off.
-  const viewportActive = gameState !== 'menu' &&
+  const viewportActive = (gameState !== 'menu' || isPreparingGame) &&
     !(gameState === 'editor' && editorViewMode === '2d' && !editorPreview3D);
 
   const activeTutorialSection = TUTORIAL_SECTIONS[tutorialSectionIndex];
@@ -1781,10 +1825,10 @@ export function App() {
         ref={hudLayerRef}
         className="absolute inset-0 z-10 pointer-events-none"
         style={{
-          paddingTop: 'env(safe-area-inset-top, 0px)',
-          paddingBottom: 'env(safe-area-inset-bottom, 0px)',
-          paddingLeft: 'env(safe-area-inset-left, 0px)',
-          paddingRight: 'env(safe-area-inset-right, 0px)',
+          paddingTop: 'var(--safe-top-bar)',
+          paddingBottom: 'var(--safe-bottom)',
+          paddingLeft: 'var(--safe-left)',
+          paddingRight: 'var(--safe-right)',
         }}
       >
 

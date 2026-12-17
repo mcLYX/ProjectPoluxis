@@ -103,6 +103,15 @@ const versionSuffixArg = argv.find((a) => a.startsWith('--version-suffix='));
 const versionSuffix = versionSuffixArg
   ? versionSuffixArg.slice('--version-suffix='.length)
   : (process.env.LITE_VERSION_SUFFIX || '');
+const fullToyIdArg = argv.find((a) => a.startsWith('--full-toy-id='));
+const fullToyId = fullToyIdArg
+  ? fullToyIdArg.slice('--full-toy-id='.length)
+  : (process.env.LITE_FULL_TOY_ID || '');
+const hostGlobalArg = argv.find((a) => a.startsWith('--host-global='));
+const hostGlobal = hostGlobalArg
+  ? hostGlobalArg.slice('--host-global='.length)
+  : (process.env.LITE_HOST_GLOBAL || '');
+const noSwitchFull = argv.includes('--no-switch-full') || process.env.LITE_NO_SWITCH_FULL === 'true';
 
 /* UGC-only JS blocks are wrapped in LITE_UGC_BEGIN/END markers inside the
  * component sources. no-ugc builds cut them out physically (not just hidden),
@@ -252,6 +261,9 @@ const litePlatform = litePlatformArg
 const chartFragment =
   'window.__LITE_META__=' + JSON.stringify(liteMeta) + ';\n' +
   'window.__LITE_PLATFORM__=' + JSON.stringify(litePlatform) + ';\n' +
+  (fullToyId ? ('window.__LITE_FULL_TOY_ID__=' + JSON.stringify(fullToyId) + ';\n') : '') +
+  (hostGlobal ? ('window.__PLATFORM_HOST__=window[' + JSON.stringify(hostGlobal) + '];\n') : '') +
+  (noSwitchFull ? 'window.__LITE_HIDE_SWITCH_FULL__=true;\n' : '') +
   'window.__LITE_CHART_TEXT__=' + jsString(chartText) + ';\n' +
   'window.LiteChartData=decodeLc1(window.__LITE_CHART_TEXT__);\n' +
   'window.LiteTutorialChart=' + jsString(tutorialChart) + ';\n' +

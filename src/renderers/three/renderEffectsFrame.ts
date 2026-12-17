@@ -443,7 +443,10 @@ export function renderEffectsAndCommitFrame(opts: RenderEffectsFrameOpts): void 
   if (particleField && particleVel) {
     const posAttr = particleField.geometry.getAttribute('position') as THREE.BufferAttribute;
     const posArr = posAttr.array as Float32Array;
-    const zAdvance = audioDt * 36 * flowSpeed;
+    const deltaChartDist = rtNow
+      ? primaryFlowDistanceAt(rtNow, curTime) - primaryFlowDistanceAt(rtNow, curTime - audioDt)
+      : audioDt;
+    const zAdvance = deltaChartDist * 36 * globalSpeed;
     const wrapNear = PARTICLE_NEAR_Z;
     const wrapFar = -renderDist;
     const tunnelLen = wrapNear - wrapFar;

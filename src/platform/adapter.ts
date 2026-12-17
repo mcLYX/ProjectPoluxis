@@ -95,6 +95,9 @@ export interface GamePlatform {
   /** 设置容器方向 / 沉浸（仅宿主 App 端有效；否则空操作）。 */
   setContainerMode(opts: ContainerModeOptions): Promise<void>;
 
+  /** 跳转到同项目的另一版本（如完整版 / Lite 版）；返回 true 表示平台已接管跳转。 */
+  navigateToVariant?(variant: 'full' | 'lite'): Promise<boolean>;
+
   /**
    * 用户自由输入文本的内容安全审核（Toy 构建走宿主 `checkInputSafety`）。
    * 公开 Web 构建恒返回 safe；失败时适配器应 fail-closed（safe=false）。

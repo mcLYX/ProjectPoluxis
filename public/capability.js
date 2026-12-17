@@ -65,13 +65,25 @@
       '</sty' + 'le></head><body><div class="wrap"><div class="card">' +
       '<h1 class="title">当前浏览器无法运行完整版</h1>' +
       '<p class="cause">' + cause + '。' + needLine + '<br>请更换浏览器（推荐最新版 Chrome / Edge / Firefox），或尝试轻量版。</p>' +
-      '<a class="btn" href="lite/index.html">尝试 Lite 版</a>' +
+      '<a class="btn" id="cap-lite-btn" href="lite/index.html">尝试 Lite 版</a>' +
       '<p class="hint">Lite 版基于 Canvas 2D，兼容 Chrome 30+ / IE 11+ 及无 WebGL 设备</p>' +
       '</div></div></body></html>';
+    var customNav = window.__CAPABILITY_LITE_NAV__;
     try {
       document.open();
       document.write(html);
       document.close();
+      if (typeof customNav === 'function') {
+        var btn = document.getElementById('cap-lite-btn');
+        if (btn) {
+          btn.onclick = function (e) {
+            if (customNav()) {
+              if (e && e.preventDefault) e.preventDefault();
+              return false;
+            }
+          };
+        }
+      }
     } catch (e) {
       /* 兜底失败时不再抛出，避免二次错误掩盖原始原因 */
     }

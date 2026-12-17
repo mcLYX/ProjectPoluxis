@@ -28,11 +28,22 @@
   /* Album nav (top-left): back pops one nesting level, home returns to root. */
   document.getElementById('btn-nav-back').onclick = goBack;
   document.getElementById('btn-nav-home').onclick = goToRoot;
-  document.getElementById('btn-switch-full').onclick = function () {
-    /* 切换版本前主动退出全屏，避免浏览器把导航留在全屏/视频播放器态。 */
-    exitSeamlessFullscreen();
-    window.location.href = '../index.html';
-  };
+  var switchFullBtn = document.getElementById('btn-switch-full');
+  if (switchFullBtn) {
+    if (window.__LITE_HIDE_SWITCH_FULL__) {
+      switchFullBtn.style.display = 'none';
+    } else {
+      switchFullBtn.onclick = function () {
+        /* 切换版本前主动退出全屏，避免浏览器把导航留在全屏/视频播放器态。 */
+        exitSeamlessFullscreen();
+        if (window.__LITE_FULL_TOY_ID__ && window.__PLATFORM_HOST__ && typeof window.__PLATFORM_HOST__.navigate === 'function') {
+          window.__PLATFORM_HOST__.navigate({ type: 'toy', id: window.__LITE_FULL_TOY_ID__ });
+          return;
+        }
+        window.location.href = '../index.html';
+      };
+    }
+  }
   var pauseBtn = document.getElementById('btn-pause');
   if (pauseBtn) pauseBtn.onclick = pauseGame;
   document.getElementById('btn-resume').onclick = resumeGame;

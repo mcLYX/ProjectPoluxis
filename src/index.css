@@ -6,6 +6,27 @@
  * utilities and the `font-['Inter']` body class, so no class changes needed. */
 @import './fonts-latin.css';
 
+/* 通用安全区变量：同时兼容浏览器原生 env(safe-area-inset-*) 与宿主容器下发的 --platform-safe-*。 */
+:root {
+  --safe-top: max(env(safe-area-inset-top, 0px), var(--platform-safe-top, 0px));
+  --safe-right: max(env(safe-area-inset-right, 0px), var(--platform-safe-right, 0px));
+  --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--platform-safe-bottom, 0px));
+  --safe-left: max(env(safe-area-inset-left, 0px), var(--platform-safe-left, 0px));
+  /* 竖屏整条顶部避让；横屏仅右上角避让宿主胶囊，避免整行被下压。 */
+  --safe-top-bar: var(--safe-top);
+  --safe-top-corner: 0px;
+}
+
+@media (orientation: landscape) {
+  :root {
+    --safe-top-bar: env(safe-area-inset-top, 0px);
+    --safe-top-corner: var(--platform-safe-top, 0px);
+  }
+  :root[data-hide-hud-score-label="1"] .hud-score-label {
+    display: none;
+  }
+}
+
 /* Full app root height: prefer the dynamic viewport so mobile browser chrome
  * cannot push absolute bottom controls off-screen. `--app-height` is kept in
  * sync from main.tsx for engines without dvh / with visualViewport. */
@@ -419,6 +440,15 @@ canvas {
   animation: fadeIn 300ms ease-out forwards;
 }
 
+@keyframes opacityFadeIn {
+  0% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+.animate-opacity-fade-in {
+  animation: opacityFadeIn 300ms ease-out forwards;
+}
+
 /* Sibling song cards sliding back in after leaving the result card. */
 @keyframes cardFadeIn {
   0% { opacity: 0; transform: translateY(28px) scale(0.92); }
@@ -485,7 +515,7 @@ canvas {
   transition: left 1s ease-in-out, transform 1s ease-in-out, opacity 300ms ease;
 }
 .tutorial-cal-copy[data-docked='true'] {
-  left: max(0.75rem, env(safe-area-inset-left));
+  left: max(0.75rem, var(--safe-left));
   max-height: calc(95vh - 1rem);
   overflow-x: hidden;
   overflow-y: auto;
@@ -608,7 +638,7 @@ canvas {
    max-height keeps it inside the safe-area on notched devices. */
 .settings-modal {
   height: 80vh;
-  max-height: calc(100vh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 1.5rem);
+  max-height: calc(100vh - var(--safe-top) - var(--safe-bottom) - 1.5rem);
 }
 @media (max-height: 850px) {
   .settings-modal {

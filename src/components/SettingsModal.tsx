@@ -452,7 +452,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       {/* 默认皮肤自定义面板：常驻显示。默认皮肤是**最低优先级**兜底层 ——
           只有所有已启用皮肤包都缺某个槽位时才会轮到它。 */}
       <section className="space-y-1.5">
-        <p className="text-[11px] leading-relaxed text-white/50">{t('skin.defaultLayerHint')}</p>
+        {!NO_UGC && (
+          <p className="text-[11px] leading-relaxed text-white/50">{t('skin.defaultLayerHint')}</p>
+        )}
         <DefaultSkinSection
           defaultSkinInnerEnabled={defaultSkinInnerEnabled}
           setDefaultSkinInnerEnabled={setDefaultSkinInnerEnabled}
@@ -751,7 +753,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center" style={{ paddingTop: 'max(1rem, env(safe-area-inset-top, 0px))', paddingBottom: 'max(1rem, env(safe-area-inset-bottom, 0px))', paddingLeft: 'max(1rem, env(safe-area-inset-left, 0px))', paddingRight: 'max(1rem, env(safe-area-inset-right, 0px))' }}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center" style={{ paddingTop: 'max(1rem, var(--safe-top))', paddingBottom: 'max(1rem, var(--safe-bottom))', paddingLeft: 'max(1rem, var(--safe-left))', paddingRight: 'max(1rem, var(--safe-right))' }}>
       {/* 压暗 + 模糊单独成层（同 SongSelect）：容器自身带 backdrop-filter 会成为
           后代的 backdrop root，让里面的 glass-panel-strong 采不到真正的页面背景。 */}
       <div aria-hidden className="absolute inset-0 bg-black/70 backdrop-blur-md" />

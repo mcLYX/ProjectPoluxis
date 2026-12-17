@@ -2,6 +2,37 @@
   /* 与完整版同款：移动端/触屏 Chromium 首次用户交互静默进全屏；
    * Toy / standalone PWA / 桌面鼠标 / Safari 等环境由共享工具自行跳过。 */
   installSeamlessFullscreen(window.__LITE_PLATFORM__ || 'web');
+  /* 宿主容器（如 App 内嵌 WebView）：同步安全区并请求横屏沉浸模式。 */
+  (function () {
+    var host = window.__PLATFORM_HOST__;
+    if (!host || typeof host.isSupport !== 'function') return;
+    var applySafeArea = function (sa) {
+      if (!sa || !document.documentElement || !document.documentElement.style || !document.documentElement.style.setProperty) return;
+      var st = document.documentElement.style;
+      if (typeof sa.top === 'number' && isFinite(sa.top) && sa.top >= 0) st.setProperty('--platform-safe-top', sa.top + 'px');
+      if (typeof sa.right === 'number' && isFinite(sa.right) && sa.right >= 0) st.setProperty('--platform-safe-right', sa.right + 'px');
+      if (typeof sa.bottom === 'number' && isFinite(sa.bottom) && sa.bottom >= 0) st.setProperty('--platform-safe-bottom', sa.bottom + 'px');
+      if (typeof sa.left === 'number' && isFinite(sa.left) && sa.left >= 0) st.setProperty('--platform-safe-left', sa.left + 'px');
+    };
+    try {
+      if (typeof host.onContainerChange === 'function') {
+        host.isSupport('onContainerChange').then(function (ok) {
+          if (ok) host.onContainerChange(function (s) { if (s && s.safeArea) applySafeArea(s.safeArea); });
+        }, function () {});
+      }
+      if (typeof host.getContainerState === 'function') {
+        host.isSupport('getContainerState').then(function (ok) {
+          if (!ok) return;
+          host.getContainerState().then(function (s) { if (s && s.safeArea) applySafeArea(s.safeArea); }, function () {});
+        }, function () {});
+      }
+      if (typeof host.setContainerMode === 'function') {
+        host.isSupport('setContainerMode').then(function (ok) {
+          if (ok) host.setContainerMode({ orientation: 'landscape', immersive: true }).then(function () {}, function () {});
+        }, function () {});
+      }
+    } catch (e) {}
+  })();
   resize();
   /* Old engines that ignore pointer-events:none: detach HUD children from the
    * full-screen #hud so the pause button is not swallowed by the overlay.
