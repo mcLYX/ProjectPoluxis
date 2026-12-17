@@ -25,8 +25,7 @@ const OUT_DIR = path.join(root, 'src', 'lite');
 const COMP_DIR = path.join(OUT_DIR, 'components');
 const STYLE_DIR = path.join(OUT_DIR, 'styles');
 const TPL = path.join(OUT_DIR, 'index.template.html');
-const debugLines = process.argv.includes('--lines');
-const OUT = path.join(root, 'public', 'lite', debugLines ? 'index.lines.html' : 'index.html');
+const OUT = path.join(root, 'public', 'lite', 'index.html');
 
 const minify = process.env.LITE_MINIFY !== 'false';
 
@@ -348,14 +347,7 @@ const jsOptions = {
   target: ['es5'],
   legalComments: 'none',
 };
-if (debugLines) {
-  /* Debug-only: keep identifier/syntax minification but preserve line breaks. */
-  jsOptions.minifyIdentifiers = true;
-  jsOptions.minifySyntax = true;
-  jsOptions.minifyWhitespace = false;
-} else {
   jsOptions.minify = minify;
-}
 const result = await transform(wrapped, jsOptions);
 let appJs = result.code;
 /* 保留字当属性名是 ES5 才放宽的写法，老 V8 / 早期 WebKit 会整段 SyntaxError
@@ -485,7 +477,7 @@ fs.writeFileSync(OUT, tpl);
 const kb = (s) => (Buffer.byteLength(s, 'utf8') / 1024).toFixed(1) + ' KB';
 console.log('build:lite complete');
 console.log('  out : ' + path.relative(root, OUT));
-console.log('  js  : ' + kb(appJs) + (debugLines ? ' (debug lines)' : (minify ? ' (minified)' : ' (unminified)')));
+console.log('  js  : ' + kb(appJs) + (minify ? ' (minified)' : ' (unminified)'));
 console.log('  css : ' + kb(baseCss) + ' + ' + kb(ieCss) + ' (IE9, scoped)');
 console.log('  pwa : ' + (enablePwa ? 'on' : 'off') + ' | server row: ' + (enableServer ? 'on' : 'off')
   + ' | editor: ' + (enableEditor ? 'on' : 'off')

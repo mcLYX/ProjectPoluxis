@@ -23,6 +23,9 @@ async function loadWeb(): Promise<GamePlatform> {
 }
 
 async function loadToy(): Promise<GamePlatform> {
+  if (import.meta.env.VITE_PLATFORM !== 'toy') {
+    return loadWeb();
+  }
   try {
     // virtual:toy-platform 在 toy 构建指向私有 adapters/toy.ts；在 web 构建指向公共桩。
     const mod = await import('virtual:toy-platform');
