@@ -422,9 +422,7 @@ function GameCanvas2DImpl(props: GameCanvas2DProps) {
         timeSource = p.isPlaying && running ? globalAudio.getCurrentTime() : (p.gameTime ?? 0);
       } else {
         timeSource = p.isPlaying
-          ? running
-            ? globalAudio.getCurrentTime()
-            : (p.gameTime ?? 0)
+          ? (!p.isPaused ? globalAudio.getCurrentTime() : (p.gameTime ?? 0))
           : engineRef.game.curTime;
       }
 

@@ -221,8 +221,12 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
         return;
       }
 
-      if (immediate) globalAudio.stop();
-      else globalAudio.fadeOutAndStop(1.0);
+      if (immediate) {
+        setGameTime(globalAudio.getCurrentTime());
+        globalAudio.pause();
+      } else {
+        globalAudio.fadeOutAndStop(1.0);
+      }
 
       if (isPlayTestMode) {
         setIsPlayTestMode(false);
@@ -285,11 +289,13 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
         };
 
         const showResult = () => {
+          setGameTime(globalAudio.getCurrentTime());
           setResultInfo(info);
           clearPendingAudioStart();
           setGameState('menu');
           setTransitionPhase('fade-in');
           transitionTimerRef.current = window.setTimeout(() => {
+            globalAudio.pause();
             setTransitionPhase('idle');
             transitionTimerRef.current = null;
           }, 300);
@@ -322,7 +328,8 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
       window.clearTimeout(endButtonTimerRef.current);
       endButtonTimerRef.current = null;
     }
-    globalAudio.stop();
+    setGameTime(globalAudio.getCurrentTime());
+    globalAudio.pause();
 
     const badge = calcBadgeFromStats(statsRef.current);
     if (badge) {

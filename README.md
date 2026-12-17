@@ -1,8 +1,10 @@
-# Project Poluxis（暂名）
+# Project:Poluxis
 
-一款基于Web的 **第一人称 3D 下落式音乐节奏游戏**。
+![Project:Poluxis Cover](docs/cover.jpg)
 
-音符从深处向屏幕飞来，玩家在判定面处按节奏点击 / 滑动 / 长按，命中越精准得分越高。内置谱面编辑器，支持鼠标与**多点触控**，也能导入外部谱面 JSON 与音频游玩。
+一款基于 Web 的 **第一人称 3D 隧道透视音乐节奏游戏**。
+
+音符从深处向屏幕飞来，玩家在判定面处按节奏点击 / 滑动 / 长按，命中越精准得分越高。内置谱面编辑器与自动化制谱工具，支持鼠标与**多点触控**、自定义图层与故事板演出，也能导入外部谱面 / ZIP 谱面包与音频游玩，并提供面向旧设备与低配浏览器的 ES5 单文件 **Lite 版**。
 
 > 项目完全开源，可自由部署到任意静态托管平台。
 
@@ -32,8 +34,8 @@
 
 ## 怎么玩
 
-1. 打开游戏进入**选歌界面**，挑选一首曲子（内置示范谱面，或你导入的谱面）。
-2. 选择难度后开始游戏，音符会沿轨道下落。
+1. 首次打开游戏可体验**新手引导与音画校准向导**（之后也可在设置中随时重温）；在**选歌界面**挑选内置曲目，或你导入的外部谱面。
+2. 选择难度后开始游戏，音符会沿隧道向判定面飞来；可在选歌界面配置 **Mods**（如倍速、镜像、AutoPlay 等）与视觉主题。
 3. 在音符到达**判定线**时进行操作：
    - **Tap（点触）**：单击 / 点按对应位置。
    - **Slide（滑条）**：按住并沿轨迹滑动，滑条上的每个节点都要经过判定线。
@@ -268,7 +270,7 @@ node update-beatmaps.mjs
 
 ### 3. 让站点加载这些谱面
 
-> **部署者私有内容**：`public/beatmaps/`、`public/sounds/` 属于部署者私有内容，**不会**在构建时进入 `dist`——构建流程会在打包阶段主动剔除它们，改由部署者在其服务器上自行提供（详见[如何部署](#如何部署)）。游戏内置的示范谱面（硬编码于 `src/shared/demoCharts.ts`）与合成器音效始终可玩，不受此影响。
+> **部署者私有内容**：`public/beatmaps/`、`public/sounds/` 属于部署者私有内容，**不会**在构建时进入 `dist`——构建流程会在打包阶段主动剔除它们，改由部署者在其服务器上自行提供（详见[如何部署](#如何部署)）。游戏内置的示范曲目（`src/data/builtin/` 下的 `.lc1` / `.lms1`）与 NeonSynth 合成器音效始终可玩，不受此影响。
 
 `public/beatmaps/` 的本地索引会被选歌界面读取以列出专辑与歌曲；构建后需由部署者把谱面放到其服务器对应路径（`/beatmaps`，或「在线谱面服务器」）。命中音效**内置 WebAudio 合成，不再请求 `/sounds`**（皮肤包也可以自带打击音，见[自定义 UI 与打击音效](#自定义-ui-与打击音效)）。
 
@@ -381,9 +383,7 @@ export default {
 
 `api.snapshot` 是**同一对象每帧原地刷新**，读到的永远是最新值，不要持有旧引用。
 
-> 一个现成的例子：`temp/noise-domain-mv/` 是模仿 Phigros「噪域」的故事板 demo（噪域拦截触点并
-> 永久污染、压低音量 + 4kHz 低通、扭曲含 HUD 的后方画面、纯 JSON 驱动多噪域生命周期），
-> 用上面这些接口从零搭起来，可直接 `node temp/noise-domain-mv/scripts/build.mjs` 构建。
+> 仓库内自带一份极简故事板示例：[examples/story-demo.js](examples/story-demo.js)，展示了挂载层、节拍响应与资源清理的基本写法。
 
 ---
 
@@ -479,6 +479,12 @@ npm run build && npm run preview
 - **Slide / Touch 的判定只看「按下后第一拍」的位移**：第一拍内手指基本没动 → Slide；第一拍内划开 → Touch，之后不再更改。
 - 所有音符都会按当前**吸附网格**（如 1/4 拍）摆放，可在编辑器里调整吸附精度（最小 1/16 拍）。
 - 支持**多点触控**：多根手指可同时各自制谱。
+
+### 自动化辅助与调参工具
+
+- **自动 BPM 检测**：导入音频后可自动分析节拍与 BPM（Web Worker 后台计算，不阻塞编辑界面）。
+- **自动生谱（Brainwave）**：根据音频能量与节拍特征自动生成参考谱面，适合快速起稿或配合测试。
+- **实时可视化调参**：游玩测试时可打开可视化调参侧栏，实时调整流速、偏移、渲染距离与皮肤参数。
 
 ### 其他编辑操作
 
@@ -669,7 +675,7 @@ src/lite/
 
 #### 与常规版共享核心
 
-谱面解析、校验、内置示范谱面、玩法常量、缓动等逻辑来自 `src/shared/`（`gameplaySpec.ts`、`chartSchema.ts`、`demoCharts.ts`、`beatTime.ts`、`easing.ts`）。构建时这些 `.ts` 被转译（剥离 `export` 关键字）后**前置拼进 IIFE**，因此改任意共享文件都会**同时影响常规版与 Lite 版**，确保两套逻辑一致。
+谱面解析、校验、图层树、玩法常量、缓动、判定与输入时间线等逻辑来自 `src/shared/`（`gameplaySpec.ts`、`chartSchema.ts`、`layers.ts`、`beatTime.ts`、`easing.ts` 等）。构建时这些 `.ts` 被转译（剥离 `export` 关键字）后**前置拼进 IIFE**，因此改任意共享文件都会**同时影响常规版与 Lite 版**，确保两套逻辑一致。
 
 ---
 
@@ -806,33 +812,43 @@ Lite 版行为不同：设置 → 关于里只有一个导入按钮，皮肤只�
 │   ├── App.tsx             # 顶层路由与状态
 │   ├── components/
 │   │   ├── GameCanvas.tsx      # 3D 游戏 / 快速制谱渲染
+│   │   ├── GameCanvas2D.tsx    # 2D 降级游戏渲染
 │   │   ├── Editor2DCanvas.tsx  # 2D 编辑器画布
-│   │   ├── VisualChartEditor.tsx # 编辑器 UI 与手势
-│   │   ├── SongSelect.tsx      # 选歌界面
-│   │   ├── SettingsModal.tsx   # 设置（质量 / 皮肤 / 网络 / 语言 / 帮助）
+│   │   ├── StoryboardHost.tsx  # 故事板沙盒宿主
+│   │   ├── VisualChartEditor.tsx # 编辑器 UI、批量编辑与手势
+│   │   ├── SongSelect.tsx      # 选歌界面与 3D 动态封面
+│   │   ├── ModsMenu.tsx        # Mods 玩法面板
+│   │   ├── SettingsModal.tsx   # 设置（质量 / 皮肤 / 存储 / 网络 / 语言 / 关于）
 │   │   ├── SkinManager.tsx     # 皮肤导入 / 多选启用 / 拖动排序 / 删除
 │   │   ├── NetworkSettings.tsx # 在线谱面服务器管理
 │   │   ├── filemgr/            # 文件管理器（本地库 / ZIP 导入 / 服务器）
 │   │   └── ...
 │   ├── data/
-│   │   ├── demoCharts.ts       # 内置示范谱面（硬编码）
+│   │   ├── builtin/            # 内置示范曲目（.lc1 谱面 + .lms1 合成乐谱）
 │   │   ├── libraryStore.ts     # 本地谱面库（IndexedDB）读写 / 增删改 / 移动
 │   │   ├── zipImport.ts        # ZIP / 散文件谱面导入（fflate 解压）
+│   │   ├── zipExport.ts        # ZIP 谱面包导出
 │   │   ├── onlineServers.ts    # 在线谱面服务器列表与切换
 │   │   ├── skinStore.ts        # 皮肤 ZIP 导入 / 贴图与打击音预加载
+│   │   ├── storageManager.ts   # 存储配额与缓存清理
 │   │   └── beatmapLoader.ts    # 清单装配（内置+在线+本地）与谱面加载
+│   ├── tutorial/               # 新手引导、音画校准向导与教学关卡
 │   ├── utils/
-│   │   ├── chartParser.ts      # 谱面 JSON 解析 / 校验 / 导出
+│   │   ├── chartParser.ts      # 谱面 JSON / lc1 解析、校验与导出
 │   │   └── editorRules.ts      # 编辑器“放置规则”DSL 解释器
 │   ├── lite/               # Lite 版模块化源（build:lite 拼成单文件 HTML，见上文「Lite 版与构建」）
 │   │   ├── components/*.js   # 按数字顺序拼接的共享作用域 IIFE
 │   │   ├── styles/          # base.css / ie9.css
 │   │   └── index.template.html
-│   └── audio/AudioManager.ts   # 音频与合成器音效
+│   └── audio/
+│       ├── AudioManager.ts     # 音频引擎与 WebAudio 打击音合成
+│       ├── bpmDetector.ts      # 音频自动 BPM 检测
+│       ├── brainwaveGenerator.ts # 基于音频特征的自动生谱
+│       └── neonsynth/          # 内置曲目合成器音源库
 ├── beatmaps/               # （可选）你的谱面 / 封面 / 音乐源目录，见上文
 ├── public/
-│   ├── beatmaps/           # update-beatmaps.mjs 生成的索引（构建时进 dist/）
-│   └── sounds/             # （旧版）命中音效目录，现已不再请求；自定义请用皮肤包打击音
+│   ├── beatmaps/           # update-beatmaps.mjs 生成的索引（构建时自动剔除，不进 dist）
+│   └── sounds/             # （旧版）命中音效目录，构建时自动剔除；自定义请用皮肤包打击音
 ├── update-beatmaps.mjs     # 扫描 beatmaps/ 生成 beatmaps.json 的脚本
 └── dist/                   # 构建产物（需自己build，部署用）
 ```

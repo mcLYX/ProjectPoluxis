@@ -332,7 +332,11 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
     }
 
     const playing = isPlayingRef.current && !isPausedRef.current && globalAudio.isRunning();
-    const curTime = playing ? globalAudio.getCurrentTime() : gameTimeRef.current;
+    // 游玩态（非暂停、非编辑器、非菜单）即使音频已自然播完（isRunning=false，处于尾音/退场结算期），
+    // 也继续读取 globalAudio.getCurrentTime()（其返回停播时锁定的 pauseTime），避免回退到开局 gameTime (-leadIn)。
+    const curTime = (isPlayingRef.current && !isPausedRef.current)
+      ? globalAudio.getCurrentTime()
+      : gameTimeRef.current;
 
     if (Math.abs(curTime - lastTickTimeRef.current) > 0.5 && eventsRef.current.length > 0) {
       rebuildEventState(curTime);
