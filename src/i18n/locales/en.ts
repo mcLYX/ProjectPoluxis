@@ -5,6 +5,9 @@ export const en: Record<string, string> = {
   'action.confirm': 'OK',
   'action.cancel': 'Cancel',
   'action.close': 'Close',
+  'async.loading': 'Loading…',
+  'async.error': 'Load failed',
+  'async.retry': 'Retry',
 
   // --- orientation hint ---
   'orientation.hint': 'This game plays better in landscape',
@@ -802,6 +805,12 @@ export const en: Record<string, string> = {
   'about.env.audioUninitialized': 'Standby',
   'about.env.audioUnsupported': 'Unsupported',
   'about.lic.title': 'Open Source',
+  'about.lic.docMissing': 'License text unavailable',
+  'about.log.title': 'Recent logs',
+  'about.log.copy': 'Copy report',
+  'about.log.copied': 'Copied',
+  'about.log.clear': 'Clear',
+  'about.log.empty': 'No logs yet',
   'about.lic.runtime': 'Runtime & Assets',
   'about.lic.buildTools': 'Build Tools',
   'about.lic.role.react': 'UI framework',

@@ -286,11 +286,16 @@ export const GameplayHud: React.FC<GameplayHudProps> = React.memo((p) => {
       {!p.isVisualSettingsMode && (
         <>
           <div
-            className={`absolute inset-x-0 bottom-0 z-10 pointer-events-auto px-4 pb-1.5 bg-gradient-to-t pt-6 ${
+            className={`absolute inset-x-0 bottom-0 z-10 pointer-events-auto bg-gradient-to-t pt-6 ${
               p.isLiteRenderer
                 ? 'from-transparent via-transparent to-transparent'
                 : 'from-black/75 via-black/25 to-transparent'
             }`}
+            style={{
+              paddingLeft: 'calc(16px + var(--safe-left))',
+              paddingRight: 'calc(16px + var(--safe-right))',
+              paddingBottom: 'calc(6px + var(--safe-bottom))',
+            }}
           >
             <div
               data-tutorial-anchor="progress"
@@ -315,7 +320,13 @@ export const GameplayHud: React.FC<GameplayHudProps> = React.memo((p) => {
           </div>
 
           {/* Pause Button */}
-          <div className="absolute left-4 bottom-4 z-20 pointer-events-auto">
+          <div
+            className="absolute z-20 pointer-events-auto"
+            style={{
+              left: 'calc(16px + var(--safe-left))',
+              bottom: 'calc(16px + var(--safe-bottom))',
+            }}
+          >
             <button
               onClick={p.onTogglePause}
               disabled={p.isSongEnded}
@@ -358,7 +369,13 @@ const GameplayModsBadges: React.FC<{
   const mods = useMods();
   const eff = getEffectiveMods(mods, tutorialMode, isPlayTestMode);
   return (
-    <div className="absolute right-4 bottom-4 z-20 pointer-events-none font-mono text-[11px] text-white/55 flex items-center gap-2.5">
+    <div
+      className="absolute z-20 pointer-events-none font-mono text-[11px] text-white/55 flex items-center gap-2.5"
+      style={{
+        right: 'calc(16px + var(--safe-right))',
+        bottom: 'calc(16px + var(--safe-bottom))',
+      }}
+    >
       <span>×{speedMultiplier.toFixed(1)}</span>
       {eff.auto && <span className="text-amber-400 font-bold">[AUTO]</span>}
       {eff.flip !== 'none' && <span className="text-cyan-300 font-bold">[{eff.flip.toUpperCase()}]</span>}

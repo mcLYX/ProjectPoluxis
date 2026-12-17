@@ -128,7 +128,10 @@ export const GameplayCoach: React.FC<GameplayCoachProps> = ({
       )}
 
       {target !== null && (
-        <div className="pointer-events-none fixed right-2 top-1/2 z-40 w-[clamp(88px,17vw,150px)] -translate-y-1/2 text-right [text-shadow:0_1px_3px_rgba(0,0,0,0.95)]">
+        <div
+          className="pointer-events-none fixed top-1/2 z-40 w-[clamp(88px,17vw,150px)] -translate-y-1/2 text-right [text-shadow:0_1px_3px_rgba(0,0,0,0.95)]"
+          style={{ right: 'calc(0.5rem + var(--safe-right))' }}
+        >
           <div className="text-[9px] font-bold uppercase tracking-[0.18em] text-cyan-200/80">
             {task?.kind === 'hit' ? task.noteType.toUpperCase() : t('tutorial.task.clear')}
           </div>
@@ -193,7 +196,13 @@ export const GameplayCoach: React.FC<GameplayCoachProps> = ({
       )}
 
       {!section.task && !isHudTour && (
-        <div className="pointer-events-none fixed bottom-4 left-4 z-40 text-cyan-200/70">
+        <div
+          className="pointer-events-none fixed z-40 text-cyan-200/70"
+          style={{
+            bottom: 'calc(1rem + var(--safe-bottom))',
+            left: 'calc(1rem + var(--safe-left))',
+          }}
+        >
           <CheckCircle2 size={18} />
         </div>
       )}

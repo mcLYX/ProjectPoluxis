@@ -5,6 +5,9 @@ export const zh: Record<string, string> = {
   'action.confirm': '确定',
   'action.cancel': '取消',
   'action.close': '关闭',
+  'async.loading': '加载中…',
+  'async.error': '加载失败',
+  'async.retry': '重试',
 
   // --- 横竖屏提示 ---
   'orientation.hint': '此游戏更适合横屏游玩',
@@ -802,6 +805,12 @@ export const zh: Record<string, string> = {
   'about.env.audioUninitialized': '待激活',
   'about.env.audioUnsupported': '不支持',
   'about.lic.title': '开源与许可',
+  'about.lic.docMissing': '许可证文本暂不可用',
+  'about.log.title': '最近日志',
+  'about.log.copy': '复制报告',
+  'about.log.copied': '已复制',
+  'about.log.clear': '清空',
+  'about.log.empty': '暂无日志',
   'about.lic.runtime': '运行时组件与资源',
   'about.lic.buildTools': '构建工具',
   'about.lic.role.react': '用户界面框架',

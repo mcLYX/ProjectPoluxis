@@ -1365,7 +1365,8 @@ export const SongSelect: React.FC<SongSelectProps> = React.memo(({
 
       {toastMsg && (
         <div
-          className="fixed left-1/2 top-6 z-[60] -translate-x-1/2 glass-panel-strong rounded-xl pl-4 pr-2.5 py-2 text-sm font-semibold text-white/90 animate-fade-in flex items-center gap-2.5 pointer-events-none"
+          className="fixed left-1/2 z-[60] -translate-x-1/2 glass-panel-strong rounded-xl pl-4 pr-2.5 py-2 text-sm font-semibold text-white/90 animate-fade-in flex items-center gap-2.5 pointer-events-none"
+          style={{ top: 'calc(1.5rem + var(--safe-top-bar))' }}
         >
           <span>{toastMsg}</span>
           <button

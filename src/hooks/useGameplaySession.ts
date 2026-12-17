@@ -289,13 +289,17 @@ export function useGameplaySession(p: UseGameplaySessionParams) {
         };
 
         const showResult = () => {
+          // 进度快照必须先于任何音频 stop/pause 取：pause() 会把 getCurrentTime()
+          // 固化进 pauseTime，之后选曲卡片的试听 play() 会把时钟重锚到试听位置。
           setGameTime(globalAudio.getCurrentTime());
           setResultInfo(info);
           clearPendingAudioStart();
           setGameState('menu');
           setTransitionPhase('fade-in');
           transitionTimerRef.current = window.setTimeout(() => {
-            globalAudio.pause();
+            // 这里只收尾淡入动画，绝不能再 pause 音频：结算卡片挂载后
+            // useSongPreview 会启动试听，300ms 后的 pause 会把它掐掉。
+            // 游戏 BGM 在进入 showResult 前已由 fadeOutAndStop / pause 停妥。
             setTransitionPhase('idle');
             transitionTimerRef.current = null;
           }, 300);

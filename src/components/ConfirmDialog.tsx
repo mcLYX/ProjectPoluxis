@@ -34,7 +34,15 @@ export function ConfirmDialog({ title, message, actions, onChoose }: ConfirmDial
   }, [actions, onChoose]);
 
   return (
-    <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4">
+    <div
+      className="fixed inset-0 z-[10000] flex items-center justify-center"
+      style={{
+        paddingTop: 'max(1rem, var(--safe-top))',
+        paddingBottom: 'max(1rem, var(--safe-bottom))',
+        paddingLeft: 'max(1rem, var(--safe-left))',
+        paddingRight: 'max(1rem, var(--safe-right))',
+      }}
+    >
       <div aria-hidden className="absolute inset-0 bg-black/60 backdrop-blur-sm" />
       <div
         role="dialog"

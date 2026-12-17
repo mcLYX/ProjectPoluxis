@@ -1,4 +1,12 @@
   /* --- Settings modal --- */
+  /* 滑条读数点击后可变成输入框；保存临时编辑器以便关窗/重开时复位。 */
+  var valueEditors = [];
+  function endValueEditors() {
+    for (var i = valueEditors.length - 1; i >= 0; i--) {
+      try { valueEditors[i](); } catch (e) { /* ignore */ }
+    }
+    valueEditors.length = 0;
+  }
   function activateSettingsTab(name) {
     var btns = settingsModal.querySelectorAll ? settingsModal.querySelectorAll('.settings-tab') : [];
     var panes = settingsModal.querySelectorAll ? settingsModal.querySelectorAll('.settings-pane') : [];
@@ -22,10 +30,11 @@
     }
   }
   function openSettings() {
+    endValueEditors();
     /* Sync slider values from settings */
     var map = [
       ['set-speed', settings.speedMul, 'val-speed', function (v) { return v.toFixed(1) + 'x'; }],
-      ['set-size', settings.sizeScale, 'val-size', function (v) { return v.toFixed(1) + 'x'; }],
+      ['set-size', settings.sizeScale, 'val-size', function (v) { return v.toFixed(2) + 'x'; }],
       ['set-render', settings.renderDist, 'val-render', function (v) { return String(v); }],
       ['set-maxfps', settings.maxFps, 'val-maxfps', function (v) { return v > 0 ? v + ' fps' : '∞'; }],
       ['set-renderscale', settings.renderScale, 'val-renderscale', function (v) { return Math.round(v * 100) + '%'; }],
@@ -47,7 +56,10 @@
     activateSettingsTab('game');
     addClass(settingsModal, 'active');
   }
-  function closeSettings() { removeClass(settingsModal, 'active'); }
+  function closeSettings() {
+    endValueEditors();
+    removeClass(settingsModal, 'active');
+  }
   (function () {
     var tabs = settingsModal.querySelectorAll ? settingsModal.querySelectorAll('.settings-tab') : [];
     for (var i = 0; i < tabs.length; i++) {
@@ -81,7 +93,7 @@
     })();
     var cfg = [
       ['set-speed', 'val-speed', 'speedMul', function (v) { return v.toFixed(1) + 'x'; }, function (v) { game.speedMul = parseFloat(v); }],
-      ['set-size', 'val-size', 'sizeScale', function (v) { return v.toFixed(1) + 'x'; }, function (v) { game.sizeScale = parseFloat(v); }],
+      ['set-size', 'val-size', 'sizeScale', function (v) { return v.toFixed(2) + 'x'; }, function (v) { game.sizeScale = parseFloat(v); }],
       ['set-render', 'val-render', 'renderDist', function (v) { return String(v); }, function (v) { game.renderDist = parseFloat(v); }],
       /* No apply function needed — the render loop reads settings.maxFps each
        * frame (see frameGateAllows in 09-engine.js). */
@@ -120,38 +132,102 @@
         /* 文本框只在提交（失焦/回车）时夹取：输入中就夹会让用户删不干净重输。
          * range 没有非法中间态，仍然实时夹取。 */
         var isRange = el.getAttribute('type') === 'range' && !hasClass(el, 'range-fallback');
-        function update(commit) {
-          var raw = parseFloat(el.value);
+        var isPercent = key === 'renderScale' || key === 'musicVolume' || key === 'effectVolume';
+        var editor = null;
+        /* 输入框里显示的是带单位的读数（80% / 0.80x / 60 fps / ∞），
+         * 提交时还原成 settings 里的原始数值。 */
+        function parseEdited(text) {
+          var s = String(text).replace(/^\s+|\s+$/g, '');
+          if (!s) return NaN;
+          if (s.indexOf('\u221e') >= 0) return 0;
+          var n = parseFloat(s.replace(/[^0-9+\-.]/g, ''));
+          if (isNaN(n)) return NaN;
+          if (isPercent && (s.indexOf('%') >= 0 || Math.abs(n) > 1)) n /= 100;
+          return n;
+        }
+        function update(commit, fromEditor) {
+          var raw = fromEditor ? parseEdited(editor.value) : parseFloat(el.value);
           if (isNaN(raw)) {
             /* 空 / 非法：输入中什么都不做（让用户继续打）；提交时恢复旧值 */
             if (commit) {
-              try { el.value = String(settings[key]); } catch (e2) {}
+              try { el.value = String(settings[key]); } catch (e2) { /* ignore */ }
+              if (editor) { try { editor.value = fmt(settings[key]); } catch (e2b) { /* ignore */ } }
               valEl.textContent = fmt(settings[key]);
             }
             return;
           }
           var v = clamp(raw);
-          if (commit || isRange) {
-            if (el.value !== '' && raw !== v) {
-              try { el.value = String(v); } catch (e3) {}
+          /* 滑条拖动是实时提交；读数框输入时只预览，等回车/失焦再提交，
+           * 否则每敲一个字都会被 fmt(v) 重写回去。 */
+          if (commit || (isRange && !fromEditor)) {
+            /* 从读数框提交时 raw 已是目标值，仍需同步滑条拇指。 */
+            if (fromEditor || (el.value !== '' && raw !== v)) {
+              try { el.value = String(v); } catch (e3) { /* ignore */ }
             }
             settings[key] = v;
+            if (editor) { try { editor.value = fmt(v); } catch (e4) { /* ignore */ } }
             valEl.textContent = fmt(v);
             applyFn(v);
             saveSettings();
           } else {
             /* 输入中：只刷新右侧读数，不落库、不夹取 */
+            if (editor && !fromEditor) { try { editor.value = fmt(v); } catch (e5) { /* ignore */ } }
             valEl.textContent = fmt(v);
           }
         }
-        el.addEventListener('input', function () { update(false); });
+        function restoreEditor() {
+          if (!editor) return;
+          var node = editor;
+          editor = null;
+          if (node.parentNode) node.parentNode.removeChild(node);
+          valEl.style.display = '';
+          for (var j = valueEditors.length - 1; j >= 0; j--) {
+            if (valueEditors[j] === restoreEditor) valueEditors.splice(j, 1);
+          }
+        }
+        function commitEditor() {
+          if (!editor) return;
+          update(true, true);
+          restoreEditor();
+        }
+        function cancelEditor() {
+          if (!editor) return;
+          valEl.textContent = fmt(settings[key]);
+          restoreEditor();
+        }
+        function beginEditor() {
+          if (editor || !valEl.parentNode) return;
+          editor = document.createElement('input');
+          editor.type = 'text';
+          editor.className = 'val val-input';
+          try { editor.setAttribute('inputmode', 'decimal'); } catch (e6) { /* ignore */ }
+          editor.value = valEl.textContent;
+          valEl.parentNode.insertBefore(editor, valEl);
+          valEl.style.display = 'none';
+          valueEditors.push(restoreEditor);
+          editor.oninput = function () { update(false, true); };
+          editor.onchange = function () { commitEditor(); };
+          editor.onblur = function () { commitEditor(); };
+          editor.onkeydown = function (e) {
+            if (e && (e.keyCode === 13 || e.key === 'Enter')) {
+              try { e.preventDefault(); } catch (err) { /* ignore */ }
+              commitEditor();
+            } else if (e && (e.keyCode === 27 || e.key === 'Escape')) {
+              try { e.preventDefault(); } catch (err2) { /* ignore */ }
+              cancelEditor();
+            }
+          };
+          try { editor.focus(); if (editor.select) editor.select(); } catch (e7) { /* ignore */ }
+        }
+        valEl.onclick = beginEditor;
+        el.addEventListener('input', function () { update(false, false); });
         /* IE9 text input / 降级后的数字框：'change' 在失焦时触发 */
-        el.addEventListener('change', function () { update(true); });
+        el.addEventListener('change', function () { update(true, false); });
         /* 回车立即提交（不等失焦） */
         el.addEventListener('keydown', function (e) {
           if (e && (e.keyCode === 13 || e.key === 'Enter')) {
             try { e.preventDefault(); } catch (err) {}
-            update(true);
+            update(true, false);
             el.blur();
           }
         });

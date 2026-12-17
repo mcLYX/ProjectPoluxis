@@ -2,6 +2,8 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./index.css";
 import App from "./App";
+import { AppErrorBoundary } from "./components/AsyncFeedback";
+import { installRuntimeLogCapture } from "./utils/runtimeLog";
 import { I18nProvider } from "./i18n";
 import { PlatformProvider } from "./platform/PlatformContext";
 
@@ -20,6 +22,9 @@ const updateAppViewportHeight = () => {
   const height = vv ? vv.height : window.innerHeight;
   document.documentElement.style.setProperty('--app-height', `${height}px`);
 };
+// 错误边界抓不到异步 reject / 定时器回调里的异常；统一记到可在关于页查看的日志。
+installRuntimeLogCapture();
+
 updateAppViewportHeight();
 window.addEventListener('resize', updateAppViewportHeight);
 window.addEventListener('orientationchange', updateAppViewportHeight);
@@ -35,7 +40,9 @@ if (!flags.__POLUXIS_FALLBACK_DONE__) {
     <StrictMode>
       <PlatformProvider>
         <I18nProvider>
-          <App />
+          <AppErrorBoundary>
+            <App />
+          </AppErrorBoundary>
         </I18nProvider>
       </PlatformProvider>
     </StrictMode>

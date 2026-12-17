@@ -835,7 +835,13 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = React.memo(({
       {/* leading 必须 ≥ 1：本元素带 overflow-hidden（ellipsis 需要），行高小于字号
           时中文字形上下会被裁掉——之前水印顶部缺一块就是这个原因。 */}
       {isolatedLayerName && layerWatermarkData && (
-        <div className="absolute top-3 right-5 z-0 pointer-events-none select-none">
+        <div
+          className="absolute z-0 pointer-events-none select-none"
+          style={{
+            top: 'calc(0.75rem + var(--safe-top-bar) + var(--safe-top-corner))',
+            right: 'calc(1.25rem + var(--safe-right))',
+          }}
+        >
           <LayerWatermark
             name={isolatedLayerName}
             tree={layerTreeNow}
@@ -1241,8 +1247,12 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = React.memo(({
        * 新增任意值类时 left 失效（退化为右锚定+内容收缩宽度）。21rem=20rem(w-80)+1rem，
        * 4rem=3rem(w-12)+1rem，两种状态下与侧边栏的间隙恒为 1rem。 */}
       <div
-        className="glass-panel-strong absolute bottom-4 right-16 pointer-events-auto border-white/15 rounded-2xl px-3 py-1.5 z-30 flex items-center gap-3 transition-all duration-300"
-        style={{ left: isSidebarExpanded ? '21rem' : '4rem' }}
+        className="glass-panel-strong absolute pointer-events-auto border-white/15 rounded-2xl px-3 py-1.5 z-30 flex items-center gap-3 transition-all duration-300"
+        style={{
+          left: isSidebarExpanded ? 'calc(21rem + var(--safe-left))' : 'calc(4rem + var(--safe-left))',
+          right: 'calc(4rem + var(--safe-right))',
+          bottom: 'calc(1rem + var(--safe-bottom))',
+        }}
       >
         <button
           onClick={onTogglePlay}
@@ -1361,7 +1371,7 @@ const FloatingSnappingPortal: React.FC<{
       className="glass-panel fixed pointer-events-auto border-white/15 rounded-2xl p-2.5 flex flex-col items-center gap-2 font-rajdhani transition-colors select-none"
       style={{
         transform: `translate(${snappingPos.x}px, ${snappingPos.y}px)`,
-        right: '1rem',
+        right: 'calc(1rem + var(--safe-right))',
         top: '25%',
         zIndex,
       }}

@@ -1,8 +1,8 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'com.poluxis.app',
-  appName: 'Project:Poluxis',
+  appId: 'com.mclyx.poluxis',
+  appName: 'Poluxis',
   webDir: 'dist'
 };
 

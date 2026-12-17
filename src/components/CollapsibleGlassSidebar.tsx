@@ -32,7 +32,17 @@ export const CollapsibleGlassSidebar: React.FC<CollapsibleGlassSidebarProps> = (
     className={`absolute top-0 bottom-0 left-0 transition-all duration-300 pointer-events-auto flex flex-col bg-white/[0.05] editor-sidebar-glass border-r border-white/12 text-white shadow-2xl z-30 overflow-hidden ${
       expanded ? expandedWidthClass : 'w-12'
     }`}
-    style={{ boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.14)' }}
+    style={{
+      boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.14)',
+      // 安全区留空：整块面板内缩到安全区内侧，而不是把安全区当 padding 填进面板。
+      // 旧写法把 safe-left 同时加进 width 又当 paddingLeft：w-80 的 !important
+      // 会覆盖内联 width，只剩 padding 生效，内容盒被挤掉 safe-left，而内部
+      // w-80 子节点宽度不变，展开后右侧内容被 overflow-hidden 裁掉。
+      left: 'var(--safe-left)',
+      top: 'var(--safe-top-bar)',
+      bottom: 'var(--safe-bottom)',
+      maxWidth: 'calc(100vw - var(--safe-left) - var(--safe-right))',
+    }}
   >
     <div className="relative flex items-center h-12 p-3 border-b border-white/10 bg-white/[0.03] shrink-0">
       <div

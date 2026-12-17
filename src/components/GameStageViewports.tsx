@@ -7,11 +7,15 @@ import { beatToSecondsMultiBpm } from '../utils/beatTime';
 import { buildLayerTree, layerOffsetAt } from '../utils/layers';
 import type { createPointerBridge } from '../utils/storyboardPointerBridge';
 import { StoryboardHost, type StoryboardHostHandle } from './StoryboardHost';
+import { LoadingCard } from './AsyncFeedback';
+import { importWithRetry } from '../utils/lazyWithRetry';
 import type { TimingMarker } from './TimingBar';
 import type { EditorTool, MarqueeMode, QuickCreateDelta } from './VisualChartEditor';
 
-export const loadRenderer3D = (): Promise<typeof import('./GameCanvas')> => import('./GameCanvas');
-export const loadRenderer2D = (): Promise<typeof import('./GameCanvas2D')> => import('./GameCanvas2D');
+export const loadRenderer3D = (): Promise<typeof import('./GameCanvas')> =>
+  importWithRetry(() => import('./GameCanvas'));
+export const loadRenderer2D = (): Promise<typeof import('./GameCanvas2D')> =>
+  importWithRetry(() => import('./GameCanvas2D'));
 
 const GameCanvas = lazy(() => loadRenderer3D().then((m) => ({ default: m.GameCanvas })));
 const GameCanvas2D = lazy(() => loadRenderer2D().then((m) => ({ default: m.GameCanvas2D })));
@@ -19,7 +23,7 @@ const GameCanvas2D = lazy(() => loadRenderer2D().then((m) => ({ default: m.GameC
 // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
 const Editor2DCanvas = (import.meta.env.VITE_NO_UGC === 'true'
   ? null
-  : lazy(() => import('./Editor2DCanvas').then((m) => ({ default: m.Editor2DCanvas }))))!;
+  : lazy(() => importWithRetry(() => import('./Editor2DCanvas')).then((m) => ({ default: m.Editor2DCanvas }))))!;
 
 export interface GameStageViewportsProps {
   quality: ReturnType<typeof useQuality>;
@@ -137,7 +141,7 @@ export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
           data-viewport="3d"
           onWheel={p.onEditorWheel}
         >
-          <Suspense fallback={null}>
+          <Suspense fallback={<LoadingCard />}>
             <GameCanvas
               chart={p.editorChart}
               ambientBgRef={p.ambientBgRef}
@@ -201,7 +205,7 @@ export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
           data-viewport="lite-2d"
           onWheel={gameState === 'editor' ? p.onEditorWheel : undefined}
         >
-          <Suspense fallback={null}>
+          <Suspense fallback={<LoadingCard />}>
             <GameCanvas2D
               chart={p.editorChart}
               bgMedia={extraBg}
@@ -245,7 +249,7 @@ export const GameStageViewports: React.FC<GameStageViewportsProps> = (p) => {
 
       {import.meta.env.VITE_NO_UGC !== 'true' && gameState === 'editor' && p.editorViewMode === '2d' && (
         <div className="absolute inset-0 z-0" data-viewport="2d">
-          <Suspense fallback={null}>
+          <Suspense fallback={<LoadingCard />}>
             <Editor2DCanvas
               chart={p.editorChart}
               gameTime={p.gameTime}

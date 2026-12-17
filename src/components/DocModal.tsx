@@ -8,6 +8,7 @@ import {
   Monitor,
   Scale,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { TranslationKey } from '../i18n/translations';
@@ -20,6 +21,7 @@ import {
   formatEnvironmentReport,
   type EnvironmentInfo,
 } from '../utils/environmentInfo';
+import { clearRuntimeLogs, formatRuntimeLogs } from '../utils/runtimeLog';
 
 const NO_EXTERNAL_LINKS = import.meta.env.VITE_NO_EXTERNAL_LINKS === 'true';
 
@@ -32,7 +34,28 @@ interface LicenseItem {
   license: string;
   roleKey: TranslationKey;
   url: string;
+  /** 本地许可证文件：不跳转，在行内展开全文（APK 的 WebView 打开同域 txt 后没有返回键）。 */
+  docUrl?: string;
 }
+
+/** 本地许可证文本只读一次，避免重复展开时反复 fetch。 */
+const licenseDocCache = new Map<string, Promise<string>>();
+const loadLicenseDoc = (url: string): Promise<string> => {
+  let pending = licenseDocCache.get(url);
+  if (!pending) {
+    pending = fetch(url)
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.text();
+      })
+      .catch((err) => {
+        licenseDocCache.delete(url);
+        throw err;
+      });
+    licenseDocCache.set(url, pending);
+  }
+  return pending;
+};
 
 const RUNTIME_COMPONENTS: LicenseItem[] = [
   {
@@ -74,7 +97,8 @@ const RUNTIME_COMPONENTS: LicenseItem[] = [
     name: 'Orbitron / Rajdhani / Inter',
     license: 'SIL OFL 1.1',
     roleKey: 'about.lic.role.fonts',
-    url: './fonts/OFL.txt',
+    url: '',
+    docUrl: './fonts/OFL.txt',
   },
 ];
 
@@ -130,7 +154,26 @@ const GithubIcon: React.FC<{ size?: number; className?: string }> = ({ size = 16
   </svg>
 );
 
-const LicenseRow: React.FC<{ item: LicenseItem; roleText: string }> = ({ item, roleText }) => {
+const LicenseRow: React.FC<{
+  item: LicenseItem;
+  roleText: string;
+  closeLabel: string;
+  missingLabel: string;
+}> = ({ item, roleText, closeLabel, missingLabel }) => {
+  const [docOpen, setDocOpen] = useState(false);
+  const [docText, setDocText] = useState<string | null>(null);
+  const [docFailed, setDocFailed] = useState(false);
+
+  useEffect(() => {
+    if (!docOpen || !item.docUrl || docText !== null || docFailed) return;
+    let alive = true;
+    loadLicenseDoc(item.docUrl).then(
+      (text) => { if (alive) setDocText(text); },
+      () => { if (alive) setDocFailed(true); },
+    );
+    return () => { alive = false; };
+  }, [docOpen, item.docUrl, docText, docFailed]);
+
   const className =
     'group flex items-center justify-between gap-3 rounded-lg border border-white/8 bg-white/[0.03] px-3 py-2 transition hover:border-cyan-400/35 hover:bg-white/[0.06]';
   const content = (
@@ -153,11 +196,51 @@ const LicenseRow: React.FC<{ item: LicenseItem; roleText: string }> = ({ item, r
         </div>
         <div className="truncate text-[11px] text-white/50">{roleText}</div>
       </div>
-      <span className="shrink-0 rounded-md border border-cyan-400/25 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-cyan-200/90">
+      <span className="flex shrink-0 items-center gap-1.5 rounded-md border border-cyan-400/25 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-cyan-200/90">
         {item.license}
+        {item.docUrl && (
+          <ChevronDown
+            size={11}
+            className={`transition ${docOpen ? 'rotate-180' : ''}`}
+            aria-hidden="true"
+          />
+        )}
       </span>
     </>
   );
+
+  if (item.docUrl) {
+    return (
+      <div>
+        <button
+          type="button"
+          onClick={() => setDocOpen((v) => !v)}
+          aria-expanded={docOpen}
+          className={`${className} w-full text-left cursor-pointer`}
+        >
+          {content}
+        </button>
+        {docOpen && (
+          <div className="mt-1.5 rounded-lg border border-white/8 bg-black/30 p-2.5">
+            <div className="mb-1.5 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setDocOpen(false)}
+                aria-label={closeLabel}
+                title={closeLabel}
+                className="rounded p-0.5 text-white/45 transition hover:text-white/85 cursor-pointer"
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+            <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-relaxed text-white/60">
+              {docFailed ? missingLabel : docText ?? '…'}
+            </pre>
+          </div>
+        )}
+      </div>
+    );
+  }
   if (!item.url) return <div className={className}>{content}</div>;
   return (
     <a href={item.url} target="_blank" rel="noopener noreferrer" className={className}>
@@ -193,6 +276,9 @@ export const DocContent: React.FC<{ onReplayOnboarding?: () => void }> = ({ onRe
   const [copied, setCopied] = useState(false);
   const [envOpen, setEnvOpen] = useState(false);
   const [licOpen, setLicOpen] = useState(false);
+  const [logOpen, setLogOpen] = useState(false);
+  const [logText, setLogText] = useState(() => formatRuntimeLogs());
+  const [logCopied, setLogCopied] = useState(false);
   const [showUa, setShowUa] = useState(false);
 
   const refreshEnv = useCallback(() => {
@@ -214,6 +300,24 @@ export const DocContent: React.FC<{ onReplayOnboarding?: () => void }> = ({ onRe
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     }
+  };
+
+  const handleCopyReport = async (e: React.MouseEvent): Promise<void> => {
+    e.stopPropagation();
+    const latest = collectEnvironmentInfo({ quality, platformName, lang });
+    const ok = await copyTextToClipboard(
+      `${formatEnvironmentReport(latest)}\n\n--- logs ---\n${formatRuntimeLogs()}`,
+    );
+    if (ok) {
+      setLogCopied(true);
+      window.setTimeout(() => setLogCopied(false), 1800);
+    }
+  };
+
+  const handleClearLogs = (e: React.MouseEvent): void => {
+    e.stopPropagation();
+    clearRuntimeLogs();
+    setLogText(formatRuntimeLogs());
   };
 
   const audioStateLabel = (() => {
@@ -416,7 +520,13 @@ export const DocContent: React.FC<{ onReplayOnboarding?: () => void }> = ({ onRe
                 {t('about.lic.runtime')}
               </h4>
               {RUNTIME_COMPONENTS.map((item) => (
-                <LicenseRow key={item.name} item={item} roleText={t(item.roleKey)} />
+                <LicenseRow
+                  key={item.name}
+                  item={item}
+                  roleText={t(item.roleKey)}
+                  closeLabel={t('action.close')}
+                  missingLabel={t('about.lic.docMissing')}
+                />
               ))}
             </div>
 
@@ -425,14 +535,72 @@ export const DocContent: React.FC<{ onReplayOnboarding?: () => void }> = ({ onRe
                 {t('about.lic.buildTools')}
               </h4>
               {BUILD_TOOLS.map((item) => (
-                <LicenseRow key={item.name} item={item} roleText={t(item.roleKey)} />
+                <LicenseRow
+                  key={item.name}
+                  item={item}
+                  roleText={t(item.roleKey)}
+                  closeLabel={t('action.close')}
+                  missingLabel={t('about.lic.docMissing')}
+                />
               ))}
             </div>
           </div>
         )}
       </section>
 
-      {/* 4. 页面底部：项目本身版权与许可证 */}
+      {/* 4. 最近日志（可复制反馈） */}
+      <section className="rounded-xl border border-white/10 bg-white/[0.04] overflow-hidden">
+        <button
+          type="button"
+          onClick={() => {
+            setLogOpen((v) => !v);
+            setLogText(formatRuntimeLogs());
+          }}
+          aria-expanded={logOpen}
+          className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left transition hover:bg-white/[0.02] cursor-pointer"
+        >
+          <span className="flex min-w-0 items-center gap-2 text-sm font-bold text-cyan-300">
+            {logOpen ? (
+              <ChevronDown size={15} className="shrink-0 text-white/50" aria-hidden="true" />
+            ) : (
+              <ChevronRight size={15} className="shrink-0 text-white/50" aria-hidden="true" />
+            )}
+            <Copy size={15} className="shrink-0" aria-hidden="true" />
+            <span className="truncate">{t('about.log.title')}</span>
+          </span>
+          <span className="shrink-0 font-mono text-[11px] text-white/40">
+            {logText ? logText.split('\n').length : 0}
+          </span>
+        </button>
+
+        {logOpen && (
+          <div className="border-t border-white/8 px-4 pb-4 pt-3 space-y-2">
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={(e) => void handleCopyReport(e)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-bold text-cyan-200 transition hover:bg-cyan-500/20 cursor-pointer"
+              >
+                {logCopied ? <Check size={12} /> : <Copy size={12} />}
+                {logCopied ? t('about.log.copied') : t('about.log.copy')}
+              </button>
+              <button
+                type="button"
+                onClick={handleClearLogs}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-white/[0.05] px-2.5 py-1 text-[11px] font-bold text-white/65 transition hover:text-white/90 cursor-pointer"
+              >
+                <X size={12} />
+                {t('about.log.clear')}
+              </button>
+            </div>
+            <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-white/8 bg-black/30 p-2.5 font-mono text-[10px] leading-relaxed text-white/60 select-all">
+              {logText || t('about.log.empty')}
+            </pre>
+          </div>
+        )}
+      </section>
+
+      {/* 5. 页面底部：项目本身版权与许可证 */}
       <footer className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10 text-[11px] text-white/45">
         <span>Project:Poluxis © 2026 mcLYX</span>
         {!NO_EXTERNAL_LINKS && (

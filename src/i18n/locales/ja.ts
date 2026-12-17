@@ -5,6 +5,9 @@ export const ja: Record<string, string> = {
   'action.confirm': 'OK',
   'action.cancel': 'キャンセル',
   'action.close': '閉じる',
+  'async.loading': '読み込み中…',
+  'async.error': '読み込み失敗',
+  'async.retry': '再試行',
 
   // --- 横縦向きヒント ---
   'orientation.hint': 'このゲームは横向きでのプレイに最適です',
@@ -802,6 +805,12 @@ export const ja: Record<string, string> = {
   'about.env.audioUninitialized': '待機中',
   'about.env.audioUnsupported': '非対応',
   'about.lic.title': 'オープンソース',
+  'about.lic.docMissing': 'ライセンス文本を読み込めません',
+  'about.log.title': '最近のログ',
+  'about.log.copy': 'レポートをコピー',
+  'about.log.copied': 'コピー済み',
+  'about.log.clear': 'クリア',
+  'about.log.empty': 'ログはありません',
   'about.lic.runtime': 'ランタイム・アセット',
   'about.lic.buildTools': 'ビルドツール',
   'about.lic.role.react': 'UI フレームワーク',

@@ -20,6 +20,11 @@ const EXCLUDE_DIRS = ['beatmaps', 'sounds'];
 // public/ 根目录下需要被剔除的文件（谱面索引，指向上述私有内容）。
 const EXCLUDE_FILES = ['beatmaps.json'];
 
+// 剔除私有内容后，仍放一份「空但合法」的清单：APK / 静态包内默认「本机服务器」
+// 指向 /beatmaps，若该目录不存在，Capacitor 会把请求回退成 index.html，
+// loadOnlineManifest 解析 JSON 就报 `Unexpected token '<'` 并污染屏内日志。
+const EMPTY_MANIFEST = '{"version":1,"items":[]}';
+
 export function excludePublicContent() {
   let outDir = 'dist';
   return {
@@ -49,6 +54,9 @@ export function excludePublicContent() {
       for (const t of targets) {
         await fsp.rm(t, { recursive: true, force: true });
       }
+      // 补空清单，避免在线清单请求回退到 index.html 后 JSON 解析报错。
+      await fsp.mkdir(path.join(abs, 'beatmaps'), { recursive: true });
+      await fsp.writeFile(path.join(abs, 'beatmaps', 'beatmaps.json'), EMPTY_MANIFEST, 'utf8');
     },
   };
 }

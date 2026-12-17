@@ -7,16 +7,19 @@ import { useState, useEffect, useRef, useCallback, useMemo, lazy, Suspense } fro
 // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
 const VisualChartEditor = (import.meta.env.VITE_NO_UGC === 'true'
   ? null
-  : lazy(() => import('./components/VisualChartEditor').then(m => ({ default: m.VisualChartEditor }))))!;
-const VisualSettingsSidebar = lazy(() => import('./components/VisualSettingsSidebar').then(m => ({ default: m.VisualSettingsSidebar })));
-const SettingsModal = lazy(() => import('./components/SettingsModal').then(m => ({ default: m.SettingsModal })));
+  : lazy(() => importWithRetry(() => import('./components/VisualChartEditor')).then(m => ({ default: m.VisualChartEditor }))))!;
+const VisualSettingsSidebar = lazy(() => importWithRetry(() => import('./components/VisualSettingsSidebar')).then(m => ({ default: m.VisualSettingsSidebar })));
+const SettingsModal = lazy(() => importWithRetry(() => import('./components/SettingsModal')).then(m => ({ default: m.SettingsModal })));
 import { createVisualSettingsChart } from './utils/visualSettingsChart';
 import type { BatchSelection } from './components/VisualChartEditor';
 import { GameStageViewports, loadRenderer2D, loadRenderer3D } from './components/GameStageViewports';
+import { LoadingCard } from './components/AsyncFeedback';
 import { GameplayHud, ClearBannerOverlay, WaitingEndButton, FastForwardButton } from './components/GameplayOverlay';
 import type { StoryboardHostHandle } from './components/StoryboardHost';
 import { createPointerBridge } from './utils/storyboardPointerBridge';
 import { dirOfUrl, isFetchableAssetBase, resolveAssetPath } from './utils/storyboardAssets';
+import { pushRuntimeLog } from './utils/runtimeLog';
+import { importWithRetry } from './utils/lazyWithRetry';
 import { SongSelect, SongSelectNavState, ResultInfo } from './components/SongSelect';
 import { OrientationHint } from './components/OrientationHint';
 import { ConfirmDialog } from './components/ConfirmDialog';
@@ -259,6 +262,18 @@ export function App() {
   const [isPreparingGame, setIsPreparingGame] = useState(false);
   const transitionTimerRef = useRef<number | null>(null);
 
+  // 淡出期间菜单和 HUD 同时 opacity-0，若某个定时器被清掉或回调抛错，
+  // 屏幕就只剩根背景 #0a0d12（表现为黑屏卡死）。看门狗兜底：6s 未恢复强制回 idle
+  // （6s 覆盖 renderer chunk 加载 + 5s 音频启动兜底，不会误伤正常慢启动）。
+  useEffect(() => {
+    if (transitionPhase !== 'fade-out') return;
+    const watchdog = window.setTimeout(() => {
+      console.warn('[transition] fade-out 超时未恢复，强制回到 idle');
+      setTransitionPhase('idle');
+    }, 6000);
+    return () => window.clearTimeout(watchdog);
+  }, [transitionPhase]);
+
   // Countdown State for Resuming Gameplay
   const [countdownVal, setCountdownVal] = useState<number | null>(null);
   const countdownTimerRef = useRef<number | null>(null);
@@ -324,6 +339,14 @@ export function App() {
 
   // Modals
   const [showSettings, setShowSettings] = useState(false);
+
+  // 关键状态变化写入可复制日志，便于玩家反馈黑屏等问题。
+  useEffect(() => {
+    pushRuntimeLog('info', `screen=${gameState}${showSettings ? ' +settings' : ''}`);
+  }, [gameState, showSettings]);
+  useEffect(() => {
+    if (transitionPhase !== 'idle') pushRuntimeLog('info', `transition=${transitionPhase}`);
+  }, [transitionPhase]);
 
   const [stats, setStats] = useState<GameStats>({
     score: 0, combo: 0, maxCombo: 0, sPerfectCount: 0, perfectCount: 0, perfectEarly: 0, perfectLate: 0, goodEarly: 0, goodLate: 0,
@@ -1044,14 +1067,20 @@ export function App() {
         setGameState('playing');
       }
     };
+    const runPrepare = () => {
+      void prepareAndMount().catch((e) => {
+        console.error('进入游戏失败，恢复界面', e);
+        clearPendingAudioStart();
+        setIsPreparingGame(false);
+        setTransitionPhase('idle');
+      });
+    };
     if (fromMenu) {
-      void prepareAndMount();
+      runPrepare();
     } else {
-      transitionTimerRef.current = window.setTimeout(() => {
-        void prepareAndMount();
-      }, 300);
+      transitionTimerRef.current = window.setTimeout(runPrepare, 300);
     }
-  }, [audioOffsetMs, quality.qualityMode, ensureSkinAssets, resetComboBurst, setCurrentChart, startPendingAudio, prepareTutorialRun, isTutorialRun, setTutorialScore, platformName]);
+  }, [audioOffsetMs, quality.qualityMode, ensureSkinAssets, resetComboBurst, setCurrentChart, startPendingAudio, clearPendingAudioStart, prepareTutorialRun, isTutorialRun, setTutorialScore, platformName]);
   startGameRef.current = handleStartGame;
 
   /* Stable SongSelect callbacks: inline arrows here change identity on every
@@ -1834,7 +1863,7 @@ export function App() {
 
       {/* Visual Chart Editor Overlay when in Editor Mode（no-ugc 构建不挂载编辑器） */}
       {!NO_UGC && gameState === 'editor' && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<LoadingCard />}>
         <VisualChartEditor
           chart={currentChart}
           isPlaying={editorPreviewPlaying}
@@ -1918,7 +1947,7 @@ export function App() {
       {/* Visual Settings Sidebar */}
       {gameState === 'playing' && isVisualSettingsMode
         && onboardingStep !== 'calibrating' && onboardingStep !== 'intro' && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<LoadingCard />}>
           <VisualSettingsSidebar
             onExit={handleExitVisualSettings}
             autoDemo={visualAutoDemo}
@@ -2045,7 +2074,7 @@ export function App() {
         </div>
       )}
 
-      <Suspense fallback={null}>
+      <Suspense fallback={<LoadingCard />}>
       {onboardingStep === 'welcome' && gameState === 'menu' && (
         <OnboardingModal
           onStartFullGuide={handleOnboardingStartFullGuide}
@@ -2188,7 +2217,10 @@ export function App() {
 
       {/* 轻量 Toast（谱面保存反馈等） */}
       {appToast && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[120] pl-4 pr-2.5 py-2 rounded-xl glass-panel-strong text-sm font-bold text-white/90 shadow-2xl border border-white/15 flex items-center gap-2.5 pointer-events-none">
+        <div
+          className="fixed left-1/2 -translate-x-1/2 z-[120] pl-4 pr-2.5 py-2 rounded-xl glass-panel-strong text-sm font-bold text-white/90 shadow-2xl border border-white/15 flex items-center gap-2.5 pointer-events-none"
+          style={{ top: 'calc(1rem + var(--safe-top-bar))' }}
+        >
           <span>{appToast}</span>
           <button
             type="button"

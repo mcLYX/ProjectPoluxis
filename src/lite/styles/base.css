@@ -62,13 +62,37 @@
      * pointer events. This lets the HUD pause button (z-index 5, below the
      * overlay's z-index 10) receive clicks during gameplay when all screens
      * are hidden. */
+    :root {
+      --safe-top: env(safe-area-inset-top, 0px);
+      --safe-right: env(safe-area-inset-right, 0px);
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+      --safe-left: env(safe-area-inset-left, 0px);
+      --safe-top-bar: var(--safe-top);
+      --safe-top-corner: 0px;
+    }
+    @supports (top: max(0px)) {
+      :root {
+        --safe-top: max(env(safe-area-inset-top, 0px), var(--platform-safe-top, 0px));
+        --safe-right: max(env(safe-area-inset-right, 0px), var(--platform-safe-right, 0px));
+        --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--platform-safe-bottom, 0px));
+        --safe-left: max(env(safe-area-inset-left, 0px), var(--platform-safe-left, 0px));
+      }
+    }
+    @media (orientation: landscape) {
+      :root {
+        --safe-top-bar: env(safe-area-inset-top, 0px);
+        --safe-top-corner: var(--platform-safe-top, 0px);
+      }
+    }
     .overlay { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; z-index: 10; pointer-events: none; -ms-touch-action: none; touch-action: none; }
     .screen { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex; -webkit-box-orient: vertical; -webkit-box-direction: normal; -webkit-flex-direction: column; -ms-flex-direction: column; flex-direction: column; pointer-events: auto; }
     .screen.hidden { display: none; }
 
     /* Menu — three bands: brand (top-left), card carousel (middle), toolbar (bottom). */
     #menu-screen {
-      -webkit-box-pack: justify; -webkit-justify-content: space-between; -ms-flex-pack: justify; justify-content: space-between; padding: 24px;
+      -webkit-box-pack: justify; -webkit-justify-content: space-between; -ms-flex-pack: justify; justify-content: space-between;
+      padding: 24px;
+      padding: calc(24px + var(--safe-top-bar, 0px)) calc(24px + var(--safe-right, 0px)) calc(24px + var(--safe-bottom, 0px)) calc(24px + var(--safe-left, 0px));
       background: rgba(5, 7, 13, 0.5);
     }
     /* Top-left cluster: brand + album nav on one row. `align-self` keeps the
@@ -154,10 +178,6 @@
        * some breathing room from the brand band / footer (no lift now). */
       /* 先给一条普通值做回退：max()/env() 需 Chrome 79/69，老内核会整条丢弃。 */
       padding: 12px;
-      padding: 12px max(12px, env(safe-area-inset-right, 0px), var(--platform-safe-right, 0px)) 12px max(12px, env(safe-area-inset-left, 0px), var(--platform-safe-left, 0px));
-    }
-    @media (orientation: landscape) {
-      .hud-right { padding-top: var(--platform-safe-top, 0px); }
     }
     .chart-carousel::-webkit-scrollbar { width: 0; height: 0; }   /* WebKit / Blink */
     .chart-carousel::-webkit-scrollbar-thumb { background: transparent; }
@@ -400,23 +420,23 @@
      * Combo is drawn on canvas (transparent, center, behind notes) — not in HUD. */
     #hud { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; display: none; -ms-touch-action: none; touch-action: none; }
     #hud.active { display: block; }
-    .hud-score { position: absolute; top: 16px; right: 20px; font-size: 28px; font-weight: 900; color: #fff; text-shadow: 0 0 12px rgba(6,182,212,0.6); text-align: right; }
-    .hud-acc { position: absolute; top: 50px; right: 20px; font-size: 14px; color: #38bdf8; font-weight: 700; text-align: right; }
-    .hud-rank { position: absolute; top: 70px; right: 20px; font-size: 18px; color: #38bdf8; font-weight: 900; text-align: right; letter-spacing: 1px; }
-    .hud-pause-btn { position: absolute; bottom: 24px; left: 20px; pointer-events: auto; }
+    .hud-score { position: absolute; top: 16px; right: 20px; top: calc(16px + var(--safe-top-bar, 0px) + var(--safe-top-corner, 0px)); right: calc(20px + var(--safe-right, 0px)); font-size: 28px; font-weight: 900; color: #fff; text-shadow: 0 0 12px rgba(6,182,212,0.6); text-align: right; }
+    .hud-acc { position: absolute; top: 50px; right: 20px; top: calc(50px + var(--safe-top-bar, 0px) + var(--safe-top-corner, 0px)); right: calc(20px + var(--safe-right, 0px)); font-size: 14px; color: #38bdf8; font-weight: 700; text-align: right; }
+    .hud-rank { position: absolute; top: 70px; right: 20px; top: calc(70px + var(--safe-top-bar, 0px) + var(--safe-top-corner, 0px)); right: calc(20px + var(--safe-right, 0px)); font-size: 18px; color: #38bdf8; font-weight: 900; text-align: right; letter-spacing: 1px; }
+    .hud-pause-btn { position: absolute; bottom: 24px; left: 20px; bottom: calc(24px + var(--safe-bottom, 0px)); left: calc(20px + var(--safe-left, 0px)); pointer-events: auto; }
     /* 谱面结束但音频未结束：中下方“结束”按钮。 */
     .end-song-btn {
-      position: absolute; left: 50%; bottom: 14%;
+      position: absolute; left: 50%; bottom: 14%; bottom: calc(14% + var(--safe-bottom, 0px));
       -webkit-transform: translateX(-50%); transform: translateX(-50%);
       z-index: 7; display: none; pointer-events: auto;
       padding: 10px 30px; font-size: 15px; letter-spacing: 2px;
     }
     .end-song-btn.active { display: block; }
     /* Chart info badge (top-left) — mirrors full version's chart label */
-    .hud-chart-info { position: absolute; top: 16px; left: 20px; font-size: 11px; color: #94a3b8; width: 220px; line-height: 1.4; }
+    .hud-chart-info { position: absolute; top: 16px; left: 20px; top: calc(16px + var(--safe-top-bar, 0px)); left: calc(20px + var(--safe-left, 0px)); font-size: 11px; color: #94a3b8; width: 220px; line-height: 1.4; }
     .hud-chart-info .ci-title { color: #e2e8f0; font-weight: 700; font-size: 13px; }
     /* Progress bar (bottom) — mirrors full version's TimingBar */
-    .hud-progress { position: absolute; bottom: 0; left: 0; right: 0; height: 4px; background: rgba(15, 23, 42, 0.6); }
+    .hud-progress { position: absolute; bottom: 0; left: 0; right: 0; bottom: var(--safe-bottom, 0px); left: var(--safe-left, 0px); right: var(--safe-right, 0px); height: 4px; background: rgba(15, 23, 42, 0.6); }
     .hud-progress-fill {
       height: 100%; width: 100%; background: #06b6d4;
       -webkit-transform-origin: left center; transform-origin: left center;
@@ -533,7 +553,7 @@
       background: rgba(0,0,0,0.6);
       /* 同上：先普通 16px 回退，再 safe-area 版本。 */
       padding: 16px;
-      padding: max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); box-sizing: border-box;
+      padding: calc(16px + var(--safe-top-bar, 0px)) calc(16px + var(--safe-right, 0px)) calc(16px + var(--safe-bottom, 0px)) calc(16px + var(--safe-left, 0px)); box-sizing: border-box;
     }
     .modal-backdrop.active { display: block; }
     .modal-card {
@@ -656,7 +676,13 @@
     .modal-row label { -webkit-box-flex: 0; -webkit-flex: 0 0 auto; -ms-flex: 0 0 auto; flex: 0 0 auto; min-width: 120px; margin-right: 12px; }
     .modal-row input[type="range"] { -webkit-box-flex: 1; -webkit-flex: 1 1 auto; -ms-flex: 1 1 auto; flex: 1 1 auto; }
     .modal-row input[type="number"] { width: 70px; padding: 4px 6px; background: #05070d; border: 1px solid rgba(6,182,212,0.3); border-radius: 6px; color: #e2e8f0; font-family: inherit; font-size: 12px; margin-left: 12px; }
-    .modal-row .val { color: #67e8f9; font-weight: 700; min-width: 48px; text-align: right; margin-left: 12px; }
+    .modal-row .val { color: #67e8f9; font-weight: 700; min-width: 48px; text-align: right; margin-left: 12px; cursor: pointer; }
+    .modal-row .val-input {
+      width: 70px; min-width: 70px; padding: 4px 6px; margin-left: 12px;
+      background: #05070d; border: 1px solid rgba(6,182,212,0.5); border-radius: 6px;
+      color: #e2e8f0; font-family: inherit; font-size: 12px; font-weight: 700; text-align: right;
+      cursor: text;
+    }
     .modal-actions { display: -webkit-box; display: -webkit-flex; display: -ms-flexbox; display: flex; -webkit-box-pack: end; -webkit-justify-content: flex-end; -ms-flex-pack: end; justify-content: flex-end; margin-top: 18px; }
     .modal-actions .btn-tool { margin-left: 10px; }
     .editor-textarea {
