@@ -356,6 +356,8 @@ export default defineConfig({
       // web 构建：virtual:toy-platform → 公共占位桩（零 B站代码）。
       // toy 构建由 vite.toy.config.ts 覆盖此别名指向私有 adapters/toy.ts。
       "virtual:toy-platform": path.resolve(__dirname, "src/platform/adapters/__toy_stub.ts"),
+      // web 构建：排行榜入口指向公共占位桩（恒不渲染，公开产物零排行榜代码）。
+      "virtual:toy-leaderboard": path.resolve(__dirname, "src/platform/adapters/__toy_leaderboard_stub.tsx"),
     },
   },
   server: {

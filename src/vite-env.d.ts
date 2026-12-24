@@ -22,6 +22,15 @@ declare module 'virtual:toy-platform' {
   export default platform;
 }
 
+// virtual:toy-leaderboard 在默认构建指向公共占位桩（恒不渲染），
+// 在平台构建指向私有排行榜实现（奖杯按钮 + 榜单弹窗）。
+declare module 'virtual:toy-leaderboard' {
+  import type { FC } from 'react';
+  import type { LeaderboardLauncherProps } from './platform/leaderboard';
+  export const LeaderboardLauncher: FC<LeaderboardLauncherProps>;
+  export default LeaderboardLauncher;
+}
+
 // 构建期脚本（如 scripts/exclude-public-content.mjs）以纯 JS 编写、无类型声明，
 // 仅供 vite.config.ts 等构建配置 import，运行时由 esbuild/node 直接执行。
 declare module '*.mjs' {

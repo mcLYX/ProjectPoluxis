@@ -25,6 +25,16 @@ export interface RankEntry {
   avatar?: string;
 }
 
+/** 排行榜周期：总榜 / 月榜 / 周榜 / 日榜。 */
+export type RankPeriod = 'all' | 'month' | 'week' | 'day';
+
+/** 排行榜查询结果：参与人数 + 榜单列表。 */
+export interface RankInfo {
+  /** 当期榜去重参与人数（可能大于 list.length）。 */
+  total: number;
+  list: RankEntry[];
+}
+
 /** 容器方向 / 沉浸模式设置（仅宿主 App 端有效）。 */
 export interface ContainerModeOptions {
   orientation?: 'portrait' | 'landscape';
@@ -47,6 +57,10 @@ export interface SubmitScoreRequest {
 export interface GetRankRequest {
   songId?: string;
   difficulty?: string;
+  /** 榜位编号（平台自定义含义，1 起）；缺省为 1 号榜。 */
+  board?: number;
+  /** 榜单周期；缺省为总榜。 */
+  period?: RankPeriod;
   limit?: number;
 }
 
@@ -91,6 +105,9 @@ export interface GamePlatform {
 
   /** 查询我的排名（未登录 / 不支持时返回 null）。 */
   getMyRank(req?: GetRankRequest): Promise<RankEntry | null>;
+
+  /** 拉取排行榜并附带参与人数（可选能力；不支持时调用方可退回 getRankList）。 */
+  getRankInfo?(req?: GetRankRequest): Promise<RankInfo>;
 
   /** 设置容器方向 / 沉浸（仅宿主 App 端有效；否则空操作）。 */
   setContainerMode(opts: ContainerModeOptions): Promise<void>;

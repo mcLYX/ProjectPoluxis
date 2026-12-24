@@ -23,6 +23,9 @@ import { getHighScore, HighScoreEntry, ClearBadge } from '../utils/scoreStore';
 import { hasActiveMods, type ModsState } from '../stores/modsStore';
 import { GameStats } from '../types/game';
 import { useI18n } from '../i18n';
+// 排行榜入口（奖杯按钮 + 榜单弹窗）：由构建风味决定实现。
+// 公共默认构建指向占位桩（恒不渲染），平台风味构建才包含真实实现。
+import { LeaderboardLauncher } from 'virtual:toy-leaderboard';
 
 /** Play-result payload shown on the enlarged "result" variant of the card. */
 export interface SongCardResultData {
@@ -1014,6 +1017,12 @@ export const SongCard = React.memo(function SongCard({
           </div>
         ) : (
           <div className="flex items-center gap-2">
+            <LeaderboardLauncher
+              songKey={highScoreKey ?? String(item.id)}
+              songTitle={item.title}
+              accent={accent}
+              variant={inResult ? 'result' : 'expanded'}
+            />
             {inResult && (
               <button
                 data-action="exit-result"

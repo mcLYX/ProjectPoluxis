@@ -12,6 +12,7 @@ import type {
   GamePlatform,
   PlatformIdentity,
   RankEntry,
+  RankInfo,
   ContainerModeOptions,
   SubmitScoreRequest,
   GetRankRequest,
@@ -51,6 +52,10 @@ export const webPlatform: GamePlatform = {
 
   async getMyRank(_req?: GetRankRequest): Promise<RankEntry | null> {
     return null;
+  },
+
+  async getRankInfo(_req?: GetRankRequest): Promise<RankInfo> {
+    return { total: 0, list: [] };
   },
 
   async setContainerMode(_opts: ContainerModeOptions): Promise<void> {
