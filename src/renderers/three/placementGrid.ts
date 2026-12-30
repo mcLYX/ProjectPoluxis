@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { NOTE_X_RANGE, NOTE_Y_RANGE } from '../../types/game';
+import { GRID_HALF_X, GRID_HALF_Y } from '../../utils/editorGrid';
 
 /** 放置网格最大分割数（与额外功能面板输入范围上限对齐）。 */
 export const MAX_GRID_X_DIV = 64;
@@ -102,14 +102,14 @@ function rebuildGridLines(handle: PlacementGridHandle, xDiv: number, yDiv: numbe
   const pos = attr.array as Float32Array;
   let o = 0;
   for (let i = 0; i <= xDiv; i++) {
-    const x = -NOTE_X_RANGE + (2 * NOTE_X_RANGE * i) / xDiv;
-    pos[o++] = x; pos[o++] = -NOTE_Y_RANGE; pos[o++] = 0;
-    pos[o++] = x; pos[o++] = NOTE_Y_RANGE; pos[o++] = 0;
+    const x = -GRID_HALF_X + (2 * GRID_HALF_X * i) / xDiv;
+    pos[o++] = x; pos[o++] = -GRID_HALF_Y; pos[o++] = 0;
+    pos[o++] = x; pos[o++] = GRID_HALF_Y; pos[o++] = 0;
   }
   for (let i = 0; i <= yDiv; i++) {
-    const y = -NOTE_Y_RANGE + (2 * NOTE_Y_RANGE * i) / yDiv;
-    pos[o++] = -NOTE_X_RANGE; pos[o++] = y; pos[o++] = 0;
-    pos[o++] = NOTE_X_RANGE; pos[o++] = y; pos[o++] = 0;
+    const y = -GRID_HALF_Y + (2 * GRID_HALF_Y * i) / yDiv;
+    pos[o++] = -GRID_HALF_X; pos[o++] = y; pos[o++] = 0;
+    pos[o++] = GRID_HALF_X; pos[o++] = y; pos[o++] = 0;
   }
   handle.baseGeo.setDrawRange(0, (xDiv + 1 + yDiv + 1) * 2);
   attr.needsUpdate = true;
@@ -125,24 +125,24 @@ function setHighlights(
   highlightY: number | null,
 ): void {
   if (highlightX !== null && Number.isFinite(highlightX)) {
-    const cx = Math.max(-NOTE_X_RANGE, Math.min(NOTE_X_RANGE, highlightX));
-    const k = Math.max(0, Math.min(xDiv, Math.round(((cx + NOTE_X_RANGE) / (2 * NOTE_X_RANGE)) * xDiv)));
-    const x = -NOTE_X_RANGE + (2 * NOTE_X_RANGE * k) / xDiv;
+    const cx = Math.max(-GRID_HALF_X, Math.min(GRID_HALF_X, highlightX));
+    const k = Math.max(0, Math.min(xDiv, Math.round(((cx + GRID_HALF_X) / (2 * GRID_HALF_X)) * xDiv)));
+    const x = -GRID_HALF_X + (2 * GRID_HALF_X * k) / xDiv;
     const attr = handle.hiVGeo.getAttribute('position') as THREE.BufferAttribute;
-    attr.setXYZ(0, x, -NOTE_Y_RANGE, 0);
-    attr.setXYZ(1, x, NOTE_Y_RANGE, 0);
+    attr.setXYZ(0, x, -GRID_HALF_Y, 0);
+    attr.setXYZ(1, x, GRID_HALF_Y, 0);
     attr.needsUpdate = true;
     handle.hiV.visible = true;
   } else {
     handle.hiV.visible = false;
   }
   if (highlightY !== null && Number.isFinite(highlightY)) {
-    const cy = Math.max(-NOTE_Y_RANGE, Math.min(NOTE_Y_RANGE, highlightY));
-    const k = Math.max(0, Math.min(yDiv, Math.round(((cy + NOTE_Y_RANGE) / (2 * NOTE_Y_RANGE)) * yDiv)));
-    const y = -NOTE_Y_RANGE + (2 * NOTE_Y_RANGE * k) / yDiv;
+    const cy = Math.max(-GRID_HALF_Y, Math.min(GRID_HALF_Y, highlightY));
+    const k = Math.max(0, Math.min(yDiv, Math.round(((cy + GRID_HALF_Y) / (2 * GRID_HALF_Y)) * yDiv)));
+    const y = -GRID_HALF_Y + (2 * GRID_HALF_Y * k) / yDiv;
     const attr = handle.hiHGeo.getAttribute('position') as THREE.BufferAttribute;
-    attr.setXYZ(0, -NOTE_X_RANGE, y, 0);
-    attr.setXYZ(1, NOTE_X_RANGE, y, 0);
+    attr.setXYZ(0, -GRID_HALF_X, y, 0);
+    attr.setXYZ(1, GRID_HALF_X, y, 0);
     attr.needsUpdate = true;
     handle.hiH.visible = true;
   } else {

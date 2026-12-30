@@ -1,9 +1,8 @@
 import type { JudgementType } from '../types/game';
-import { NOTE_X_RANGE, NOTE_Y_RANGE } from '../types/game';
 import type { PreparedNote } from '../utils/chartRuntime';
-import { snapToGrid } from '../utils/editorGrid';
+import { snapToGrid, GRID_HALF_X, GRID_HALF_Y } from '../utils/editorGrid';
 import {
-  normalizePlaceBeat, roundCoord,
+  clampPlaneX, clampPlaneY, normalizePlaceBeat, roundCoord,
   resolveMultiHit, collectMultiDragUnits,
 } from '../utils/editorCoords';
 import { globalAudio } from '../audio/AudioManager';
@@ -145,10 +144,10 @@ export const useEditorGestures = (ctx: JudgeSystemContext, commitJudgement: Comm
           const at = ctx.pointerAtDepth(px, py, tp.planeZ);
           if (Number.isFinite(at.x) && Number.isFinite(at.y)) { sx = at.x; sy = at.y; }
         }
-        /* 夹取并吸附到「额外功能」里配置的放置网格（与 2D 的放置口径一致）。 */
+        /* 吸附到与时间平面同尺寸的放置网格，再夹回音符合法坐标范围。 */
         const grid = editorExtrasStore.getSnapshot();
-        const clampedX = roundCoord(snapToGrid(sx, NOTE_X_RANGE, grid.gridXDiv));
-        const clampedY = roundCoord(snapToGrid(sy, NOTE_Y_RANGE, grid.gridYDiv));
+        const clampedX = roundCoord(clampPlaneX(snapToGrid(sx, GRID_HALF_X, grid.gridXDiv)));
+        const clampedY = roundCoord(clampPlaneY(snapToGrid(sy, GRID_HALF_Y, grid.gridYDiv)));
         ctx.onPlaceEditorNoteRef.current?.(clampedX, clampedY, inPlane ? targetBeat : undefined);
       } else {
         ctx.onSelectEditorNoteRef.current?.(null);

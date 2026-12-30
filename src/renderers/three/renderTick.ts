@@ -1,7 +1,6 @@
 import type React from 'react';
 import * as THREE from 'three';
 import type { ChartData, JudgementType, NoteType, ResolvedEvent } from '../../types/game';
-import { NOTE_X_RANGE, NOTE_Y_RANGE } from '../../types/game';
 import { globalAudio } from '../../audio/AudioManager';
 import { getScrollDistance, secondsToBeatMultiBpm } from '../../utils/beatTime';
 import {
@@ -32,7 +31,7 @@ import { timePlaneStore } from '../../stores/timePlaneStore';
 import { beatGuideStore } from '../../stores/beatGuideStore';
 import { editorExtrasStore } from '../../stores/editorExtrasStore';
 import { liveDragStore } from '../../stores/liveDragStore';
-import { snapToGrid } from '../../utils/editorGrid';
+import { snapToGrid, GRID_HALF_X, GRID_HALF_Y } from '../../utils/editorGrid';
 import { updatePlacementGrid, type PlacementGridHandle } from './placementGrid';
 import {
   DEFAULT_HUD_FONT_PX,
@@ -483,8 +482,8 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
           const safeX = Number.isFinite(atNotePlane.x) ? atNotePlane.x : dragPointer.x;
           const safeY = Number.isFinite(atNotePlane.y) ? atNotePlane.y : dragPointer.y;
           const gridSnap = editorExtrasStore.getSnapshot();
-          const clampedX = roundCoord(clampPlaneX(snapToGrid(safeX, NOTE_X_RANGE, gridSnap.gridXDiv)));
-          const clampedY = roundCoord(clampPlaneY(snapToGrid(safeY, NOTE_Y_RANGE, gridSnap.gridYDiv)));
+          const clampedX = roundCoord(clampPlaneX(snapToGrid(safeX, GRID_HALF_X, gridSnap.gridXDiv)));
+          const clampedY = roundCoord(clampPlaneY(snapToGrid(safeY, GRID_HALF_Y, gridSnap.gridYDiv)));
           let dragOff = ZERO_OFF;
           if (dragHead) {
             const dragTree = layerTreeRef.current;
