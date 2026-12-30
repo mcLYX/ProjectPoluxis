@@ -163,7 +163,7 @@ export function updatePlacementGrid(
   if (handle.xDiv !== xDiv || handle.yDiv !== yDiv) {
     rebuildGridLines(handle, xDiv, yDiv);
   }
-  handle.group.position.set(0, 0, u.planeZ + 0.02);
+  handle.group.position.set(0, 0, u.planeZ);
   const opacity = Math.max(0, Math.min(1, u.opacity));
   handle.baseMat.opacity = opacity;
   handle.base.visible = opacity > 0.001;
