@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useMemo } from 'react';
 import * as THREE from 'three';
+import type { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { ChartData, ResolvedEvent, JudgementFeedback, SkinTextureSet } from '../types/game';
 import type { JudgeProjector, StoryboardPointerBridge } from '../types/storyboard';
@@ -27,6 +28,7 @@ import { useJudgeSystem } from '../hooks/useJudgeSystem';
 import { useNoteEffects } from '../hooks/useNoteEffects';
 import { useEditorGestures } from '../hooks/useEditorGestures';
 import { shouldDeselectOnRightClick } from '../utils/editorPointer';
+import type { PlacementGridHandle } from '../renderers/three/placementGrid';
 
 import { globalAudio } from '../audio/AudioManager';
 import {
@@ -279,6 +281,8 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   // ever exists — stale chains self-terminate instead of accumulating.
   const animIdRef = useRef(0);
   const pointersRef = useRef<Map<number, { x: number; y: number; down: boolean; active: boolean; type: string }>>(new Map());
+  /** 按下时处于时间平面「选择阶段」的指针：仅这些指针抬起时才会锁定平面。 */
+  const tpSelectPointersRef = useRef<Set<number>>(new Set());
   const dragPointerIdRef = useRef<number | null>(null);
   const pointerDownStartRef = useRef<{ x: number; y: number } | null>(null);
   const isDraggingRef = useRef(false);
@@ -439,8 +443,10 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   /** 时间平面选择模式：预览/已选平面的边缘线 + 半透明填充。 */
   const timePlaneEdgeRef = useRef<THREE.Line | null>(null);
   const timePlaneFillRef = useRef<THREE.Mesh | null>(null);
-  /** 选择阶段：所有合法候选平面的半透明线框（单个 LineSegments，无填充）。 */
-  const timePlaneCandidatesRef = useRef<THREE.LineSegments | null>(null);
+  /** 选择阶段：所有合法候选平面的半透明线框（单个 LineSegments2，无填充）。 */
+  const timePlaneCandidatesRef = useRef<LineSegments2 | null>(null);
+  /** 放置/拖动音符时的白色吸附网格。 */
+  const placementGridRef = useRef<PlacementGridHandle | null>(null);
   /** 选择阶段：该平面已有音符的临时高亮框（只是视觉提示，确认平面后消失）。 */
   const planeHintGizmosRef = useRef<THREE.Line[]>([]);
   /** 每帧缓存的图层滚动距离 / 单位换算：点击发生在 tick 之外，命中时也要能算 z。 */
@@ -815,7 +821,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       sceneRef, cameraRef, rendererRef, groupsRef, composerRef, bloomComposerRef, timingBarOverlayRef, onRegisterJudgeSinkRef,
       particleFieldRef, particleVelRef, particleSpriteRef, classicBgRef, stageBgControllerRef, ultraWallsRef, ultraLightPoolRef,
       shatterSystemsRef, selectionGizmoRef, beatPlaneFillRef, timePlaneEdgeRef, timePlaneFillRef,
-      timePlaneCandidatesRef, multiGizmosRef, planeHintGizmosRef,
+      timePlaneCandidatesRef, placementGridRef, multiGizmosRef, planeHintGizmosRef,
       antialiasRef, renderScaleRef, allowDynamicBackgroundRef, allowDynamicLightingRef,
       bgThemeRef, disableExtraContentRef, songIdRef,
       renderDistRef, containerRectRef, resizeRendererRef, viewportActiveRef, runningRef,
@@ -1208,6 +1214,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     dragFinalCommitRef, onMoveEditorNotesRef, onSelectEditorNoteRef,
     onMoveEditorNoteRef, selectionGizmoRef, speedPointsRef, beatPlaneFillRef,
     sizeScaleRef, multiGizmosRef, isMultiSelectRef, renderDistRef,
+    placementGridRef,
     maxSlideSpanRef, negativeStampRef, negativeCandRef, negativeCandSetRef,
     negativeFrameRef, lastWindowRef, autoPlayRef, judgedNotesRef, judgeCursorRef, pointerTimelineRef,
     slideMeshesRef, noteMeshesRef, slideStateRef, touchTrackRef, groupsRef,
@@ -1297,6 +1304,18 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
      * capture 时 pointerup 不会回到本容器，pointersRef 里的 down 会一直残留
      * （表现为「还按着，要再点一下才恢复」）。QC 分支已单独捕获，这里补全。 */
     host.setPointerCapture?.(e.pointerId);
+    /* 记录本次按下是否发生在时间平面「选择阶段」：放置阶段的点击可能因
+       「每次放置后重选时间」立刻把 beat 清空，不能让同一次 pointerup 又误锁平面。 */
+    {
+      const tpDown = timePlaneStore.getSnapshot();
+      if (
+        isEditorModeRef.current && tpDown.enabled &&
+        activeToolRef.current !== 'quick-create' &&
+        tpDown.beat === null
+      ) {
+        tpSelectPointersRef.current.add(e.pointerId);
+      }
+    }
     /* pointerId 透传给判定层：故事板的判定拦截（§3.7 v3）在 tap 判定入口收口，
        指针本身仍留在 pointersRef 里（故事板要靠它画反馈），过滤只发生在判定侧。 */
     handlePointerInteraction(p.x, p.y, e.pointerId, e.timeStamp);
@@ -1352,10 +1371,12 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       if (
         isEditorModeRef.current && tp.enabled &&
         activeToolRef.current !== 'quick-create' &&
-        tp.beat === null && tp.previewBeat !== null
+        tp.beat === null && tp.previewBeat !== null &&
+        tpSelectPointersRef.current.has(e.pointerId)
       ) {
         timePlaneStore.setBeat(tp.previewBeat);
       }
+      tpSelectPointersRef.current.delete(e.pointerId);
     }
     const inQC = isEditorModeRef.current && activeToolRef.current === 'quick-create';
     const track = inQC ? qcTracksRef.current.get(e.pointerId) : undefined;
@@ -1395,6 +1416,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   };
 
   pointerHandlersRef.current.cancel = (e: PointerEvent, host: HTMLElement) => {
+    tpSelectPointersRef.current.delete(e.pointerId);
     qcTracksRef.current.delete(e.pointerId);
     if (isPlayingRef.current && !isPausedRef.current && !isEditorModeRef.current) {
       const p = pointersRef.current.get(e.pointerId);
@@ -1421,6 +1443,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   };
 
   pointerHandlersRef.current.leave = (e: PointerEvent) => {
+    tpSelectPointersRef.current.delete(e.pointerId);
     /* 触摸/笔一律不靠 leave 收尾（防止多指触点间误判离开导致滑条断触）；
      * 鼠标只在「未按下」时清理悬停残留。 */
     if (e.pointerType !== 'mouse') return;

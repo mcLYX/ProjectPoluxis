@@ -1,6 +1,9 @@
 import type React from 'react';
 import * as THREE from 'three';
 import type { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import type { ChartData } from '../../types/game';
 import type { JudgeProjector, StoryboardPointerBridge } from '../../types/storyboard';
 import { JUDGE_Z, OUTLINE_BLOOM_LAYER } from '../../gameplayConstants';
@@ -20,6 +23,7 @@ import {
   fitCameraDistance,
 } from './canvasHelpers';
 import { PLANE_HALF_X, PLANE_HALF_Y, TIME_PLANE_MAX_STEPS, TP_RECT_EDGES } from './timePlane';
+import { createPlacementGrid, disposePlacementGrid, type PlacementGridHandle } from './placementGrid';
 import type { BgThemeId } from '../../stores/themeStore';
 import { createStageBgController } from './stageBg/StageBgController';
 import { resolveStageBgMode, type StageBgController } from './stageBg/types';
@@ -456,7 +460,8 @@ export interface SetupThreeSceneDeps {
   beatPlaneFillRef: React.MutableRefObject<THREE.Mesh | null>;
   timePlaneEdgeRef: React.MutableRefObject<THREE.Line | null>;
   timePlaneFillRef: React.MutableRefObject<THREE.Mesh | null>;
-  timePlaneCandidatesRef: React.MutableRefObject<THREE.LineSegments | null>;
+  timePlaneCandidatesRef: React.MutableRefObject<LineSegments2 | null>;
+  placementGridRef: React.MutableRefObject<PlacementGridHandle | null>;
   multiGizmosRef: React.MutableRefObject<THREE.Line[]>;
   planeHintGizmosRef: React.MutableRefObject<THREE.Line[]>;
 
@@ -514,6 +519,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     timePlaneEdgeRef,
     timePlaneFillRef,
     timePlaneCandidatesRef,
+    placementGridRef,
     multiGizmosRef,
     planeHintGizmosRef,
     antialiasRef,
@@ -756,29 +762,27 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
   groups.editor.add(timePlaneFill);
   timePlaneFillRef.current = timePlaneFill;
 
-  const candGeo = new THREE.BufferGeometry();
-  const candVerts = (TIME_PLANE_MAX_STEPS + 1) * TP_RECT_EDGES.length;
-  const candPosAttr = new THREE.BufferAttribute(new Float32Array(candVerts * 3), 3);
-  const candColAttr = new THREE.BufferAttribute(new Float32Array(candVerts * 3), 3);
-  candPosAttr.setUsage(THREE.DynamicDrawUsage);
-  candColAttr.setUsage(THREE.DynamicDrawUsage);
-  candGeo.setAttribute('position', candPosAttr);
-  candGeo.setAttribute('color', candColAttr);
-  candGeo.setDrawRange(0, 0);
-  const candidates = new THREE.LineSegments(
-    candGeo,
-    new THREE.LineBasicMaterial({
-      vertexColors: true,
-      transparent: true,
-      opacity: 0.22,
-      depthWrite: false,
-    }),
-  );
+  const candSegments = (TIME_PLANE_MAX_STEPS + 1) * (TP_RECT_EDGES.length / 2);
+  const candGeo = new LineSegmentsGeometry();
+  candGeo.setPositions(new Float32Array(candSegments * 6));
+  candGeo.setColors(new Float32Array(candSegments * 6));
+  candGeo.instanceCount = 0;
+  const candMat = new LineMaterial({
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.22,
+    depthWrite: false,
+    linewidth: 2,
+    resolution: new THREE.Vector2(w, h),
+  });
+  const candidates = new LineSegments2(candGeo, candMat);
   candidates.visible = false;
   candidates.renderOrder = 9;
   candidates.frustumCulled = false;
   groups.editor.add(candidates);
   timePlaneCandidatesRef.current = candidates;
+
+  placementGridRef.current = createPlacementGrid(groups.editor);
 
   const multiMat = new THREE.LineBasicMaterial({
     color: 0xffd700,
@@ -971,6 +975,7 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     if (classicBgRef.current) {
       classicBgRef.current.uResolution.set(ww, hh);
     }
+    candMat.resolution.set(ww, hh);
     if (composerRef.current) composerRef.current.setSize(ww, hh);
     if (bloomComposerRef.current) {
       const bc = bloomComposerRef.current;
@@ -1111,6 +1116,8 @@ export function setupThreeScene(deps: SetupThreeSceneDeps): () => void {
     renderer.dispose();
     renderer.forceContextLoss();
     scene.clear();
+    disposePlacementGrid(placementGridRef.current);
+    placementGridRef.current = null;
     disposeSceneGroups(groups);
     if (beatPlaneFillRef.current) {
       beatPlaneFillRef.current.geometry.dispose();

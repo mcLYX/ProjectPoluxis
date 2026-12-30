@@ -44,6 +44,27 @@ export function TimePlaneToggle() {
   );
 }
 
+export function TimePlaneResetToggle() {
+  const { t } = useI18n();
+  const tp = useTimePlane();
+  return (
+    <div>
+      <label
+        className="flex items-center gap-1.5 text-[11px] text-white/70 cursor-pointer pt-1"
+        title={t('editor.timePlaneResetHint')}
+      >
+        <input
+          type="checkbox"
+          checked={tp.resetAfterPlace}
+          onChange={() => timePlaneStore.setResetAfterPlace(!tp.resetAfterPlace)}
+          className="accent-cyan-400"
+        />
+        {t('editor.timePlaneResetAfterPlace')}
+      </label>
+    </div>
+  );
+}
+
 export function TimePlaneOverlay() {
   const { t } = useI18n();
   const tp = useTimePlane();

@@ -29,7 +29,10 @@ import { noteAnchorStore } from '../../stores/noteAnchorStore';
 import { playheadStore } from '../../stores/playheadStore';
 import { timePlaneStore } from '../../stores/timePlaneStore';
 import { beatGuideStore } from '../../stores/beatGuideStore';
+import { editorExtrasStore } from '../../stores/editorExtrasStore';
 import { liveDragStore } from '../../stores/liveDragStore';
+import { snapToGrid, GRID_HALF_X, GRID_HALF_Y } from '../../utils/editorGrid';
+import { updatePlacementGrid, type PlacementGridHandle } from './placementGrid';
 import {
   DEFAULT_HUD_FONT_PX,
   DRAG_START_THRESHOLD,
@@ -113,6 +116,7 @@ export interface CreateRenderTickDeps {
   >;
   selectionGizmoRef: React.MutableRefObject<THREE.Line | null>;
   speedPointsRef: React.MutableRefObject<Parameters<typeof getScrollDistance>[1]>;
+  placementGridRef: React.MutableRefObject<PlacementGridHandle | null>;
   beatPlaneFillRef: React.MutableRefObject<THREE.Mesh | null>;
   sizeScaleRef: React.MutableRefObject<number>;
   multiGizmosRef: React.MutableRefObject<THREE.Line[]>;
@@ -245,6 +249,7 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
     onMoveEditorNoteRef,
     selectionGizmoRef,
     speedPointsRef,
+    placementGridRef,
     beatPlaneFillRef,
     sizeScaleRef,
     multiGizmosRef,
@@ -476,8 +481,9 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
             : { x: dragPointer.x, y: dragPointer.y };
           const safeX = Number.isFinite(atNotePlane.x) ? atNotePlane.x : dragPointer.x;
           const safeY = Number.isFinite(atNotePlane.y) ? atNotePlane.y : dragPointer.y;
-          const clampedX = roundCoord(clampPlaneX(safeX));
-          const clampedY = roundCoord(clampPlaneY(safeY));
+          const gridSnap = editorExtrasStore.getSnapshot();
+          const clampedX = roundCoord(clampPlaneX(snapToGrid(safeX, GRID_HALF_X, gridSnap.gridXDiv)));
+          const clampedY = roundCoord(clampPlaneY(snapToGrid(safeY, GRID_HALF_Y, gridSnap.gridYDiv)));
           let dragOff = ZERO_OFF;
           if (dragHead) {
             const dragTree = layerTreeRef.current;
@@ -663,6 +669,61 @@ export function createRenderTick(deps: CreateRenderTickDeps): () => void {
       }
     }
     for (; mi < multiGizmos.length; mi++) multiGizmos[mi].visible = false;
+
+    // 放置网格：放置工具 / 快速制谱 / 拖动音符时显示在判定面或已选时间平面上。
+    {
+      const extras = editorExtrasStore.getSnapshot();
+      const tool = activeToolRef.current;
+      const placingTool = tool === 'place-tap' || tool === 'place-touch' || tool === 'place-slide';
+      const quickPlacing = tool === 'quick-create';
+      const draggingNow = isDraggingRef.current;
+      const tpGrid = timePlaneStore.getSnapshot();
+      const placingOnPlane = placingTool && (!tpGrid.enabled || tpGrid.beat !== null);
+      const gridVisible =
+        isEditorModeRef.current && (quickPlacing || draggingNow || placingOnPlane);
+      let gridPlaneZ = JUDGE_Z;
+      let highlightX: number | null = null;
+      let highlightY: number | null = null;
+      if (gridVisible) {
+        if (placingOnPlane && tpGrid.enabled && tpGrid.beat !== null) {
+          gridPlaneZ = tpGrid.planeZ;
+        }
+        if (draggingNow && Number.isFinite(dragLiveXRef.current) && Number.isFinite(dragLiveYRef.current)) {
+          highlightX = dragLiveXRef.current;
+          highlightY = dragLiveYRef.current;
+        } else {
+          let ptr: { x: number; y: number } | null = null;
+          for (const p of pointersRef.current.values()) {
+            if (p.active || p.down) {
+              ptr = p;
+              break;
+            }
+          }
+          if (ptr) {
+            let hx = ptr.x;
+            let hy = ptr.y;
+            if (placingOnPlane && tpGrid.enabled && tpGrid.beat !== null) {
+              const at = pointerAtDepth(ptr.x, ptr.y, tpGrid.planeZ);
+              if (Number.isFinite(at.x) && Number.isFinite(at.y)) {
+                hx = at.x;
+                hy = at.y;
+              }
+            }
+            highlightX = hx;
+            highlightY = hy;
+          }
+        }
+      }
+      updatePlacementGrid(placementGridRef.current, {
+        visible: gridVisible,
+        planeZ: gridPlaneZ,
+        opacity: extras.gridOpacity,
+        xDiv: extras.gridXDiv,
+        yDiv: extras.gridYDiv,
+        highlightX,
+        highlightY,
+      });
+    }
 
     const spawnLimit = -renderDistRef.current;
     const vScale = sizeScaleRef.current;

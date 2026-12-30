@@ -16,7 +16,7 @@ import { clampFloatingPos } from '../utils/chartHistory';
  */
 
 export type EditorSectionKey =
-  | 'view' | 'tools' | 'brainwave' | 'playtest' | 'layers' | 'events' | 'rules'
+  | 'view' | 'tools' | 'extraFunction' | 'brainwave' | 'playtest' | 'layers' | 'events' | 'rules'
   | 'metadata' | 'timing' | 'batch' | 'importExport' | 'extraContent' | 'history';
 
 export interface FloatingPos { x: number; y: number }

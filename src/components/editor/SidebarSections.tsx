@@ -27,7 +27,7 @@ import { SafeTextArea, SafeTextInput } from '../SafeTextInput';
 import type { BatchSelection, EditorTool } from './types';
 import { LiveBeat, LiveBeatGate, NumField, ColorField } from './EditorControls';
 import { EventRow } from './EventRow';
-import { BeatGuideToggle, TimePlaneToggle } from './TimePlaneWidgets';
+import { BeatGuideToggle, TimePlaneToggle, TimePlaneResetToggle } from './TimePlaneWidgets';
 import type { CheckIssue, OffsetIssue } from './chartIntegrity';
 
 export const ViewSectionBody: React.FC<{
@@ -113,6 +113,7 @@ export const ViewSectionBody: React.FC<{
           </div>
           <BeatGuideToggle />
           <TimePlaneToggle />
+          <TimePlaneResetToggle />
         </div>
       )}
 

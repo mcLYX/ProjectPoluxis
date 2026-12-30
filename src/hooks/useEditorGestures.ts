@@ -1,5 +1,6 @@
 import type { JudgementType } from '../types/game';
 import type { PreparedNote } from '../utils/chartRuntime';
+import { snapToGrid, GRID_HALF_X, GRID_HALF_Y } from '../utils/editorGrid';
 import {
   clampPlaneX, clampPlaneY, normalizePlaceBeat, roundCoord,
   resolveMultiHit, collectMultiDragUnits,
@@ -9,6 +10,7 @@ import { applyJudgeOffset } from '../stores/judgeOffsetStore';
 import { playheadStore } from '../stores/playheadStore';
 import { selectionStore } from '../stores/selectionStore';
 import { timePlaneStore } from '../stores/timePlaneStore';
+import { editorExtrasStore } from '../stores/editorExtrasStore';
 // tap 命中检索 + 选中（方案二重叠合并）已下沉 shared/tapJudge，环境面在此注入。
 import { judgeTapCore, tapJudgeDeps } from '../systems/tapJudge';
 import { eventToChartTime, isStaleInputEventTimeStamp } from '../shared/inputTimeline';
@@ -142,10 +144,15 @@ export const useEditorGestures = (ctx: JudgeSystemContext, commitJudgement: Comm
           const at = ctx.pointerAtDepth(px, py, tp.planeZ);
           if (Number.isFinite(at.x) && Number.isFinite(at.y)) { sx = at.x; sy = at.y; }
         }
-        /* 夹取后只抹浮点噪声（不再量化到 0.1），与 2D 的放置口径一致。 */
-        const clampedX = roundCoord(clampPlaneX(sx));
-        const clampedY = roundCoord(clampPlaneY(sy));
+        /* 吸附到与时间平面同尺寸的放置网格，再夹回音符合法坐标范围。 */
+        const grid = editorExtrasStore.getSnapshot();
+        const clampedX = roundCoord(clampPlaneX(snapToGrid(sx, GRID_HALF_X, grid.gridXDiv)));
+        const clampedY = roundCoord(clampPlaneY(snapToGrid(sy, GRID_HALF_Y, grid.gridYDiv)));
         ctx.onPlaceEditorNoteRef.current?.(clampedX, clampedY, inPlane ? targetBeat : undefined);
+        // 旧版两阶段放置：每放置一个音符后清除已选时间平面，下一次放置需重新选时间。
+        if (tp.enabled && tp.resetAfterPlace) {
+          timePlaneStore.setBeat(null);
+        }
       } else {
         ctx.onSelectEditorNoteRef.current?.(null);
       }
