@@ -281,6 +281,8 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   // ever exists — stale chains self-terminate instead of accumulating.
   const animIdRef = useRef(0);
   const pointersRef = useRef<Map<number, { x: number; y: number; down: boolean; active: boolean; type: string }>>(new Map());
+  /** 按下时处于时间平面「选择阶段」的指针：仅这些指针抬起时才会锁定平面。 */
+  const tpSelectPointersRef = useRef<Set<number>>(new Set());
   const dragPointerIdRef = useRef<number | null>(null);
   const pointerDownStartRef = useRef<{ x: number; y: number } | null>(null);
   const isDraggingRef = useRef(false);
@@ -1302,6 +1304,18 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
      * capture 时 pointerup 不会回到本容器，pointersRef 里的 down 会一直残留
      * （表现为「还按着，要再点一下才恢复」）。QC 分支已单独捕获，这里补全。 */
     host.setPointerCapture?.(e.pointerId);
+    /* 记录本次按下是否发生在时间平面「选择阶段」：放置阶段的点击可能因
+       「每次放置后重选时间」立刻把 beat 清空，不能让同一次 pointerup 又误锁平面。 */
+    {
+      const tpDown = timePlaneStore.getSnapshot();
+      if (
+        isEditorModeRef.current && tpDown.enabled &&
+        activeToolRef.current !== 'quick-create' &&
+        tpDown.beat === null
+      ) {
+        tpSelectPointersRef.current.add(e.pointerId);
+      }
+    }
     /* pointerId 透传给判定层：故事板的判定拦截（§3.7 v3）在 tap 判定入口收口，
        指针本身仍留在 pointersRef 里（故事板要靠它画反馈），过滤只发生在判定侧。 */
     handlePointerInteraction(p.x, p.y, e.pointerId, e.timeStamp);
@@ -1357,10 +1371,12 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       if (
         isEditorModeRef.current && tp.enabled &&
         activeToolRef.current !== 'quick-create' &&
-        tp.beat === null && tp.previewBeat !== null
+        tp.beat === null && tp.previewBeat !== null &&
+        tpSelectPointersRef.current.has(e.pointerId)
       ) {
         timePlaneStore.setBeat(tp.previewBeat);
       }
+      tpSelectPointersRef.current.delete(e.pointerId);
     }
     const inQC = isEditorModeRef.current && activeToolRef.current === 'quick-create';
     const track = inQC ? qcTracksRef.current.get(e.pointerId) : undefined;
@@ -1400,6 +1416,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   };
 
   pointerHandlersRef.current.cancel = (e: PointerEvent, host: HTMLElement) => {
+    tpSelectPointersRef.current.delete(e.pointerId);
     qcTracksRef.current.delete(e.pointerId);
     if (isPlayingRef.current && !isPausedRef.current && !isEditorModeRef.current) {
       const p = pointersRef.current.get(e.pointerId);
@@ -1426,6 +1443,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   };
 
   pointerHandlersRef.current.leave = (e: PointerEvent) => {
+    tpSelectPointersRef.current.delete(e.pointerId);
     /* 触摸/笔一律不靠 leave 收尾（防止多指触点间误判离开导致滑条断触）；
      * 鼠标只在「未按下」时清理悬停残留。 */
     if (e.pointerType !== 'mouse') return;

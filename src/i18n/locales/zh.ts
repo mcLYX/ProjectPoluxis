@@ -77,6 +77,8 @@ export const zh: Record<string, string> = {
   'editor.timePlaneMode': '时间平面选择模式',
   'editor.timePlaneClear': '取消放置平面',
   'editor.timePlaneHint': '在视口点击选择未来时间平面，放置将落到该平面',
+  'editor.timePlaneResetAfterPlace': '每次放置后重选时间',
+  'editor.timePlaneResetHint': '启用时间平面选择模式后生效：每放置一个音符自动清除已选平面，下一次放置需重新选择时间',
   'editor.beatGuide': '节拍辅助线',
   'editor.beatGuideHint': '按当前吸附档位常驻显示节拍平面线框',
   'editor.extraFunction': '额外功能',

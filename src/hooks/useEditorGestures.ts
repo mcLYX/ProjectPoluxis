@@ -149,6 +149,10 @@ export const useEditorGestures = (ctx: JudgeSystemContext, commitJudgement: Comm
         const clampedX = roundCoord(clampPlaneX(snapToGrid(sx, GRID_HALF_X, grid.gridXDiv)));
         const clampedY = roundCoord(clampPlaneY(snapToGrid(sy, GRID_HALF_Y, grid.gridYDiv)));
         ctx.onPlaceEditorNoteRef.current?.(clampedX, clampedY, inPlane ? targetBeat : undefined);
+        // 旧版两阶段放置：每放置一个音符后清除已选时间平面，下一次放置需重新选时间。
+        if (tp.enabled && tp.resetAfterPlace) {
+          timePlaneStore.setBeat(null);
+        }
       } else {
         ctx.onSelectEditorNoteRef.current?.(null);
       }

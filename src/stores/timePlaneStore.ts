@@ -24,6 +24,11 @@ import { useSyncExternalStore } from 'react';
 export interface TimePlaneState {
   /** 工具栏勾选：启用后放置工具需要先选定一个未来时间平面。 */
   enabled: boolean;
+  /**
+   * 每次放置一个音符后自动清除已选平面（回到选择阶段），
+   * 即旧版「两阶段放置」：每个音符都要先选时间、再选位置。
+   */
+  resetAfterPlace: boolean;
   /** 已选定的放置平面拍数；`null` = 仍在选择阶段。 */
   beat: number | null;
   /** 当前激活平面（已选或预览）的世界 z 深度：放置时把指针 xy 重映射到此平面。 */
@@ -53,6 +58,7 @@ export interface TimePlanePreview {
 
 const INITIAL: TimePlaneState = {
   enabled: false,
+  resetAfterPlace: false,
   beat: null,
   planeZ: 0,
   previewBeat: null,
@@ -111,6 +117,13 @@ export const timePlaneStore = {
   setBeat(next: number | null): void {
     if (state.beat === next) return;
     state = { ...state, beat: next };
+    emit();
+  },
+
+  /** 切换「每次放置后重选时间」选项。 */
+  setResetAfterPlace(next: boolean): void {
+    if (state.resetAfterPlace === next) return;
+    state = { ...state, resetAfterPlace: next };
     emit();
   },
 

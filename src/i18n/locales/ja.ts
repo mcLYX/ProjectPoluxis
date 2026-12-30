@@ -77,6 +77,8 @@ export const ja: Record<string, string> = {
   'editor.timePlaneMode': '時間平面選択モード',
   'editor.timePlaneClear': '配置平面を解除',
   'editor.timePlaneHint': 'ビューポートをクリックして未来の時間平面を選択（配置はその平面に落ちる）',
+  'editor.timePlaneResetAfterPlace': '配置ごとに時間を再選択',
+  'editor.timePlaneResetHint': '時間平面選択モードと併用：ノーツを1つ配置するたびに選択中の平面を解除し、次の配置では時間を選び直します',
   'editor.beatGuide': '拍ガイド線',
   'editor.beatGuideHint': '現在のスナップ間隔で拍平面の枠を常時表示',
   'editor.extraFunction': '追加機能',

@@ -77,6 +77,8 @@ export const en: Record<string, string> = {
   'editor.timePlaneMode': 'Time Plane Placement',
   'editor.timePlaneClear': 'Clear placement plane',
   'editor.timePlaneHint': 'Click the viewport to pick a future time plane; placements land on it',
+  'editor.timePlaneResetAfterPlace': 'Reselect time after each placement',
+  'editor.timePlaneResetHint': 'Works with time plane placement: clear the selected plane after each placed note so the next placement requires picking time again',
   'editor.beatGuide': 'Beat Guide Lines',
   'editor.beatGuideHint': 'Always show beat-plane outlines at the current snap',
   'editor.extraFunction': 'Extra Features',
