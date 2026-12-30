@@ -662,3 +662,47 @@ export function saveEditorDsl(dsl: string): void {
     /* localStorage 不可用时静默忽略 */
   }
 }
+
+/**
+ * 把一段 DSL 编译成「beat → 颜色」的求值函数（供编辑器节拍线染色使用）。
+ * 与 `applyDslToNote` 语义一致：只取规则中的 `color` 赋值动作，条件为真时
+ * 后写覆盖先写；规则逐条编译一次，之后按 beat 高效求值。返回 undefined
+ * 表示该拍不命中任何规则（调用方通常跳过该拍、不绘制）。
+ */
+export function compileDslColorFn(dsl: string): (beat: number) => string | undefined {
+  const rules: Array<{ cond: DslNode; color: DslNode }> = [];
+  for (const line of dsl.split('\n')) {
+    if (isCommentOrBlank(line)) continue;
+    try {
+      const rule = compileLine(line);
+      if (!rule) continue;
+      const colorAction = rule.actions.find((a) => a.name === 'color');
+      if (colorAction) rules.push({ cond: rule.cond, color: colorAction.node });
+    } catch {
+      // 非法行跳过（与 applyDslToNote / lintDsl 一致的容错策略）
+    }
+  }
+  return (beat: number): string | undefined => {
+    const ctx: Ctx = {
+      beat,
+      x: 0,
+      y: 0,
+      type: 'tap' as NoteType,
+      color: undefined,
+      angle: undefined,
+      easing: undefined,
+    };
+    let color: string | undefined;
+    for (const r of rules) {
+      try {
+        if (toBool(evalNode(r.cond, ctx))) {
+          color = String(evalNode(r.color, ctx));
+          ctx.color = color;
+        }
+      } catch {
+        // 求值出错的行静默跳过，不影响其它规则
+      }
+    }
+    return color;
+  };
+}

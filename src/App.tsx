@@ -25,6 +25,7 @@ import { submitScore, clearHighScore, getScoreKey, calcBadgeFromStats } from './
 import { globalAudio } from './audio/AudioManager';
 import { useI18n } from './i18n';
 import { applyDslToNote, loadEditorDsl, saveEditorDsl } from './utils/editorRules';
+import { deleteSelectedNotes } from './utils/chartEdit';
 import {
   Play,
   Pause,
@@ -239,7 +240,13 @@ export function App() {
   const [snapSubdivision, setSnapSubdivision] = useState<number>(0.25);
   const [editorPreviewPlaying, setEditorPreviewPlaying] = useState(false);
   const [editorPlaybackRate, setEditorPlaybackRate] = useState<number>(1);
-  const [editorVlineCount, setEditorVlineCount] = useState<number>(13);
+  const [editorHitSound, setEditorHitSound] = useState(true);
+  const [editorShowBeatLines, setEditorShowBeatLines] = useState(true);
+  const [editorBeatLineOpacity, setEditorBeatLineOpacity] = useState(0.55);
+  const [editorBeatLineWidth, setEditorBeatLineWidth] = useState(2);
+  const [editorGridOpacity, setEditorGridOpacity] = useState(0.28);
+  const [editorGridXDiv, setEditorGridXDiv] = useState(16);
+  const [editorGridYDiv, setEditorGridYDiv] = useState(10);
   const [editorPxPerBeat, setEditorPxPerBeat] = useState<number>(100);
   const [editorViewMode, setEditorViewMode] = useState<'3d' | '2d'>('3d');
   const [isPlayTestMode, setIsPlayTestMode] = useState(false);
@@ -668,6 +675,7 @@ export function App() {
     setEditorTarget(null);
     customAudioFileRef.current = null;
     currentAudioRefRef.current = null;
+    setHasCustomAudio(false);
     setGameState('editor');
   }, []);
 
@@ -690,21 +698,23 @@ export function App() {
   };
 
   // 加载编辑器对应的音乐：本地（idb://）读取 blob 生成临时 URL，其余按 URL 加载。
-  const loadEditorAudio = async (audio?: string) => {
-    if (!audio) return;
+  const loadEditorAudio = async (audio?: string): Promise<boolean> => {
+    if (!audio) return false;
     try {
       if (audio.startsWith('idb://')) {
         const blob = await getFile(audio.slice('idb://'.length));
-        if (blob) {
-          const url = URL.createObjectURL(blob);
-          await globalAudio.loadAudioURL(url);
-          return;
-        }
+        if (!blob) return false;
+        const url = URL.createObjectURL(blob);
+        await globalAudio.loadAudioURL(url);
+        return true;
       }
       const url = resolveBeatmapUrl(audio);
-      if (url) await globalAudio.loadAudioURL(url);
+      if (!url) return false;
+      await globalAudio.loadAudioURL(url);
+      return true;
     } catch (e) {
       console.error('加载编辑器音频失败', e);
+      return false;
     }
   };
 
@@ -741,15 +751,14 @@ export function App() {
       chart = buildLaunchChart(info, false);
     }
 
-    // 加载对应音乐，使编辑器可预览/播放（内置/在线走 URL，本地走 idb://）。
-    await loadEditorAudio(info.audio);
+    const audioLoaded = await loadEditorAudio(info.audio);
 
-    // 记录当前音频引用（URL 或 idb://），保存至 Editor 专辑时若用户未重新上传则沿用。
     currentAudioRefRef.current = info.audio ?? null;
     customAudioFileRef.current = null;
-    // 切换谱面时重置“自定义音频”标记，避免上一首曲目的音频（hasCustomAudio 仍为真）
-    // 遗留到当前合成器曲目，导致误播旧音频。
-    setHasCustomAudio(false);
+    if (!audioLoaded) {
+      globalAudio.setSynthesizedTrack(chart.metadata.bpm);
+    }
+    setHasCustomAudio(audioLoaded);
 
     setEditorTarget(info);
     setCurrentChart(chart);
@@ -1112,6 +1121,33 @@ export function App() {
     handleSeekBeat(curBeat + deltaBeats);
   }, [gameState, gameTime, currentChart, snapSubdivision, handleSeekBeat]);
 
+  const handleDeleteSelectedNote = useCallback(() => {
+    const ids = selectedNoteIdsRef.current;
+    if (ids.length === 0) return;
+    setCurrentChart((prev) => ({ ...prev, notes: deleteSelectedNotes(prev, ids) }));
+    setSelectedNoteId(null);
+    setSelectedNoteIds([]);
+  }, []);
+
+  const handleEditorTogglePlayRef = useRef(handleEditorTogglePlay);
+  handleEditorTogglePlayRef.current = handleEditorTogglePlay;
+  const handleDeleteSelectedNoteRef = useRef(handleDeleteSelectedNote);
+  handleDeleteSelectedNoteRef.current = handleDeleteSelectedNote;
+  const handleSaveChartToLocalRef = useRef(handleSaveChartToLocal);
+  handleSaveChartToLocalRef.current = handleSaveChartToLocal;
+
+  useEffect(() => {
+    if (gameState !== 'editor') return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
+        e.preventDefault();
+        void handleSaveChartToLocalRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [gameState]);
+
   // 编辑器放置工具快捷键：q=tap, w=touch, e=slide, r=select(移动)
   useEffect(() => {
     if (gameState !== 'editor') return;
@@ -1119,6 +1155,18 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
+
+      if (e.code === 'Space' || e.key === ' ') {
+        e.preventDefault();
+        handleEditorTogglePlayRef.current();
+        return;
+      }
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        handleDeleteSelectedNoteRef.current();
+        return;
+      }
 
       // Ctrl 临时多选：按住 Control 时进入多选，松开恢复。
       // 无条件 set 以规避 effect 闭包中 ctrlHeld 的过期值（React 对相同值会跳过重渲染）。
@@ -1684,6 +1732,14 @@ export function App() {
           defaultSkinOuterColor={defaultSkinOuterColor}
           defaultSkinOuterAlpha={defaultSkinOuterAlpha}
           defaultSkinJudgeWidth={defaultSkinJudgeWidth}
+          editorShowBeatLines={editorShowBeatLines}
+          editorBeatLineOpacity={editorBeatLineOpacity}
+          editorBeatLineWidth={editorBeatLineWidth}
+          editorGridOpacity={editorGridOpacity}
+          editorGridXDiv={editorGridXDiv}
+          editorGridYDiv={editorGridYDiv}
+          editorHitSoundEnabled={editorHitSound}
+          onDeleteSelectedNote={handleDeleteSelectedNote}
         />
         </Suspense>
       </div>
@@ -1702,7 +1758,7 @@ export function App() {
             isMultiSelect={effectiveMultiSelect}
             selectedNoteIds={selectedNoteIds}
             marqueeMode={marqueeMode}
-            vlineCount={editorVlineCount}
+            vlineCount={editorGridXDiv + 1}
             pxPerBeat={editorPxPerBeat}
             onPlaceNote={(x, y, beat) => handlePlaceEditorNote(x, y, beat)}
             onMoveNote={(id, x, y, beat) => handleMoveEditorNote(id, x, y, beat)}
@@ -1772,8 +1828,6 @@ export function App() {
           onSetMarqueeMode={(m) => setMarqueeMode(m)}
           onMoveEditorNotes={handleMoveEditorNotes}
           onSetSnapSubdivision={(snap) => setSnapSubdivision(snap)}
-          vlineCount={editorVlineCount}
-          onSetVlineCount={(n) => setEditorVlineCount(n)}
           pxPerBeat={editorPxPerBeat}
           onSetPxPerBeat={(n) => setEditorPxPerBeat(n)}
           playbackRate={editorPlaybackRate}
@@ -1797,6 +1851,20 @@ export function App() {
           onApplyQuickCreateDelta={handleApplyQuickCreateDelta}
           editorDsl={editorDsl}
           onEditorDslChange={(dsl: string) => { setEditorDsl(dsl); saveEditorDsl(dsl); }}
+          hitSoundEnabled={editorHitSound}
+          onSetHitSoundEnabled={setEditorHitSound}
+          showBeatLines={editorShowBeatLines}
+          onSetShowBeatLines={setEditorShowBeatLines}
+          beatLineOpacity={editorBeatLineOpacity}
+          onSetBeatLineOpacity={setEditorBeatLineOpacity}
+          beatLineWidth={editorBeatLineWidth}
+          onSetBeatLineWidth={setEditorBeatLineWidth}
+          gridOpacity={editorGridOpacity}
+          onSetGridOpacity={setEditorGridOpacity}
+          gridXDiv={editorGridXDiv}
+          onSetGridXDiv={setEditorGridXDiv}
+          gridYDiv={editorGridYDiv}
+          onSetGridYDiv={setEditorGridYDiv}
         />
         </Suspense>
       )}

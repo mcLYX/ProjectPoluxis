@@ -2,9 +2,14 @@ import React, { useEffect, useRef, useMemo, useState } from 'react';
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { Line2 } from 'three/addons/lines/Line2.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { ChartData, ResolvedNote, ResolvedEvent, JudgementFeedback, NoteType, QualityMode, EasingType, SkinTextureSet, NOTE_X_RANGE, NOTE_Y_RANGE } from '../types/game';
 import { evaluateJudgement } from '../utils/scoring';
-import { resolveChart, resolveEvents, extractSpeedPoints, getScrollDistance, secondsToBeatMultiBpm } from '../utils/beatTime';
+import { resolveChart, resolveEvents, extractSpeedPoints, getScrollDistance, secondsToBeatMultiBpm, beatToSecondsMultiBpm, getMaxBeat } from '../utils/beatTime';
+import { compileDslColorFn } from '../utils/editorRules';
+import { snapToGrid } from '../utils/editorGrid';
 import { EASING_FNS } from '../utils/easing';
 import { WORLD_UNITS_PER_SECOND, withinHitWindow } from '../systems/judge';
 import { expandRing, type RingPt } from '../systems/geometry';
@@ -82,6 +87,14 @@ interface GameCanvasProps {
   defaultSkinOuterColor?: string;
   defaultSkinOuterAlpha?: number;
   defaultSkinJudgeWidth?: number;
+  editorShowBeatLines?: boolean;
+  editorBeatLineOpacity?: number;
+  editorBeatLineWidth?: number;
+  editorGridOpacity?: number;
+  editorGridXDiv?: number;
+  editorGridYDiv?: number;
+  editorHitSoundEnabled?: boolean;
+  onDeleteSelectedNote?: () => void;
 }
 
 // 共享游戏常数（TAP_SIZE/SLIDE_HALF/BLOOM_LAYER/JUDGE_Z/判定窗口/ring 外观等）
@@ -90,6 +103,28 @@ interface GameCanvasProps {
 const SLIDE_PIPE_HALF = SLIDE_HALF * 0.82;
 const TOUCH_HIT_HALF = 1.0;
 const SLIDE_RED = '#ff0000';
+
+const BEAT_LINE_HALF_X = NOTE_X_RANGE;
+const BEAT_LINE_HALF_Y = NOTE_Y_RANGE;
+const BEAT_LINE_POOL = 180;
+const BEAT_LINE_STEP_MIN = 1 / 16;
+const BEAT_LINE_STEP_MAX = 1;
+const BEAT_LINE_DSL = `beat % 0.125 == 0 : color = "#00ff00"
+near(fract(beat * 6), 0, 0.01) || near(fract(beat * 6), 1, 0.01) : color = "#ff7fff"
+beat % 0.25 == 0 : color = "#ffff00"
+near(fract(beat * 3), 0, 0.01) || near(fract(beat * 3), 1, 0.01) : color = "#ff00ff"
+beat % 0.5 == 0 : color = "#00ffff"
+beat % 1 == 0 : color = "#ff3f3f"`;
+
+function snapToFraction(step: number): { p: number; q: number } {
+  if (!isFinite(step) || step <= 0) return { p: 1, q: 1 };
+  if (Math.abs(step - 1) < 1e-9) return { p: 1, q: 1 };
+  for (let q = 2; q <= 100; q++) {
+    const p = step * q;
+    if (Math.abs(p - Math.round(p)) < 1e-6) return { p: Math.round(p), q };
+  }
+  return { p: step, q: 1 };
+}
 
 const CAMERA_VFOV = 52;
 // --- 渲染 / HUD 调参常量（P2-2：消除魔法数字）---
@@ -595,6 +630,14 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   defaultSkinOuterColor = '#22d3ee',
   defaultSkinOuterAlpha = 1,
   defaultSkinJudgeWidth = 0.05,
+  editorShowBeatLines = true,
+  editorBeatLineOpacity = 0.55,
+  editorBeatLineWidth = 2,
+  editorGridOpacity = 0.28,
+  editorGridXDiv = 16,
+  editorGridYDiv = 10,
+  editorHitSoundEnabled = true,
+  onDeleteSelectedNote,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   // Renders only while the viewport is active (see viewportActive prop). Kept in
@@ -818,6 +861,21 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   const onPlaceEditorNoteRef = useRef(onPlaceEditorNote);
   const onJudgementRef = useRef(onJudgement);
   const onSongEndRef = useRef(onSongEnd);
+  const onDeleteSelectedNoteRef = useRef(onDeleteSelectedNote);
+
+  const editorShowBeatLinesRef = useRef(editorShowBeatLines);
+  const editorHitSoundEnabledRef = useRef(editorHitSoundEnabled);
+  const editorBeatLineOpacityRef = useRef(editorBeatLineOpacity);
+  const editorBeatLineWidthRef = useRef(editorBeatLineWidth);
+  const editorGridOpacityRef = useRef(editorGridOpacity);
+  const editorGridXDivRef = useRef(editorGridXDiv);
+  const editorGridYDivRef = useRef(editorGridYDiv);
+  const beatLineDataRef = useRef<Array<{ scrollDist: number; colorHex: number }>>([]);
+  const beatLinePoolRef = useRef<Line2[]>([]);
+  const beatLinesGroupRef = useRef<THREE.Group | null>(null);
+  const gridGroupRef = useRef<THREE.Group | null>(null);
+  const gridLinesRef = useRef<{ v: THREE.LineSegments[]; h: THREE.LineSegments[] }>({ v: [], h: [] });
+  const gridHighlightRef = useRef<{ v: number | null; h: number | null; base: number }>({ v: null, h: null, base: -1 });
 
   // R4-3：批量同步纯 prop→ref 镜像（带副作用的 skinTextures/defaultSkin/effectToggles 仍保留独立 effect）。
   usePropRefs(
@@ -827,6 +885,8 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       allowDynamicLighting, allowHitEffects, autoPlay, isEditorMode, activeEditorTool, snapSubdivision,
       selectedNoteId, chart, speedPoints,
       onSelectEditorNote, onMoveEditorNote, onPlaceEditorNote, onApplyQuickCreateDelta, onJudgement, onSongEnd,
+      editorShowBeatLines, editorBeatLineOpacity, editorBeatLineWidth, editorGridOpacity, editorGridXDiv, editorGridYDiv,
+      editorHitSoundEnabled, onDeleteSelectedNote,
     },
     {
       isPlaying: isPlayingRef, isPaused: isPausedRef, gameTime: gameTimeRef, speedMultiplier: speedRef,
@@ -837,6 +897,9 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       selectedNoteId: selectedNoteIdRef, chart: chartRef, speedPoints: speedPointsRef,
       onSelectEditorNote: onSelectEditorNoteRef, onMoveEditorNote: onMoveEditorNoteRef, onPlaceEditorNote: onPlaceEditorNoteRef,
       onApplyQuickCreateDelta: onApplyQuickCreateDeltaRef, onJudgement: onJudgementRef, onSongEnd: onSongEndRef,
+      editorShowBeatLines: editorShowBeatLinesRef, editorBeatLineOpacity: editorBeatLineOpacityRef, editorBeatLineWidth: editorBeatLineWidthRef,
+      editorGridOpacity: editorGridOpacityRef, editorGridXDiv: editorGridXDivRef, editorGridYDiv: editorGridYDivRef,
+      editorHitSoundEnabled: editorHitSoundEnabledRef, onDeleteSelectedNote: onDeleteSelectedNoteRef,
     },
   );
   /**
@@ -967,6 +1030,106 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       }
     });
   };
+
+  const getGridSteps = () => {
+    const xDiv = Math.max(1, Math.round(editorGridXDivRef.current));
+    const yDiv = Math.max(1, Math.round(editorGridYDivRef.current));
+    return {
+      xDiv,
+      yDiv,
+      stepX: (2 * BEAT_LINE_HALF_X) / xDiv,
+      stepY: (2 * BEAT_LINE_HALF_Y) / yDiv,
+    };
+  };
+
+  const rebuildPlacementGrid = () => {
+    const group = gridGroupRef.current;
+    if (!group) return;
+    while (group.children.length > 0) {
+      const c = group.children[group.children.length - 1];
+      group.remove(c);
+      (c as THREE.LineSegments).geometry?.dispose?.();
+      ((c as THREE.LineSegments).material as THREE.Material | undefined)?.dispose?.();
+    }
+    gridLinesRef.current = { v: [], h: [] };
+    gridHighlightRef.current = { v: null, h: null, base: -1 };
+    const { xDiv, yDiv } = getGridSteps();
+    const baseOp = editorGridOpacityRef.current;
+    const mkLine = (ax: number, ay: number, bx: number, by: number): THREE.LineSegments => {
+      const geo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(ax, ay, 0),
+        new THREE.Vector3(bx, by, 0),
+      ]);
+      const mat = new THREE.LineBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: baseOp,
+        depthTest: false,
+      });
+      const seg = new THREE.LineSegments(geo, mat);
+      seg.position.z = JUDGE_Z + 0.02;
+      seg.renderOrder = 2;
+      seg.visible = true;
+      group.add(seg);
+      return seg;
+    };
+    const v: THREE.LineSegments[] = [];
+    for (let i = 0; i <= xDiv; i++) {
+      const x = -BEAT_LINE_HALF_X + (2 * BEAT_LINE_HALF_X * i) / xDiv;
+      v.push(mkLine(x, -BEAT_LINE_HALF_Y, x, BEAT_LINE_HALF_Y));
+    }
+    const h: THREE.LineSegments[] = [];
+    for (let i = 0; i <= yDiv; i++) {
+      const y = -BEAT_LINE_HALF_Y + (2 * BEAT_LINE_HALF_Y * i) / yDiv;
+      h.push(mkLine(-BEAT_LINE_HALF_X, y, BEAT_LINE_HALF_X, y));
+    }
+    gridLinesRef.current = { v, h };
+  };
+
+  const applyGridHighlight = (vIdx: number | null, hIdx: number | null) => {
+    const lines = gridLinesRef.current;
+    const base = editorGridOpacityRef.current;
+    const last = gridHighlightRef.current;
+    if (last.v === vIdx && last.h === hIdx && last.base === base) return;
+    for (const l of lines.v) (l.material as THREE.LineBasicMaterial).opacity = base;
+    for (const l of lines.h) (l.material as THREE.LineBasicMaterial).opacity = base;
+    if (vIdx != null && lines.v[vIdx]) (lines.v[vIdx].material as THREE.LineBasicMaterial).opacity = 1;
+    if (hIdx != null && lines.h[hIdx]) (lines.h[hIdx].material as THREE.LineBasicMaterial).opacity = 1;
+    gridHighlightRef.current = { v: vIdx, h: hIdx, base };
+  };
+
+  const getFirstActivePointer = () => {
+    for (const p of pointersRef.current.values()) {
+      if (p.active) return p;
+    }
+    return null;
+  };
+
+  useEffect(() => {
+    rebuildPlacementGrid();
+  }, [editorGridXDiv, editorGridYDiv]);
+
+  useEffect(() => {
+    const colorFn = compileDslColorFn(BEAT_LINE_DSL);
+    const { bpm, offset, bpmlist } = chart.metadata;
+    const horizonSec = (renderDistRef.current + 30) / (36 * Math.max(0.25, speedRef.current)) + 2;
+    const horizonBeats = Math.ceil((horizonSec * bpm) / 60) + 8;
+    const maxBeat = Math.max(getMaxBeat(chart), 16) + horizonBeats;
+    const minBeat = -4;
+    const step = THREE.MathUtils.clamp(snapSubdivisionRef.current, BEAT_LINE_STEP_MIN, BEAT_LINE_STEP_MAX);
+    const { p, q } = snapToFraction(step);
+    const data: Array<{ scrollDist: number; colorHex: number }> = [];
+    const kMin = Math.floor(minBeat / step);
+    const kMax = Math.ceil((maxBeat + 1e-9) / step);
+    for (let k = kMin; k <= kMax; k++) {
+      const beat = (k * p) / q;
+      const color = colorFn(beat);
+      if (!color) continue;
+      const timeSec = beatToSecondsMultiBpm(beat, bpm, offset, bpmlist);
+      data.push({ scrollDist: getScrollDistance(timeSec, speedPoints), colorHex: new THREE.Color(color).getHex() });
+    }
+    beatLineDataRef.current = data;
+  }, [chart, speedPoints, snapSubdivision, noteRenderDistance, speedMultiplier]);
 
   /** Force-hide every mesh owned by a note (tap/touch group + projection, or
    *  all slide node groups + their projections + all pipes). Used by the
@@ -1276,6 +1439,45 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     ensurePool(32);
     multiGizmosRef.current = pool;
 
+    const beatLinesGroup = new THREE.Group();
+    beatLinesGroup.name = 'editor-beat-lines';
+    beatLinesGroup.visible = false;
+    groups.editor.add(beatLinesGroup);
+    beatLinesGroupRef.current = beatLinesGroup;
+
+    const blGeo = new LineGeometry();
+    blGeo.setPositions([
+      -BEAT_LINE_HALF_X, -BEAT_LINE_HALF_Y, 0,
+      BEAT_LINE_HALF_X, -BEAT_LINE_HALF_Y, 0,
+      BEAT_LINE_HALF_X, BEAT_LINE_HALF_Y, 0,
+      -BEAT_LINE_HALF_X, BEAT_LINE_HALF_Y, 0,
+      -BEAT_LINE_HALF_X, -BEAT_LINE_HALF_Y, 0,
+    ]);
+    const blPool: Line2[] = [];
+    for (let i = 0; i < BEAT_LINE_POOL; i++) {
+      const mat = new LineMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: editorBeatLineOpacityRef.current,
+        linewidth: editorBeatLineWidthRef.current,
+        resolution: new THREE.Vector2(w, h),
+        depthTest: true,
+      });
+      const line = new Line2(blGeo, mat);
+      line.visible = false;
+      line.frustumCulled = false;
+      beatLinesGroup.add(line);
+      blPool.push(line);
+    }
+    beatLinePoolRef.current = blPool;
+
+    const gridGroup = new THREE.Group();
+    gridGroup.name = 'editor-placement-grid';
+    gridGroup.visible = false;
+    groups.editor.add(gridGroup);
+    gridGroupRef.current = gridGroup;
+    rebuildPlacementGrid();
+
     scene.add(groups.gameplay);
     // fx 与 lighting 分组始终挂载到 scene：其运行时内容（打击 burst / 碎裂粒子 /
     // 点光源）在 useParticles / allowDynamicLighting 关闭时也可能存在，必须保证
@@ -1493,6 +1695,11 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       cameraRef.current.position.set(0, CAMERA_AXIS_Y, dd);
       cameraRef.current.lookAt(0, CAMERA_AXIS_Y, 0);
       cameraRef.current.updateProjectionMatrix(); rendererRef.current.setSize(ww, hh);
+      if (beatLinePoolRef.current.length > 0) {
+        beatLinePoolRef.current.forEach((l) => {
+          (l.material as LineMaterial).resolution.set(ww, hh);
+        });
+      }
       if (composerRef.current) {
         composerRef.current.setSize(ww, hh);
       }
@@ -1564,6 +1771,23 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
         particleSpriteRef.current = null;
       }
       if (songEndTimerRef.current !== null) { window.clearTimeout(songEndTimerRef.current); songEndTimerRef.current = null; }
+      if (beatLinesGroupRef.current) {
+        const bg = beatLinesGroupRef.current;
+        if (bg.children.length > 0) {
+          (bg.children[0] as Line2).geometry?.dispose?.();
+          bg.children.forEach((c) => ((c as Line2).material as THREE.Material)?.dispose?.());
+        }
+        beatLinesGroupRef.current = null;
+      }
+      beatLinePoolRef.current = [];
+      if (gridGroupRef.current) {
+        gridGroupRef.current.children.forEach((c) => {
+          (c as THREE.LineSegments).geometry?.dispose?.();
+          ((c as THREE.LineSegments).material as THREE.Material)?.dispose?.();
+        });
+        gridGroupRef.current = null;
+      }
+      gridLinesRef.current = { v: [], h: [] };
       renderer.dispose();
       // 释放底层 WebGL context，避免反复切歌/卸载累积 GPU context（浏览器上限约 16 个）。
       renderer.forceContextLoss();
@@ -1831,6 +2055,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     onJudgementRef, slideStateRef, playStartTimeRef, pointersRef, autoPlayRef,
     resolvedRef, isPlayingRef, isPausedRef, gameTimeRef, activeToolRef,
     onPlaceEditorNoteRef, onSelectEditorNoteRef, isDraggingRef,
+    editorGridXDivRef, editorGridYDivRef,
     getAllNodes, makeRingMesh, pickProj, projSize, chartTimeToBeat,
   };
   const spawnBurst = useNoteEffects(judgeCtx);
@@ -2044,8 +2269,8 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
         const dDragY = dragPointer.y - pointerDownStartRef.current.y;
         if (Math.sqrt(dDragX * dDragX + dDragY * dDragY) > DRAG_START_THRESHOLD) {
           isDraggingRef.current = true;
-          const clampedX = Math.round(THREE.MathUtils.clamp(dragPointer.x, -NOTE_X_RANGE, NOTE_X_RANGE) * 10) / 10;
-          const clampedY = Math.round(THREE.MathUtils.clamp(dragPointer.y, -NOTE_Y_RANGE, NOTE_Y_RANGE) * 10) / 10;
+          const clampedX = snapToGrid(dragPointer.x, NOTE_X_RANGE, editorGridXDivRef.current);
+          const clampedY = snapToGrid(dragPointer.y, NOTE_Y_RANGE, editorGridYDivRef.current);
           // Live-follow: mutate the dragged note's resolved position directly so
           // the windowed render loop below places its mesh correctly THIS frame.
           // The authoritative React commit happens ONLY on pointer release (the
@@ -2146,6 +2371,84 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     // Hoist invariants out of the per-note loop.
     const spawnLimit = -renderDistRef.current;
     const vScale = sizeScaleRef.current;
+
+    const beatLinesGroup = beatLinesGroupRef.current;
+    if (beatLinesGroup) {
+      const show = isEditorModeRef.current && editorShowBeatLinesRef.current;
+      beatLinesGroup.visible = show;
+      if (show) {
+        const ups = unitPerSecond;
+        const data = beatLineDataRef.current;
+        const blPool = beatLinePoolRef.current;
+        const op = editorBeatLineOpacityRef.current;
+        const lw = editorBeatLineWidthRef.current;
+        let blNeg = false;
+        for (const p of speedPointsRef.current) {
+          if (p.speed < 0) { blNeg = true; break; }
+        }
+        let used = 0;
+        for (let i = 0; i < data.length && used < blPool.length; i++) {
+          const z = JUDGE_Z - (data[i].scrollDist - curScrollDist) * ups;
+          if (z >= spawnLimit && z <= 6) {
+            const line = blPool[used];
+            const mat = line.material as LineMaterial;
+            line.position.z = z;
+            line.visible = true;
+            if (mat.opacity !== op) mat.opacity = op;
+            if (mat.linewidth !== lw) mat.linewidth = lw;
+            if (mat.color.getHex() !== data[i].colorHex) mat.color.setHex(data[i].colorHex);
+            used++;
+          } else if (z < spawnLimit && !blNeg) {
+            break;
+          }
+        }
+        for (let i = used; i < blPool.length; i++) blPool[i].visible = false;
+      }
+    }
+
+    const gridGroup = gridGroupRef.current;
+    if (gridGroup) {
+      const tool = activeToolRef.current;
+      const placing = isEditorModeRef.current &&
+        (tool === 'place-tap' || tool === 'place-touch' || tool === 'place-slide' || tool === 'quick-create');
+      const dragging = isEditorModeRef.current && !!selectedNoteIdRef.current && isDraggingRef.current;
+      gridGroup.visible = placing || dragging;
+      if (placing || dragging) {
+        const { stepX, stepY, xDiv, yDiv } = getGridSteps();
+        let vIdx: number | null = null;
+        let hIdx: number | null = null;
+        if (dragging && !Number.isNaN(dragLiveXRef.current) && !Number.isNaN(dragLiveYRef.current)) {
+          vIdx = Math.max(0, Math.min(xDiv, Math.round((dragLiveXRef.current + BEAT_LINE_HALF_X) / stepX)));
+          hIdx = Math.max(0, Math.min(yDiv, Math.round((dragLiveYRef.current + BEAT_LINE_HALF_Y) / stepY)));
+        } else {
+          const ptr = getFirstActivePointer();
+          if (ptr) {
+            vIdx = Math.max(0, Math.min(xDiv, Math.round((THREE.MathUtils.clamp(ptr.x, -BEAT_LINE_HALF_X, BEAT_LINE_HALF_X) + BEAT_LINE_HALF_X) / stepX)));
+            hIdx = Math.max(0, Math.min(yDiv, Math.round((THREE.MathUtils.clamp(ptr.y, -BEAT_LINE_HALF_Y, BEAT_LINE_HALF_Y) + BEAT_LINE_HALF_Y) / stepY)));
+          }
+        }
+        applyGridHighlight(vIdx, hIdx);
+      } else {
+        applyGridHighlight(null, null);
+      }
+    }
+
+    if (isEditorModeRef.current && playing && editorHitSoundEnabledRef.current && audioDt > 0) {
+      const hitLo = curTime - audioDt;
+      const hitHi = curTime;
+      for (let i = 0; i < notes.length; i++) {
+        const n = notes[i];
+        if (n.timeSec > hitHi) continue;
+        if (n.timeSec > hitLo) {
+          globalAudio.playHitSound(n.type === 'slide' ? 'slide' : n.type);
+        }
+        if (n.type === 'slide' && n.resolvedNodes) {
+          for (const sn of n.resolvedNodes) {
+            if (sn.timeSec > hitLo && sn.timeSec <= hitHi) globalAudio.playHitSound('slide');
+          }
+        }
+      }
+    }
 
     // Determine the note index range to process this frame.
     // - Normal case (all speeds >= 0): use a time-based sliding window for O(log N)
@@ -3093,7 +3396,15 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       className={`relative w-full h-full select-none touch-none overflow-hidden ${
         isEditorMode ? (activeEditorTool === 'select' ? 'cursor-move' : activeEditorTool === 'quick-create' ? 'cursor-grab' : 'cursor-crosshair') : 'cursor-crosshair'
       }`}
+      onContextMenu={(e) => {
+        if (isEditorModeRef.current) e.preventDefault();
+      }}
       onPointerDown={(e) => {
+        if (isEditorModeRef.current && e.button === 2) {
+          e.preventDefault();
+          onDeleteSelectedNoteRef.current?.();
+          return;
+        }
         updatePointer(e.pointerId, e.clientX, e.clientY, true, e.pointerType);
         const p = pointersRef.current.get(e.pointerId);
         if (!p) return;

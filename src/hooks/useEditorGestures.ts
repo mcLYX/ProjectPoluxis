@@ -1,4 +1,3 @@
-import * as THREE from 'three';
 import type { HitRegion, JudgementType, ResolvedNote } from '../types/game';
 import { NOTE_X_RANGE, NOTE_Y_RANGE } from '../types/game';
 import { isWithinBox } from '../systems/judge';
@@ -6,6 +5,7 @@ import { evaluateJudgement } from '../utils/scoring';
 import { globalAudio } from '../audio/AudioManager';
 // 游戏常数统一收敛在 gameplayConstants（单一来源）。
 import { HIT_WINDOW_MS, TAP_HIT_HALF } from '../gameplayConstants';
+import { snapToGrid } from '../utils/editorGrid';
 import type { JudgeSystemContext } from './judgeContext';
 
 /** commitJudgement 的函数签名（与 useJudgeSystem 返回值一致）。 */
@@ -20,8 +20,8 @@ export const useEditorGestures = (ctx: JudgeSystemContext, commitJudgement: Comm
     if (ctx.isEditorModeRef.current) {
       const tool = ctx.activeToolRef.current;
       if (tool === 'place-tap' || tool === 'place-touch' || tool === 'place-slide') {
-        const clampedX = Math.round(THREE.MathUtils.clamp(px, -NOTE_X_RANGE, NOTE_X_RANGE) * 10) / 10;
-        const clampedY = Math.round(THREE.MathUtils.clamp(py, -NOTE_Y_RANGE, NOTE_Y_RANGE) * 10) / 10;
+        const clampedX = snapToGrid(px, NOTE_X_RANGE, ctx.editorGridXDivRef.current);
+        const clampedY = snapToGrid(py, NOTE_Y_RANGE, ctx.editorGridYDivRef.current);
         ctx.onPlaceEditorNoteRef.current?.(clampedX, clampedY);
         return;
       }

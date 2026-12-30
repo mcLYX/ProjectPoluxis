@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { lintDsl, applyDslToNote } from '../utils/editorRules';
+import { deleteSelectedNotes } from '../utils/chartEdit';
 import { useLiveDrag } from '../liveDragStore';
 
 export type EditorTool = 'select' | 'place-tap' | 'place-touch' | 'place-slide' | 'quick-create';
@@ -107,9 +108,6 @@ interface VisualChartEditorProps {
   /** 批量移动：写入一组绝对位置（头节点与子节点 id 均可）。 */
   onMoveEditorNotes: (positions: Array<{ id: string; x: number; y: number; beat: number }>) => void;
   onSetSnapSubdivision: (snap: number) => void;
-  /** 2D editor: number of vertical grid lines (incl. edges) -> X snap columns. */
-  vlineCount: number;
-  onSetVlineCount: (n: number) => void;
   /** 2D editor: vertical pixels between adjacent integer beats (time-axis zoom). */
   pxPerBeat: number;
   onSetPxPerBeat: (n: number) => void;
@@ -125,6 +123,20 @@ interface VisualChartEditorProps {
   /** 编辑器“高级功能”放置规则 DSL（仅本地配置，不写入谱面）。 */
   editorDsl: string;
   onEditorDslChange: (dsl: string) => void;
+  hitSoundEnabled: boolean;
+  onSetHitSoundEnabled: (v: boolean) => void;
+  showBeatLines: boolean;
+  onSetShowBeatLines: (v: boolean) => void;
+  beatLineOpacity: number;
+  onSetBeatLineOpacity: (v: number) => void;
+  beatLineWidth: number;
+  onSetBeatLineWidth: (v: number) => void;
+  gridOpacity: number;
+  onSetGridOpacity: (v: number) => void;
+  gridXDiv: number;
+  onSetGridXDiv: (v: number) => void;
+  gridYDiv: number;
+  onSetGridYDiv: (v: number) => void;
 }
 
 /** Numeric field that allows an EMPTY state (commits `null` on empty). The
@@ -443,8 +455,6 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
   onSetMarqueeMode,
   onMoveEditorNotes: _onMoveEditorNotes,
   onSetSnapSubdivision,
-  vlineCount,
-  onSetVlineCount,
   pxPerBeat,
   onSetPxPerBeat,
   onUploadAudioFile,
@@ -456,6 +466,20 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
   onApplyQuickCreateDelta: _onApplyQuickCreateDelta,
   editorDsl,
   onEditorDslChange,
+  hitSoundEnabled,
+  onSetHitSoundEnabled,
+  showBeatLines,
+  onSetShowBeatLines,
+  beatLineOpacity,
+  onSetBeatLineOpacity,
+  beatLineWidth,
+  onSetBeatLineWidth,
+  gridOpacity,
+  onSetGridOpacity,
+  gridXDiv,
+  onSetGridXDiv,
+  gridYDiv,
+  onSetGridYDiv,
 }) => {
   const { t, lang } = useI18n();
   const beatUnit = lang === 'en' ? 'beat' : '拍';
@@ -484,6 +508,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     playtest: false,
     events: false,
     rules: false,
+    extraFunction: false,
     metadata: false,
     timing: false,
     batch: false,
@@ -915,57 +940,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
     // 剩下的有相邻则连，被断开产生的新链头（原为子节点）缺省参数继承自原头节点。
     // 二次确认由 UI（deleteArmed）负责，这里直接执行。
     if (op === 'Delete') {
-      const affectedChains = new Set<string>();
-      for (const id of selIds) affectedChains.add(id.indexOf('#') >= 0 ? id.split('#')[0] : id);
-
-      const deleteFromChain = (head: NoteData): NoteData[] => {
-        const units: Array<{ id: string; beat: number; x: number; y: number; angle?: number; easing?: EasingType; selected: boolean }> = [
-          { id: head.id, beat: head.beat, x: head.x, y: head.y, angle: head.angle, easing: head.easing, selected: selIds.has(head.id) },
-          ...(head.nodes ?? []).map((nd, i) => ({
-            id: `${head.id}#${i + 1}`, beat: nd.beat, x: nd.x, y: nd.y, angle: nd.angle, easing: nd.easing, selected: selIds.has(`${head.id}#${i + 1}`),
-          })),
-        ];
-        const runs: Array<typeof units> = [];
-        for (const u of units) {
-          const last = runs[runs.length - 1];
-          if (last && last[0].selected === u.selected) last.push(u);
-          else runs.push([u]);
-        }
-        const out: NoteData[] = [];
-        for (const run of runs) {
-          if (run.length === 0 || run[0].selected) continue; // 选中段删除
-          const first = run[0];
-          const isOriginalHead = first.id === head.id;
-          const note: NoteData = {
-            id: isOriginalHead ? head.id : `${head.id}-${Math.random().toString(36).slice(2, 8)}`,
-            beat: first.beat,
-            x: first.x,
-            y: first.y,
-            type: head.type,
-            ...(head.color != null ? { color: head.color } : {}),
-            ...((first.angle ?? head.angle) != null ? { angle: first.angle ?? head.angle } : {}),
-            ...((first.easing ?? head.easing) != null ? { easing: first.easing ?? head.easing } : {}),
-          };
-          const children = run.slice(1).map((u) => ({
-            beat: u.beat,
-            x: u.x,
-            y: u.y,
-            ...(u.angle != null ? { angle: u.angle } : {}),
-            ...(u.easing != null ? { easing: u.easing } : {}),
-          }));
-          if (children.length > 0) note.nodes = children;
-          out.push(note);
-        }
-        return out;
-      };
-
-      const updatedNotes: NoteData[] = [];
-      for (const n of chart.notes) {
-        if (affectedChains.has(n.id)) updatedNotes.push(...deleteFromChain(n));
-        else updatedNotes.push(n);
-      }
-      updatedNotes.sort((a, b) => a.beat - b.beat);
-      onUpdateChart({ ...chart, notes: updatedNotes });
+      onUpdateChart({ ...chart, notes: deleteSelectedNotes(chart, selectedNoteIds) });
       onSelectNotes(null);
       return;
     }
@@ -1678,20 +1653,6 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                   {viewMode === '2d' && (
                     <div className="pt-1 space-y-2 border-t border-white/10">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] text-white/70">{t('editor.snapCols')}</span>
-                        <div className="flex items-center gap-1">
-                          <button
-                            onClick={() => onSetVlineCount(Math.max(3, vlineCount - 2))}
-                            className="w-6 h-6 rounded glass-btn text-sm leading-none flex items-center justify-center cursor-pointer"
-                          >−</button>
-                          <span className="w-8 text-center text-xs font-mono">{vlineCount}</span>
-                          <button
-                            onClick={() => onSetVlineCount(Math.min(49, vlineCount + 2))}
-                            className="w-6 h-6 rounded glass-btn text-sm leading-none flex items-center justify-center cursor-pointer"
-                          >+</button>
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] text-white/70">{t('editor.timelineZoom')}</span>
                         <div className="flex items-center gap-1">
                           <button
@@ -1862,6 +1823,58 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = ({
                       ))}
                     </div>
                   )}
+                </div>
+              )}
+            </div>
+
+            <div className={sectionClass}>
+              <button onClick={() => toggleSection('extraFunction')} className={sectionHeaderClass}>
+                <span className="flex items-center gap-1.5"><LayoutGrid size={12} /> {t('editor.extraFunction')}</span>
+                <span className="text-cyan-300/80">{sectionOpen.extraFunction ? '−' : '+'}</span>
+              </button>
+              {sectionOpen.extraFunction && (
+                <div className="p-3 space-y-3 border-t border-white/10">
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <span className="min-w-0">
+                      <span className="text-[11px] text-white/85 font-bold block">{t('editor.extraFunction.hitSound')}</span>
+                      <span className="text-[10px] text-white/40 block">{t('editor.extraFunction.hitSoundHint')}</span>
+                    </span>
+                    <input type="checkbox" checked={hitSoundEnabled} onChange={(e) => onSetHitSoundEnabled(e.target.checked)} className="accent-cyan-400 w-4 h-4 shrink-0 cursor-pointer" />
+                  </label>
+                  <div className="border-t border-white/10 pt-3 space-y-2">
+                    <label className="flex items-center justify-between gap-3 cursor-pointer">
+                      <span className="min-w-0">
+                        <span className="text-[11px] text-white/85 font-bold block">{t('editor.extraFunction.beatLines')}</span>
+                        <span className="text-[10px] text-white/40 block">{t('editor.extraFunction.beatLinesHint')}</span>
+                      </span>
+                      <input type="checkbox" checked={showBeatLines} onChange={(e) => onSetShowBeatLines(e.target.checked)} className="accent-cyan-400 w-4 h-4 shrink-0 cursor-pointer" />
+                    </label>
+                    <div>
+                      <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.extraFunction.beatLineOpacity')} · {Math.round(beatLineOpacity * 100)}%</label>
+                      <input type="range" min="0" max="1" step="0.01" value={beatLineOpacity} onChange={(e) => onSetBeatLineOpacity(parseFloat(e.target.value) || 0)} className="w-full accent-cyan-400 cursor-pointer" />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.extraFunction.beatLineWidth')}</label>
+                      <NumField value={beatLineWidth} min={1} max={8} step={1} onCommit={(v) => onSetBeatLineWidth(Math.max(1, Math.min(8, Math.round(v ?? 2))))} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 font-mono" />
+                    </div>
+                  </div>
+                  <div className="border-t border-white/10 pt-3 space-y-2">
+                    <p className="text-[10px] text-white/40">{t('editor.extraFunction.gridHint')}</p>
+                    <div>
+                      <label className="text-[10px] text-white/50 block mb-0.5">{t('editor.extraFunction.gridOpacity')} · {Math.round(gridOpacity * 100)}%</label>
+                      <input type="range" min="0" max="1" step="0.01" value={gridOpacity} onChange={(e) => onSetGridOpacity(parseFloat(e.target.value) || 0)} className="w-full accent-cyan-400 cursor-pointer" />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] text-white/50 block mb-1">{t('editor.extraFunction.gridXDiv')}</label>
+                        <NumField value={gridXDiv} min={1} max={48} step={1} onCommit={(v) => onSetGridXDiv(Math.max(1, Math.min(48, Math.round(v ?? 1))))} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 font-mono" />
+                      </div>
+                      <div>
+                        <label className="text-[10px] text-white/50 block mb-1">{t('editor.extraFunction.gridYDiv')}</label>
+                        <NumField value={gridYDiv} min={1} max={32} step={1} onCommit={(v) => onSetGridYDiv(Math.max(1, Math.min(32, Math.round(v ?? 1))))} className="w-full glass-input border border-white/12 rounded px-2 py-1 text-cyan-200 font-mono" />
+                      </div>
+                    </div>
+                  </div>
                 </div>
               )}
             </div>

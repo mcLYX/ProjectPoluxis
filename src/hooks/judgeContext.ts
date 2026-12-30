@@ -86,6 +86,9 @@ export interface JudgeSystemContext {
   onPlaceEditorNoteRef: MutableRefObject<((x: number, y: number) => void) | undefined>;
   onSelectEditorNoteRef: MutableRefObject<((id: string | null) => void) | undefined>;
   isDraggingRef: MutableRefObject<boolean>;
+  editorGridXDivRef: MutableRefObject<number>;
+  editorGridYDivRef: MutableRefObject<number>;
+
 
   // —— 模块级 helper（值引用）——
   getAllNodes: (note: ResolvedNote) => Array<{

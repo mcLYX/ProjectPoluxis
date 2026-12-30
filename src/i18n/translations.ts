@@ -230,6 +230,19 @@ export const translations: AllDicts = {
     'editor.saveToLocal': '保存到本地',
     'editor.saveFailed': '保存失败',
 
+    // --- 编辑器额外功能 ---
+    'editor.extraFunction': '额外功能',
+    'editor.extraFunction.hitSound': '打击音',
+    'editor.extraFunction.hitSoundHint': '音符经过判定面时播放对应的打击音',
+    'editor.extraFunction.beatLines': '节拍线',
+    'editor.extraFunction.beatLinesHint': '显示矩形节拍线（试玩时不显示）',
+    'editor.extraFunction.beatLineOpacity': '节拍线透明度',
+    'editor.extraFunction.beatLineWidth': '节拍线粗细 (px)',
+    'editor.extraFunction.gridHint': '放置音符时在判定面显示白色网格',
+    'editor.extraFunction.gridOpacity': '网格透明度',
+    'editor.extraFunction.gridXDiv': 'X 方向分割',
+    'editor.extraFunction.gridYDiv': 'Y 方向分割',
+
     // --- App HUD (game / playtest) ---
     'hud.getReady': '准备继续游玩 (Get Ready...)',
     'hud.backToEditor': '返回编辑器',
@@ -700,6 +713,19 @@ export const translations: AllDicts = {
     'editor.saveToLocal': 'Save to Local',
     'editor.saveFailed': 'Save Failed',
 
+    // --- Editor extra features ---
+    'editor.extraFunction': 'Extra Features',
+    'editor.extraFunction.hitSound': 'Hit Sound',
+    'editor.extraFunction.hitSoundHint': 'Play the matching hit sound when notes cross the judgement plane',
+    'editor.extraFunction.beatLines': 'Beat Lines',
+    'editor.extraFunction.beatLinesHint': 'Show rectangular beat lines (hidden during play test)',
+    'editor.extraFunction.beatLineOpacity': 'Beat Line Opacity',
+    'editor.extraFunction.beatLineWidth': 'Beat Line Width (px)',
+    'editor.extraFunction.gridHint': 'Show a white grid on the judgement plane while placing notes',
+    'editor.extraFunction.gridOpacity': 'Grid Opacity',
+    'editor.extraFunction.gridXDiv': 'X Divisions',
+    'editor.extraFunction.gridYDiv': 'Y Divisions',
+
     // --- App HUD (game / playtest) ---
     'hud.getReady': 'Get Ready...',
     'hud.backToEditor': 'Back to Editor',
@@ -1169,6 +1195,19 @@ export const translations: AllDicts = {
     'editor.notImpl': 'このイベントは未実装',
     'editor.saveToLocal': 'ローカルに保存',
     'editor.saveFailed': '保存失敗',
+
+    // --- エディタ追加機能 ---
+    'editor.extraFunction': '追加機能',
+    'editor.extraFunction.hitSound': '打撃音',
+    'editor.extraFunction.hitSoundHint': 'ノーツが判定面を通過するときに対応する打撃音を再生',
+    'editor.extraFunction.beatLines': '拍ライン',
+    'editor.extraFunction.beatLinesHint': '矩形の拍ラインを表示（試遊中は非表示）',
+    'editor.extraFunction.beatLineOpacity': '拍ライン不透明度',
+    'editor.extraFunction.beatLineWidth': '拍ラインの太さ (px)',
+    'editor.extraFunction.gridHint': 'ノーツ配置時に判定面へ白いグリッドを表示',
+    'editor.extraFunction.gridOpacity': 'グリッド不透明度',
+    'editor.extraFunction.gridXDiv': 'X 分割',
+    'editor.extraFunction.gridYDiv': 'Y 分割',
 
     // --- App HUD (game / playtest) ---
     'hud.getReady': '準備しています…',
