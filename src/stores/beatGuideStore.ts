@@ -13,14 +13,22 @@ import { useSyncExternalStore } from 'react';
  */
 export interface BeatGuideState {
   enabled: boolean;
+  /** 线条透明度（0~1）。 */
+  opacity: number;
+  /** 线宽（像素）。 */
+  lineWidth: number;
 }
 
-const INITIAL: BeatGuideState = { enabled: false };
+const INITIAL: BeatGuideState = { enabled: false, opacity: 0.22, lineWidth: 2 };
 let state: BeatGuideState = INITIAL;
 const listeners = new Set<() => void>();
 
 function emit(): void {
   for (const l of listeners) l();
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
 }
 
 export const beatGuideStore = {
@@ -33,12 +41,24 @@ export const beatGuideStore = {
   },
   setEnabled(next: boolean): void {
     if (state.enabled === next) return;
-    state = { enabled: next };
+    state = { ...state, enabled: next };
+    emit();
+  },
+  setOpacity(next: number): void {
+    const opacity = clamp(Number.isFinite(next) ? next : INITIAL.opacity, 0, 1);
+    if (state.opacity === opacity) return;
+    state = { ...state, opacity };
+    emit();
+  },
+  setLineWidth(next: number): void {
+    const lineWidth = clamp(Number.isFinite(next) ? next : INITIAL.lineWidth, 1, 8);
+    if (state.lineWidth === lineWidth) return;
+    state = { ...state, lineWidth };
     emit();
   },
 };
 
-/** 订阅组件：只有 3D 视图选项里的勾选框使用。 */
+/** 订阅组件：只有 3D 视图选项与额外功能面板里的控件使用。 */
 export function useBeatGuide(): BeatGuideState {
   return useSyncExternalStore(beatGuideStore.subscribe, beatGuideStore.getSnapshot);
 }

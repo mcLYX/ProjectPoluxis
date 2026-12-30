@@ -1,7 +1,9 @@
 import type { JudgementType } from '../types/game';
+import { NOTE_X_RANGE, NOTE_Y_RANGE } from '../types/game';
 import type { PreparedNote } from '../utils/chartRuntime';
+import { snapToGrid } from '../utils/editorGrid';
 import {
-  clampPlaneX, clampPlaneY, normalizePlaceBeat, roundCoord,
+  normalizePlaceBeat, roundCoord,
   resolveMultiHit, collectMultiDragUnits,
 } from '../utils/editorCoords';
 import { globalAudio } from '../audio/AudioManager';
@@ -9,6 +11,7 @@ import { applyJudgeOffset } from '../stores/judgeOffsetStore';
 import { playheadStore } from '../stores/playheadStore';
 import { selectionStore } from '../stores/selectionStore';
 import { timePlaneStore } from '../stores/timePlaneStore';
+import { editorExtrasStore } from '../stores/editorExtrasStore';
 // tap 命中检索 + 选中（方案二重叠合并）已下沉 shared/tapJudge，环境面在此注入。
 import { judgeTapCore, tapJudgeDeps } from '../systems/tapJudge';
 import { eventToChartTime, isStaleInputEventTimeStamp } from '../shared/inputTimeline';
@@ -142,9 +145,10 @@ export const useEditorGestures = (ctx: JudgeSystemContext, commitJudgement: Comm
           const at = ctx.pointerAtDepth(px, py, tp.planeZ);
           if (Number.isFinite(at.x) && Number.isFinite(at.y)) { sx = at.x; sy = at.y; }
         }
-        /* 夹取后只抹浮点噪声（不再量化到 0.1），与 2D 的放置口径一致。 */
-        const clampedX = roundCoord(clampPlaneX(sx));
-        const clampedY = roundCoord(clampPlaneY(sy));
+        /* 夹取并吸附到「额外功能」里配置的放置网格（与 2D 的放置口径一致）。 */
+        const grid = editorExtrasStore.getSnapshot();
+        const clampedX = roundCoord(snapToGrid(sx, NOTE_X_RANGE, grid.gridXDiv));
+        const clampedY = roundCoord(snapToGrid(sy, NOTE_Y_RANGE, grid.gridYDiv));
         ctx.onPlaceEditorNoteRef.current?.(clampedX, clampedY, inPlane ? targetBeat : undefined);
       } else {
         ctx.onSelectEditorNoteRef.current?.(null);

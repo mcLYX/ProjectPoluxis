@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useMemo } from 'react';
 import * as THREE from 'three';
+import type { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { ChartData, ResolvedEvent, JudgementFeedback, SkinTextureSet } from '../types/game';
 import type { JudgeProjector, StoryboardPointerBridge } from '../types/storyboard';
@@ -27,6 +28,7 @@ import { useJudgeSystem } from '../hooks/useJudgeSystem';
 import { useNoteEffects } from '../hooks/useNoteEffects';
 import { useEditorGestures } from '../hooks/useEditorGestures';
 import { shouldDeselectOnRightClick } from '../utils/editorPointer';
+import type { PlacementGridHandle } from '../renderers/three/placementGrid';
 
 import { globalAudio } from '../audio/AudioManager';
 import {
@@ -439,8 +441,10 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   /** 时间平面选择模式：预览/已选平面的边缘线 + 半透明填充。 */
   const timePlaneEdgeRef = useRef<THREE.Line | null>(null);
   const timePlaneFillRef = useRef<THREE.Mesh | null>(null);
-  /** 选择阶段：所有合法候选平面的半透明线框（单个 LineSegments，无填充）。 */
-  const timePlaneCandidatesRef = useRef<THREE.LineSegments | null>(null);
+  /** 选择阶段：所有合法候选平面的半透明线框（单个 LineSegments2，无填充）。 */
+  const timePlaneCandidatesRef = useRef<LineSegments2 | null>(null);
+  /** 放置/拖动音符时的白色吸附网格。 */
+  const placementGridRef = useRef<PlacementGridHandle | null>(null);
   /** 选择阶段：该平面已有音符的临时高亮框（只是视觉提示，确认平面后消失）。 */
   const planeHintGizmosRef = useRef<THREE.Line[]>([]);
   /** 每帧缓存的图层滚动距离 / 单位换算：点击发生在 tick 之外，命中时也要能算 z。 */
@@ -815,7 +819,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       sceneRef, cameraRef, rendererRef, groupsRef, composerRef, bloomComposerRef, timingBarOverlayRef, onRegisterJudgeSinkRef,
       particleFieldRef, particleVelRef, particleSpriteRef, classicBgRef, stageBgControllerRef, ultraWallsRef, ultraLightPoolRef,
       shatterSystemsRef, selectionGizmoRef, beatPlaneFillRef, timePlaneEdgeRef, timePlaneFillRef,
-      timePlaneCandidatesRef, multiGizmosRef, planeHintGizmosRef,
+      timePlaneCandidatesRef, placementGridRef, multiGizmosRef, planeHintGizmosRef,
       antialiasRef, renderScaleRef, allowDynamicBackgroundRef, allowDynamicLightingRef,
       bgThemeRef, disableExtraContentRef, songIdRef,
       renderDistRef, containerRectRef, resizeRendererRef, viewportActiveRef, runningRef,
@@ -1208,6 +1212,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     dragFinalCommitRef, onMoveEditorNotesRef, onSelectEditorNoteRef,
     onMoveEditorNoteRef, selectionGizmoRef, speedPointsRef, beatPlaneFillRef,
     sizeScaleRef, multiGizmosRef, isMultiSelectRef, renderDistRef,
+    placementGridRef,
     maxSlideSpanRef, negativeStampRef, negativeCandRef, negativeCandSetRef,
     negativeFrameRef, lastWindowRef, autoPlayRef, judgedNotesRef, judgeCursorRef, pointerTimelineRef,
     slideMeshesRef, noteMeshesRef, slideStateRef, touchTrackRef, groupsRef,

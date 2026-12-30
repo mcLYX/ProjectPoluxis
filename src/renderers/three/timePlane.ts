@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import type { ChartData } from '../../types/game';
 import { JUDGE_Z } from '../../gameplayConstants';
 import { getScrollDistance } from '../../utils/beatTime';
@@ -45,38 +46,54 @@ const _tpProj = new THREE.Vector3();
 const _tpColor = new THREE.Color();
 
 export function drawTimePlaneCandidates(
-  lines: THREE.LineSegments | null,
+  lines: LineSegments2 | null,
   candidates: readonly TimePlaneCandidate[] | null,
 ): void {
   if (!lines) return;
+  const geo = lines.geometry;
   if (!candidates || candidates.length === 0) {
     lines.visible = false;
-    lines.geometry.setDrawRange(0, 0);
+    geo.instanceCount = 0;
     return;
   }
-  const geo = lines.geometry;
-  const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
-  const colAttr = geo.getAttribute('color') as THREE.BufferAttribute;
-  const pos = posAttr.array as Float32Array;
-  const col = colAttr.array as Float32Array;
+  const posAttr = geo.getAttribute('instanceStart') as THREE.InterleavedBufferAttribute | undefined;
+  const colAttr = geo.getAttribute('instanceColorStart') as THREE.InterleavedBufferAttribute | undefined;
+  if (!posAttr || !colAttr) return;
+  const posData = posAttr.data as unknown as { array: Float32Array; needsUpdate: boolean };
+  const colData = colAttr.data as unknown as { array: Float32Array; needsUpdate: boolean };
+  const pos = posData.array;
+  const col = colData.array;
   const count = Math.min(candidates.length, TIME_PLANE_MAX_STEPS + 1);
-  let o = 0;
+  let seg = 0;
   for (let i = 0; i < count; i++) {
     const z = candidates[i].z;
     _tpColor.set(beatPlaneColor(candidates[i].beat));
-    for (let v = 0; v < TP_RECT_EDGES.length; v++) {
-      pos[o] = TP_RECT_EDGES[v][0];
-      pos[o + 1] = TP_RECT_EDGES[v][1];
+    for (let v = 0; v + 1 < TP_RECT_EDGES.length; v += 2) {
+      const a = TP_RECT_EDGES[v];
+      const b = TP_RECT_EDGES[v + 1];
+      const o = seg * 6;
+      pos[o] = a[0];
+      pos[o + 1] = a[1];
       pos[o + 2] = z;
+      pos[o + 3] = b[0];
+      pos[o + 4] = b[1];
+      pos[o + 5] = z;
       col[o] = _tpColor.r;
       col[o + 1] = _tpColor.g;
       col[o + 2] = _tpColor.b;
-      o += 3;
+      col[o + 3] = _tpColor.r;
+      col[o + 4] = _tpColor.g;
+      col[o + 5] = _tpColor.b;
+      seg += 1;
     }
   }
-  posAttr.needsUpdate = true;
-  colAttr.needsUpdate = true;
-  geo.setDrawRange(0, count * TP_RECT_EDGES.length);
+  posData.needsUpdate = true;
+  colData.needsUpdate = true;
+  geo.instanceCount = seg;
+  const mat = lines.material as unknown as { opacity: number; linewidth: number };
+  const bg = beatGuideStore.getSnapshot();
+  mat.opacity = bg.opacity;
+  mat.linewidth = bg.lineWidth;
   lines.visible = true;
 }
 
@@ -107,7 +124,7 @@ export function computeTimePlaneFrame(opts: {
 }
 
 export function updateBeatGuide(
-  lines: THREE.LineSegments | null,
+  lines: LineSegments2 | null,
   isEditorMode: boolean,
   snapSubdivision: number,
   frame: TimePlaneFrame | null,

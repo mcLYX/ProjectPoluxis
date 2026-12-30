@@ -40,6 +40,7 @@ import { clearEditorDraft } from './data/editorDraft';
 import { qualityStore, useQuality } from './stores/qualityStore';
 import { playheadStore } from './stores/playheadStore';
 import { selectionStore, useSelection } from './stores/selectionStore';
+import { useEditorExtras } from './stores/editorExtrasStore';
 import { ChartData, GameStats, JudgementFeedback } from './types/game';
 import type { ChartOrigin, EditorLaunchInfo, SongItem } from './types/beatmap';
 import { calculateNoteScore, calculateRank } from './utils/scoring';
@@ -54,7 +55,7 @@ import { usePlatform } from './platform/PlatformContext';
 import { exitSeamlessFullscreen, installSeamlessFullscreen, requestFullscreenOnGameplayStart } from './utils/fullscreen';
 import { accountStore } from './stores/accountStore';
 import { globalAudio } from './audio/AudioManager';
-import { AnswerSoundScheduler, isAnswerSoundEnabled, useAnswerSound } from './utils/answerSound';
+import { AnswerSoundScheduler, useAnswerSound } from './utils/answerSound';
 // 失焦后暂停开关：模块级 focusPause store；App 仅读取 getter 判定是否自动暂停。
 import { isFocusPauseEnabled } from './stores/focusPauseStore';
 import { isInputDebugEnabled, logInputDebug } from './utils/inputDebug';
@@ -1580,18 +1581,21 @@ export function App() {
 
   const answerSoundRef = useRef(new AnswerSoundScheduler());
   const useAnswerSoundFlag = useAnswerSound();
+  const editorHitSoundEnabled = useEditorExtras().hitSoundEnabled;
+  const shouldPlayAnswerSound =
+    useAnswerSoundFlag || (gameState === 'editor' && editorHitSoundEnabled);
 
   useEffect(() => {
-    if (!useAnswerSoundFlag) return;
+    if (!shouldPlayAnswerSound) return;
     const curAudioTime = globalAudio.isRunning()
       ? globalAudio.toAudioTime(globalAudio.getCurrentTime())
       : undefined;
     answerSoundRef.current.setChart(currentChart, curAudioTime);
-  }, [currentChart, playSession, useAnswerSoundFlag]);
+  }, [currentChart, playSession, shouldPlayAnswerSound]);
 
   useEffect(() => {
     if (gameState === 'playing' || (gameState === 'editor' && editorPreviewPlaying)) {
-      if (useAnswerSoundFlag) {
+      if (shouldPlayAnswerSound) {
         const initAudioTime = globalAudio.toAudioTime(globalAudio.getCurrentTime());
         answerSoundRef.current.seek(initAudioTime, globalAudio.getSeekSerial());
       }
@@ -1618,7 +1622,7 @@ export function App() {
       let lastEditorAudioDebug = 0;
 
       const runAppFrame = () => {
-        if (isAnswerSoundEnabled() && globalAudio.isRunning()) {
+        if (shouldPlayAnswerSound && globalAudio.isRunning()) {
           const audioTime = globalAudio.toAudioTime(globalAudio.getCurrentTime());
           answerSoundRef.current.update(
             audioTime,
@@ -1714,7 +1718,34 @@ export function App() {
       appFrameTickRef.current = null;
       if (gameTimerRef.current) cancelAnimationFrame(gameTimerRef.current);
     };
-  }, [gameState, editorPreviewPlaying, quality, compatMode, useAnswerSoundFlag, writeHudFromStats]);
+  }, [gameState, editorPreviewPlaying, quality, compatMode, shouldPlayAnswerSound, writeHudFromStats]);
+
+  // 编辑器快捷键：Ctrl+S 保存到本地（输入框内同样生效）、空格播放/暂停预览。
+  const handleEditorTogglePlayRef = useRef(handleEditorTogglePlay);
+  handleEditorTogglePlayRef.current = handleEditorTogglePlay;
+  const handleSaveChartToLocalRef = useRef(handleSaveChartToLocal);
+  handleSaveChartToLocalRef.current = handleSaveChartToLocal;
+  useEffect(() => {
+    if (gameState !== 'editor') return;
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      const inField = !!el && (
+        el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable || el.tagName === 'SELECT'
+      );
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 's' || e.key === 'S')) {
+        e.preventDefault();
+        void handleSaveChartToLocalRef.current();
+        return;
+      }
+      if (inField) return;
+      if (e.code === 'Space' || e.key === ' ') {
+        e.preventDefault();
+        if (!e.repeat) handleEditorTogglePlayRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [gameState]);
 
 
 

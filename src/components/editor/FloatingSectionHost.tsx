@@ -13,6 +13,7 @@ import { clampFloatingPos } from '../../utils/chartHistory';
 const SECTION_TITLE_KEYS: Record<EditorSectionKey, string> = {
   view: 'editor.view',
   tools: 'editor.modeTools',
+  extraFunction: 'editor.extraFunction',
   brainwave: 'editor.brainwave.title',
   playtest: 'editor.playTestMode',
   layers: 'editor.layers',
@@ -200,6 +201,7 @@ function FloatingSection({
 export const SECTION_ORDER: EditorSectionKey[] = [
   'view',
   'tools',
+  'extraFunction',
   'playtest',
   'layers',
   'events',

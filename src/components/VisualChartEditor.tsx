@@ -23,6 +23,7 @@ import {
   BoxSelect,
   FileDown,
   Layers,
+  LayoutGrid,
   Paperclip,
   History,
   Sparkles,
@@ -43,6 +44,7 @@ import { EditorSectionHost } from './editor/FloatingSectionHost';
 import { CollapsibleGlassSidebar } from './CollapsibleGlassSidebar';
 import { HistoryPanel } from './editor/HistoryPanel';
 import { TimePlaneOverlay } from './editor/TimePlaneWidgets';
+import { ExtraFunctionSectionBody } from './editor/ExtraFunctionSection';
 import { NoteFloatingToolbar } from './editor/NoteFloatingToolbar';
 import {
   applyOffsetFixToChart,
@@ -275,6 +277,7 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = React.memo(({
   const [sectionOpen, setSectionOpen] = useState({
     view: true,
     tools: true,
+    extraFunction: false,
     brainwave: false,
     playtest: false,
     layers: false,
@@ -510,6 +513,22 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = React.memo(({
     setDeleteArmed(false);
     applyBatchOp('Delete');
   };
+
+  // Delete / Backspace：删除当前选中的音符（按所选单位处理，支持链式子节点）。
+  const applyBatchOpRef = useRef(applyBatchOp);
+  applyBatchOpRef.current = applyBatchOp;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable || el.tagName === 'SELECT')) return;
+      if (selectedUnits.length < 1) return;
+      e.preventDefault();
+      applyBatchOpRef.current('Delete');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedUnits.length]);
 
   const handleModifySelected = (patch: Partial<NoteData>) => {
     if (!selectedBaseId) return;
@@ -934,6 +953,15 @@ export const VisualChartEditor: React.FC<VisualChartEditorProps> = React.memo(({
                   onSetActiveTool={onSetActiveTool}
                 />
               )}
+            </div>
+
+            {/* === 额外功能（仅编辑器本地设置，不写入谱面） === */}
+            <div className={sectionClass}>
+              <button onClick={() => toggleSection('extraFunction')} className={sectionHeaderClass}>
+                <span className="flex items-center gap-1.5"><LayoutGrid size={12} /> {t('editor.extraFunction')}</span>
+                <span className="text-cyan-300/80">{sectionOpen.extraFunction ? '−' : '+'}</span>
+              </button>
+              {sectionOpen.extraFunction && <ExtraFunctionSectionBody />}
             </div>
 
             {/* === Play Test Section === */}
