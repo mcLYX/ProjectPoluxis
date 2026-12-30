@@ -20,6 +20,8 @@ import type { JudgeSystemContext } from '../hooks/judgeContext';
 import { useJudgeSystem } from '../hooks/useJudgeSystem';
 import { useNoteEffects } from '../hooks/useNoteEffects';
 import { useEditorGestures } from '../hooks/useEditorGestures';
+import { pointerToBeat } from '../utils/radialBeat';
+import { useI18n } from '../i18n';
 
 import { globalAudio } from '../audio/AudioManager';
 import { liveDragStore } from '../liveDragStore';
@@ -76,7 +78,7 @@ interface GameCanvasProps {
   onSongEnd?: () => void;
   onSelectEditorNote?: (id: string | null) => void;
   onMoveEditorNote?: (id: string, x: number, y: number) => void;
-  onPlaceEditorNote?: (x: number, y: number) => void;
+  onPlaceEditorNote?: (x: number, y: number, beat?: number) => void;
   onApplyQuickCreateDelta?: (delta: QuickCreateDelta) => void;
   /** 预加载后的皮肤贴图集合；为 null 时走默认纯色外观。 */
   skinTextures?: SkinTextureSet | null;
@@ -104,6 +106,17 @@ const SLIDE_PIPE_HALF = SLIDE_HALF * 0.82;
 const TOUCH_HIT_HALF = 1.0;
 const SLIDE_RED = '#ff0000';
 
+type EditorPlaceTool = 'place-tap' | 'place-touch' | 'place-slide';
+const isEditorPlaceTool = (tool?: string): tool is EditorPlaceTool =>
+  tool === 'place-tap' || tool === 'place-touch' || tool === 'place-slide';
+
+interface PlaceSession {
+  phase: 'time' | 'position';
+  previewBeat: number;
+  lockedBeat: number | null;
+}
+
+const _vVp = new THREE.Vector3();
 const BEAT_LINE_HALF_X = NOTE_X_RANGE;
 const BEAT_LINE_HALF_Y = NOTE_Y_RANGE;
 const BEAT_LINE_POOL = 180;
@@ -639,12 +652,16 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   editorHitSoundEnabled = true,
   onDeleteSelectedNote,
 }) => {
+  const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const containerRef = useRef<HTMLDivElement>(null);
   // Renders only while the viewport is active (see viewportActive prop). Kept in
   // refs so the mount-effect loop can read/restart it without re-running setup.
   const viewportActiveRef = useRef(true);
   const startLoopRef = useRef<() => void>(() => {});
   const pointersRef = useRef<Map<number, { x: number; y: number; down: boolean; active: boolean; type: string }>>(new Map());
+  const hoverRef = useRef<{ px: number; py: number; w: number; h: number; x: number; y: number; type: string } | null>(null);
   const dragPointerIdRef = useRef<number | null>(null);
   const pointerDownStartRef = useRef<{ x: number; y: number } | null>(null);
   const isDraggingRef = useRef(false);
@@ -780,6 +797,10 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
   const noteMeshesRef = useRef<Map<string, { group: THREE.Group; projectionGroup: THREE.Group }>>(new Map());
   const slideMeshesRef = useRef<Map<string, SlideMeshSet>>(new Map());
   const selectionGizmoRef = useRef<THREE.Line | null>(null);
+  const placePreviewRef = useRef<THREE.Line | null>(null);
+  const placeTimeLineRef = useRef<Line2 | null>(null);
+  const placeSessionRef = useRef<PlaceSession | null>(null);
+  const placeHudRef = useRef<HTMLDivElement>(null);
   // 多选 gizmo 池：为每个选中的 note（头节点）绘制一个金色选中框。
   const multiGizmosRef = useRef<THREE.Line[]>([]);
   const selectedNoteIdsRef = useRef<string[]>(selectedNoteIds ?? []);
@@ -1425,6 +1446,21 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     groups.editor.add(gizmo);
     selectionGizmoRef.current = gizmo;
 
+    const previewGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(-gizmoHalf, -gizmoHalf, 0),
+      new THREE.Vector3(gizmoHalf, -gizmoHalf, 0),
+      new THREE.Vector3(gizmoHalf, gizmoHalf, 0),
+      new THREE.Vector3(-gizmoHalf, gizmoHalf, 0),
+      new THREE.Vector3(-gizmoHalf, -gizmoHalf, 0),
+    ]);
+    const previewMat = new THREE.LineBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.95, depthTest: false });
+    const preview = new THREE.Line(previewGeo, previewMat);
+    preview.frustumCulled = false;
+    preview.renderOrder = 4;
+    preview.visible = false;
+    groups.editor.add(preview);
+    placePreviewRef.current = preview;
+
     // Multi-select gizmo pool: one gold outline per selected note (lazily grown).
     const multiMat = new THREE.LineBasicMaterial({ color: 0xffd700, linewidth: 2, transparent: true, opacity: 0.85 });
     const pool: THREE.Line[] = [];
@@ -1470,6 +1506,29 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       blPool.push(line);
     }
     beatLinePoolRef.current = blPool;
+
+    const timeLineGeo = new LineGeometry();
+    timeLineGeo.setPositions([
+      -BEAT_LINE_HALF_X, -BEAT_LINE_HALF_Y, 0,
+      BEAT_LINE_HALF_X, -BEAT_LINE_HALF_Y, 0,
+      BEAT_LINE_HALF_X, BEAT_LINE_HALF_Y, 0,
+      -BEAT_LINE_HALF_X, BEAT_LINE_HALF_Y, 0,
+      -BEAT_LINE_HALF_X, -BEAT_LINE_HALF_Y, 0,
+    ]);
+    const timeLineMat = new LineMaterial({
+      color: 0xffd700,
+      transparent: true,
+      opacity: 1,
+      linewidth: 5,
+      resolution: new THREE.Vector2(w, h),
+      depthTest: false,
+    });
+    const timeLine = new Line2(timeLineGeo, timeLineMat);
+    timeLine.frustumCulled = false;
+    timeLine.renderOrder = 5;
+    timeLine.visible = false;
+    groups.editor.add(timeLine);
+    placeTimeLineRef.current = timeLine;
 
     const gridGroup = new THREE.Group();
     gridGroup.name = 'editor-placement-grid';
@@ -1700,6 +1759,9 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
           (l.material as LineMaterial).resolution.set(ww, hh);
         });
       }
+      if (placeTimeLineRef.current) {
+        (placeTimeLineRef.current.material as LineMaterial).resolution.set(ww, hh);
+      }
       if (composerRef.current) {
         composerRef.current.setSize(ww, hh);
       }
@@ -1787,6 +1849,16 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
         });
         gridGroupRef.current = null;
       }
+      if (placePreviewRef.current) {
+        placePreviewRef.current.geometry.dispose();
+        (placePreviewRef.current.material as THREE.Material).dispose();
+        placePreviewRef.current = null;
+      }
+      if (placeTimeLineRef.current) {
+        placeTimeLineRef.current.geometry.dispose();
+        (placeTimeLineRef.current.material as THREE.Material).dispose();
+        placeTimeLineRef.current = null;
+      }
       gridLinesRef.current = { v: [], h: [] };
       renderer.dispose();
       // 释放底层 WebGL context，避免反复切歌/卸载累积 GPU context（浏览器上限约 16 个）。
@@ -1815,6 +1887,150 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     const m = chartRef.current.metadata;
     return secondsToBeatMultiBpm(tSec, m.bpm, m.offset || 0, m.bpmlist);
   };
+
+  const currentEditorTime = (): number =>
+    isPlayingRef.current && !isPausedRef.current ? globalAudio.getCurrentTime() : gameTimeRef.current;
+
+  const getBeatZ = (beat: number, curTimeSec: number): number => {
+    const meta = chartRef.current.metadata;
+    const targetSec = beatToSecondsMultiBpm(beat, meta.bpm, meta.offset || 0, meta.bpmlist);
+    const targetScroll = getScrollDistance(targetSec, speedPointsRef.current);
+    const curScroll = getScrollDistance(curTimeSec, speedPointsRef.current);
+    const unit = WORLD_UNITS_PER_SECOND * Math.max(0.05, speedRef.current);
+    return JUDGE_Z - (targetScroll - curScroll) * unit;
+  };
+
+  const setPlaceHud = (phase: PlaceSession['phase'] | null, beat = 0) => {
+    const el = placeHudRef.current;
+    if (!el) return;
+    if (!phase) {
+      el.style.display = 'none';
+      return;
+    }
+    const text = tRef.current(phase === 'time' ? 'editor.placePhaseTime' : 'editor.placePhasePosition', {
+      beat: beat.toFixed(2),
+    });
+    if (el.style.display !== 'block') el.style.display = 'block';
+    if (el.textContent !== text) el.textContent = text;
+    el.style.borderColor = phase === 'time' ? 'rgba(34,211,238,0.65)' : 'rgba(251,191,36,0.7)';
+    el.style.color = phase === 'time' ? '#a5f3fc' : '#fde68a';
+  };
+
+  const clearPlaceSession = () => {
+    placeSessionRef.current = null;
+    setPlaceHud(null);
+    if (placePreviewRef.current) placePreviewRef.current.visible = false;
+    if (placeTimeLineRef.current) placeTimeLineRef.current.visible = false;
+  };
+
+  const startPlaceSession = (): PlaceSession => {
+    const time = currentEditorTime();
+    const { bpm, offset, bpmlist } = chartRef.current.metadata;
+    return {
+      phase: 'time',
+      previewBeat: secondsToBeatMultiBpm(time, bpm, offset || 0, bpmlist),
+      lockedBeat: null,
+    };
+  };
+
+  const getVanishingPoint = (w: number, h: number): { x: number; y: number } => {
+    const cam = cameraRef.current;
+    if (!cam) return { x: w / 2, y: h / 2 };
+    cam.updateMatrixWorld();
+    _vVp.set(cam.position.x, cam.position.y, cam.position.z - 1000).project(cam);
+    return { x: (_vVp.x * 0.5 + 0.5) * w, y: (-_vVp.y * 0.5 + 0.5) * h };
+  };
+
+  const computeRadialBeat = (px: number, py: number, w: number, h: number): number => {
+    const vp = getVanishingPoint(w, h);
+    const m = chartRef.current.metadata;
+    const anchorTimeSec = currentEditorTime();
+    return pointerToBeat(px, py, {
+      w,
+      h,
+      vpX: vp.x,
+      vpY: vp.y,
+      anchorBeat: secondsToBeatMultiBpm(anchorTimeSec, m.bpm, m.offset || 0, m.bpmlist),
+      anchorTimeSec,
+      anchorScrollDist: getScrollDistance(anchorTimeSec, speedPointsRef.current),
+      cameraZ: cameraRef.current?.position.z ?? 4.4,
+      judgeZ: JUDGE_Z,
+      renderDistance: renderDistRef.current,
+      unitPerSecond: WORLD_UNITS_PER_SECOND * Math.max(0.05, speedRef.current),
+      bpm: m.bpm,
+      offset: m.offset || 0,
+      bpmlist: m.bpmlist,
+      speedPoints: speedPointsRef.current,
+      snapStep: snapSubdivisionRef.current,
+    });
+  };
+
+  const updatePlacePreview = () => {
+    const sess = placeSessionRef.current;
+    const hov = hoverRef.current;
+    if (!sess || !hov) {
+      setPlaceHud(null);
+      return;
+    }
+    if (sess.phase === 'time') {
+      sess.previewBeat = computeRadialBeat(hov.px, hov.py, hov.w, hov.h);
+      setPlaceHud('time', sess.previewBeat);
+    } else {
+      setPlaceHud('position', sess.lockedBeat ?? sess.previewBeat);
+    }
+  };
+
+  const syncPlacementHover = () => {
+    if (!isEditorModeRef.current || !isEditorPlaceTool(activeToolRef.current) || !hoverRef.current) return;
+    if (!placeSessionRef.current) placeSessionRef.current = startPlaceSession();
+    updatePlacePreview();
+  };
+
+  const handlePlacePointerDown = (p: { x: number; y: number }) => {
+    let sess = placeSessionRef.current;
+    if (!sess) {
+      sess = startPlaceSession();
+      placeSessionRef.current = sess;
+    }
+    if (sess.phase === 'time') {
+      const hov = hoverRef.current;
+      if (hov) sess.previewBeat = computeRadialBeat(hov.px, hov.py, hov.w, hov.h);
+      sess.lockedBeat = sess.previewBeat;
+      sess.phase = 'position';
+      setPlaceHud('position', sess.lockedBeat);
+      return;
+    }
+    const x = snapToGrid(p.x, NOTE_X_RANGE, editorGridXDivRef.current);
+    const y = snapToGrid(p.y, NOTE_Y_RANGE, editorGridYDivRef.current);
+    const beat = sess.lockedBeat ?? sess.previewBeat;
+    clearPlaceSession();
+    onPlaceEditorNoteRef.current?.(x, y, beat);
+  };
+
+  useEffect(() => {
+    if (!isEditorMode || !viewportActive || !isEditorPlaceTool(activeEditorTool)) {
+      placeSessionRef.current = null;
+      if (placeHudRef.current) placeHudRef.current.style.display = 'none';
+      if (placePreviewRef.current) placePreviewRef.current.visible = false;
+      if (placeTimeLineRef.current) placeTimeLineRef.current.visible = false;
+      if (gridGroupRef.current) gridGroupRef.current.position.z = 0;
+    }
+  }, [isEditorMode, viewportActive, activeEditorTool]);
+
+  useEffect(() => {
+    if (!isEditorMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !placeSessionRef.current) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      clearPlaceSession();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isEditorMode]);
 
   /** Snap grid step (in beats). The user's snapSubdivision is honoured, but it
    *  is never finer than 1/16 beat (per spec: "最少1/16拍，如果选的自由也按1/16计算").
@@ -1922,11 +2138,20 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     // 读缓存 rect，避免每次触摸强制同步 layout（见 containerRectRef 注释）。
     const r = containerRectRef.current ?? containerRef.current.getBoundingClientRect();
     const { rc, ndc, plane, hit } = pointerMathRef.current;
-    ndc.set(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
+    const px = cx - r.left;
+    const py = cy - r.top;
+    ndc.set((px / r.width) * 2 - 1, -(py / r.height) * 2 + 1);
     rc.setFromCamera(ndc, cameraRef.current);
+    let planeZ = JUDGE_Z;
+    const placeSess = placeSessionRef.current;
+    if (isEditorModeRef.current && isEditorPlaceTool(activeToolRef.current) && placeSess?.phase === 'position') {
+      planeZ = getBeatZ(placeSess.lockedBeat ?? placeSess.previewBeat, currentEditorTime());
+    }
+    plane.constant = -planeZ;
     if (rc.ray.intersectPlane(plane, hit)) {
       const isTouchLike = pointerType === 'touch' || pointerType === 'pen';
       const active = isTouchLike ? down : true;
+      hoverRef.current = { px, py, w: r.width, h: r.height, x: hit.x, y: hit.y, type: pointerType };
       pointersRef.current.set(pointerId, { x: hit.x, y: hit.y, down, active, type: pointerType });
       if (down && dragPointerIdRef.current === null) {
         dragPointerIdRef.current = pointerId;
@@ -2262,7 +2487,7 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
     lastCurTimeRef.current = curTime;
 
     // Editor drag — only the pointer that initiated the drag may move the note.
-    if (isEditorModeRef.current && selectedNoteIdRef.current && dragPointerIdRef.current !== null && pointerDownStartRef.current) {
+    if (isEditorModeRef.current && activeToolRef.current === 'select' && selectedNoteIdRef.current && dragPointerIdRef.current !== null && pointerDownStartRef.current) {
       const dragPointer = pointersRef.current.get(dragPointerIdRef.current);
       if (dragPointer && dragPointer.down) {
         const dDragX = dragPointer.x - pointerDownStartRef.current.x;
@@ -2406,14 +2631,26 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       }
     }
 
+    const placeSession = placeSessionRef.current;
+    const activeTool = activeToolRef.current;
+    const placingQuick = isEditorModeRef.current && activeTool === 'quick-create';
+    const placingPosition = isEditorModeRef.current && isEditorPlaceTool(activeTool) && placeSession?.phase === 'position';
+    const dragging = isEditorModeRef.current && !!selectedNoteIdRef.current && isDraggingRef.current;
     const gridGroup = gridGroupRef.current;
     if (gridGroup) {
-      const tool = activeToolRef.current;
-      const placing = isEditorModeRef.current &&
-        (tool === 'place-tap' || tool === 'place-touch' || tool === 'place-slide' || tool === 'quick-create');
-      const dragging = isEditorModeRef.current && !!selectedNoteIdRef.current && isDraggingRef.current;
-      gridGroup.visible = placing || dragging;
-      if (placing || dragging) {
+      const showGrid = placingQuick || placingPosition || dragging;
+      gridGroup.visible = showGrid;
+      if (showGrid) {
+        if (placingPosition && placeSession) {
+          const meta = chartRef.current.metadata;
+          const lockedBeat = placeSession.lockedBeat ?? placeSession.previewBeat;
+          const lockedSec = beatToSecondsMultiBpm(lockedBeat, meta.bpm, meta.offset || 0, meta.bpmlist);
+          const lockedScroll = getScrollDistance(lockedSec, speedPointsRef.current);
+          const gridZ = JUDGE_Z - (lockedScroll - curScrollDist) * unitPerSecond;
+          gridGroup.position.z = gridZ - (JUDGE_Z + 0.02);
+        } else {
+          gridGroup.position.z = 0;
+        }
         const { stepX, stepY, xDiv, yDiv } = getGridSteps();
         let vIdx: number | null = null;
         let hIdx: number | null = null;
@@ -2421,7 +2658,8 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
           vIdx = Math.max(0, Math.min(xDiv, Math.round((dragLiveXRef.current + BEAT_LINE_HALF_X) / stepX)));
           hIdx = Math.max(0, Math.min(yDiv, Math.round((dragLiveYRef.current + BEAT_LINE_HALF_Y) / stepY)));
         } else {
-          const ptr = getFirstActivePointer();
+          const hover = hoverRef.current;
+          const ptr = getFirstActivePointer() ?? (hover && hover.type === 'mouse' ? hover : null);
           if (ptr) {
             vIdx = Math.max(0, Math.min(xDiv, Math.round((THREE.MathUtils.clamp(ptr.x, -BEAT_LINE_HALF_X, BEAT_LINE_HALF_X) + BEAT_LINE_HALF_X) / stepX)));
             hIdx = Math.max(0, Math.min(yDiv, Math.round((THREE.MathUtils.clamp(ptr.y, -BEAT_LINE_HALF_Y, BEAT_LINE_HALF_Y) + BEAT_LINE_HALF_Y) / stepY)));
@@ -2429,8 +2667,58 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
         }
         applyGridHighlight(vIdx, hIdx);
       } else {
+        gridGroup.position.z = 0;
         applyGridHighlight(null, null);
       }
+    }
+
+    const placePreview = placePreviewRef.current;
+    const placeTimeLine = placeTimeLineRef.current;
+    const canPreview = isEditorModeRef.current && isEditorPlaceTool(activeTool) && placeSession != null;
+    if (canPreview && placeSession) {
+      if (placeSession.phase === 'time') {
+        const hov = hoverRef.current;
+        if (hov) {
+          placeSession.previewBeat = computeRadialBeat(hov.px, hov.py, hov.w, hov.h);
+          setPlaceHud('time', placeSession.previewBeat);
+        }
+      }
+      const meta = chartRef.current.metadata;
+      const targetBeat = placeSession.phase === 'time' ? placeSession.previewBeat : (placeSession.lockedBeat ?? placeSession.previewBeat);
+      const targetSec = beatToSecondsMultiBpm(targetBeat, meta.bpm, meta.offset || 0, meta.bpmlist);
+      const targetScroll = getScrollDistance(targetSec, speedPointsRef.current);
+      const z = JUDGE_Z - (targetScroll - curScrollDist) * unitPerSecond;
+      const inRange = z >= spawnLimit && z <= 6;
+      if (placeTimeLine) {
+        if (placeSession.phase === 'time') {
+          placeTimeLine.position.set(0, 0, z);
+          placeTimeLine.visible = inRange;
+        } else {
+          placeTimeLine.visible = false;
+        }
+      }
+      if (placePreview) {
+        if (placeSession.phase === 'position') {
+          const hov = hoverRef.current;
+          if (hov) {
+            placePreview.position.set(
+              snapToGrid(hov.x, NOTE_X_RANGE, editorGridXDivRef.current),
+              snapToGrid(hov.y, NOTE_Y_RANGE, editorGridYDivRef.current),
+              z
+            );
+          } else {
+            placePreview.position.set(0, 0, z);
+          }
+          placePreview.rotation.z = activeTool === 'place-slide' ? Math.PI / 4 : 0;
+          placePreview.scale.set(vScale, vScale, 1);
+          placePreview.visible = inRange;
+        } else {
+          placePreview.visible = false;
+        }
+      }
+    } else {
+      if (placeTimeLine) placeTimeLine.visible = false;
+      if (placePreview) placePreview.visible = false;
     }
 
     if (isEditorModeRef.current && playing && editorHitSoundEnabledRef.current && audioDt > 0) {
@@ -3402,12 +3690,22 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       onPointerDown={(e) => {
         if (isEditorModeRef.current && e.button === 2) {
           e.preventDefault();
-          onDeleteSelectedNoteRef.current?.();
+          if (isEditorPlaceTool(activeToolRef.current) && placeSessionRef.current) {
+            clearPlaceSession();
+          } else {
+            onDeleteSelectedNoteRef.current?.();
+          }
           return;
         }
         updatePointer(e.pointerId, e.clientX, e.clientY, true, e.pointerType);
         const p = pointersRef.current.get(e.pointerId);
         if (!p) return;
+        if (isEditorModeRef.current && isEditorPlaceTool(activeToolRef.current)) {
+          if (e.button === 0) handlePlacePointerDown(p);
+          (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+          e.preventDefault();
+          return;
+        }
         const inQC = isEditorModeRef.current && activeToolRef.current === 'quick-create';
         if (inQC) {
           // Read audio time so the gesture beat is precise.
@@ -3463,12 +3761,13 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
             const pending = pendingMoveRef.current;
             if (pending.size === 0) return;
             for (const [pid, m] of pending) {
-              // 若期间已 up/removePointer 删除，跳过，避免幽灵指针。
               const existing = pointersRef.current.get(pid);
-              if (!existing) continue;
-              updatePointer(pid, m.cx, m.cy, existing.down, m.pointerType);
+              const hoverAllowed = m.pointerType === 'mouse' && isEditorModeRef.current && isEditorPlaceTool(activeToolRef.current);
+              if (!existing && !hoverAllowed) continue;
+              updatePointer(pid, m.cx, m.cy, existing?.down ?? false, m.pointerType);
             }
             pending.clear();
+            syncPlacementHover();
           });
         }
       }}
@@ -3490,14 +3789,23 @@ const GameCanvasImpl: React.FC<GameCanvasProps> = ({
       onPointerCancel={(e) => {
         qcTracksRef.current.delete(e.pointerId);
         removePointer(e.pointerId);
+        if (hoverRef.current?.type === e.pointerType) hoverRef.current = null;
       }}
       onPointerLeave={(e) => {
         if (e.pointerType === 'touch' || e.pointerType === 'pen') {
           qcTracksRef.current.delete(e.pointerId);
           removePointer(e.pointerId);
+        } else {
+          const p = pointersRef.current.get(e.pointerId);
+          if (p && !p.down) pointersRef.current.delete(e.pointerId);
         }
+        if (hoverRef.current?.type === e.pointerType) hoverRef.current = null;
       }}
     >
+      <div
+        ref={placeHudRef}
+        className="pointer-events-none absolute left-1/2 top-4 z-[120] hidden -translate-x-1/2 whitespace-nowrap rounded-lg border bg-slate-950/85 px-3 py-1.5 font-mono text-xs shadow-lg"
+      />
       <div
         ref={eventTextRef}
         className="pointer-events-none absolute font-bold opacity-0 whitespace-nowrap"

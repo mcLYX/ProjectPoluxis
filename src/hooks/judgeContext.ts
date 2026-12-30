@@ -83,7 +83,7 @@ export interface JudgeSystemContext {
   isPausedRef: MutableRefObject<boolean>;
   gameTimeRef: MutableRefObject<number>;
   activeToolRef: MutableRefObject<string | undefined>;
-  onPlaceEditorNoteRef: MutableRefObject<((x: number, y: number) => void) | undefined>;
+  onPlaceEditorNoteRef: MutableRefObject<((x: number, y: number, beat?: number) => void) | undefined>;
   onSelectEditorNoteRef: MutableRefObject<((id: string | null) => void) | undefined>;
   isDraggingRef: MutableRefObject<boolean>;
   editorGridXDivRef: MutableRefObject<number>;
